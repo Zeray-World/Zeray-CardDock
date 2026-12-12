@@ -1,0 +1,2 @@
+# 构建前端：安装依赖并把 src 打包成 dist（改过前端源码后必须重建）
+pnpm install && pnpm run build

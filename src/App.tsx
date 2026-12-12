@@ -1,0 +1,95 @@
+import { useEffect, useRef } from "react";
+import { Routes, Route, useLocation, useNavigate, Navigate } from "react-router-dom";
+import { Box } from "@chakra-ui/react";
+import { MainLayout } from "./components/ui/main-layout";
+import HomePage from "./pages/HomePage";
+import SettingsPage from "./pages/SettingsPage";
+import { ErrorBoundary } from "./components/ui/error-boundary";
+import { DynamicIslandHost } from "./components/ui/dynamic-island";
+import { readStartupPage } from "./config/startup-pages";
+import { HOME_PAGE_ID } from "./lib/launchers";
+
+/**
+ * 纯 UI 外壳版
+ * -------------
+ * 页面只剩两个：首页（程序启动器）/ 设置。
+ *
+ * 常驻挂载策略：
+ *   首页**始终挂载**，切到设置只 display:none。
+ *   原因：首页持有问候语轮播、程序列表等状态，按路由卸载会让每次切页
+ *   都重新读一遍磁盘、重放一遍进场动画，看起来很"闪"。
+ */
+
+/**
+ * 首次进入时按「设置 → 通用 → 默认启动页面」跳转。
+ *
+ * 只在 pathname 是根路径时执行一次：用户之后手动点侧边栏导航不能再被拽回去。
+ * 用 replace 而不是 push，避免用户点后退又被弹回同一个页面。
+ */
+function useStartupRedirect() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const done = useRef(false);
+
+  useEffect(() => {
+    if (done.current) return;
+    // 只处理根路径（兼容 /index.html 直接打开的情况）
+    if (location.pathname !== "/" && location.pathname !== "/index.html") {
+      done.current = true;
+      return;
+    }
+    done.current = true;
+
+    // readStartupPage 内部已做白名单校验，非法值（历史脏数据）返回 "/"
+    const target = readStartupPage();
+    if (target && target !== "/") {
+      navigate(target, { replace: true });
+    }
+  }, [location.pathname, navigate]);
+}
+
+function App() {
+  const location = useLocation();
+  const path = location.pathname;
+  // 兼容以 /index.html 打开的情况
+  // 启动器有三个入口："/"（主页大分页）、"/p/:id"（其它大分页）、"/index.html"
+  const isLauncher =
+    path === "/" || path === "/index.html" || path.startsWith("/p/");
+  const pageId = path.startsWith("/p/")
+    ? decodeURIComponent(path.slice("/p/".length).replace(/\/+$/, ""))
+    : HOME_PAGE_ID;
+
+  useStartupRedirect();
+
+  return (
+    <MainLayout>
+      {/* 启动器（主页 / 各大分页）：常驻，切页只换数据不卸载 */}
+      <Box display={isLauncher ? "block" : "none"}>
+        <ErrorBoundary area="首页">
+          <HomePage pageId={pageId} />
+        </ErrorBoundary>
+      </Box>
+
+      {/* 设置页按路由渲染 */}
+      {!isLauncher && (
+        <Routes location={location}>
+          <Route
+            path="/settings"
+            element={
+              <ErrorBoundary area="设置">
+                <SettingsPage />
+              </ErrorBoundary>
+            }
+          />
+          {/* 兜底：任何未注册路径都回首页。
+              历史书签里的 /hardware、/agent 之类会落到这里。 */}
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      )}
+
+      <DynamicIslandHost />
+    </MainLayout>
+  );
+}
+
+export default App;

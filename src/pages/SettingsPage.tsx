@@ -1,0 +1,2402 @@
+import { Box, Flex, HStack, Text, Badge, VStack, Divider, useColorModeValue, Button, IconButton, Input, Slider, SliderTrack, SliderFilledTrack, SliderThumb, Tooltip, Textarea } from "@chakra-ui/react";
+import { useDynamicIsland } from "@/components/ui/dynamic-island";
+
+/** 应用名称存储键：与标题栏共用，保证两处改名同步 */
+const LOGO_NAME_STORE_KEY = "zerayui_logo_name";
+/** 公告内容存储键 */
+const NOTICE_STORE_KEY = "zerayui_notice_text";
+
+// 只保留真正用到的图标：之前删除功能后留下了一批未使用的导入
+import {
+  LuMonitor,
+  LuInfo,
+  LuSettings,
+  LuCheck,
+  LuUpload,
+  LuX,
+  LuPalette,
+  LuSlidersHorizontal,
+  LuPencil,
+  LuPlus,
+  LuRotateCcw,
+  LuLayers,
+} from "react-icons/lu";
+import { useState, useRef, useEffect, useMemo } from "react";
+import { useTranslation } from "react-i18next";
+import { useBackground, MAX_BG_IMAGES } from "@/contexts/background-context";
+import { useThemeColor } from "@/contexts/theme-color-context";
+import { useThemeMode } from "@/contexts/theme-mode-context";
+
+import { useFont } from "@/contexts/font-context";
+import { PRESET_COLORS, hexToRgba } from "@/lib/color-utils";
+import { CustomColorPicker } from "@/components/special/custom-color-picker";
+import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
+import { LiquidGlassMenuItem } from "@/components/special/liquid-glass-menu-item";
+import { ThemeSwitch } from "@/components/special/theme-switch";
+import { CustomSelect } from "@/components/special/custom-select";
+import { invoke } from "@tauri-apps/api/core";
+import { useSearchParams } from "react-router-dom";
+import AdvancedPage from "@/pages/AdvancedPage";
+import BatchPage from "@/pages/BatchPage";
+import { store } from "@/lib/store";
+import { win } from "@/lib/window-bridge";
+import {
+  STARTUP_PAGES,
+  STARTUP_PAGE_STORE_KEY,
+  isValidStartupPage,
+  readStartupPage,
+} from "@/config/startup-pages";
+import { cmv } from "@/lib/cmv";
+import { GREETING_INTERVAL_OPTIONS, MAX_GREETINGS, MAX_GREETING_LENGTH, normalizeGreeting, normalizeGreetingList, normalizeInterval, normalizeMode, readGreetingSettingsSync, saveGreetingSettings, type GreetingRotateMode, type GreetingSettings } from "@/lib/greeting-rotation";
+import {
+  pickBackgroundFile,
+  copyBackgroundAsset,
+  deleteBackgroundAsset,
+  backgroundAssetUrl,
+} from "@/lib/native-bridge";
+
+// 纯 UI 外壳版：通用 / 外观 / 高级 / 批量 / 关于
+// ⚠️ 顺序有意义：用户明确要求「批量放在关于的前面，把关于排在最后」。
+const settingItems = [
+  { id: "general", labelKey: "settings.general", icon: LuSettings },
+  { id: "appearance", labelKey: "settings.appearance", icon: LuMonitor },
+  { id: "advanced", labelKey: "settings.advanced.label", icon: LuSlidersHorizontal },
+  { id: "batch", label: "批量", icon: LuLayers },
+  { id: "about", labelKey: "settings.about", icon: LuInfo },
+];
+
+function GeneralSettings() {
+  const { t } = useTranslation();
+  const toast = useDynamicIsland("settings");
+  const { config } = useThemeColor();
+
+  const [splashLogo, setSplashLogo] = useState<string | null>(null);
+  const [closeBehavior, setCloseBehavior] = useState<string>(() => {
+    return localStorage.getItem("nexbox_close_behavior") || "ask";
+  });
+  const [sidebarShowLabel, setSidebarShowLabel] = useState(() => localStorage.getItem("nexbox_sidebar_show_label") !== "false");
+  const [navPosition, setNavPosition] = useState<"left" | "top">("left");
+  // localStorage 里可能是旧版本留下的已删除路由（/music 之类），readStartupPage 会校验白名单
+  const [startupPage, setStartupPage] = useState<string>(readStartupPage);
+  const [autoStart, setAutoStart] = useState(false);
+  const [autoStartLoading, setAutoStartLoading] = useState(true);
+  // true = 当前环境没有自启能力（无后端 / 浏览器 mock），开关要显示为不可用
+  const [autoStartUnavailable, setAutoStartUnavailable] = useState(false);
+  const [minimizedStart, setMinimizedStart] = useState(false);
+
+  // ── 首页问候语轮播 ──
+  // 列表为空 = 用自动问候（按时间/节日变化）；
+  // 有 2 条以上才轮播，1 条时固定显示（用户明确要求）。
+  const [greetingItems, setGreetingItems] = useState<string[]>(
+    () => readGreetingSettingsSync().list
+  );
+  const [greetingDraft, setGreetingDraft] = useState("");
+  const [greetingInterval, setGreetingInterval] = useState<number>(
+    () => readGreetingSettingsSync().interval
+  );
+  const [greetingMode, setGreetingMode] = useState<GreetingRotateMode>(
+    () => readGreetingSettingsSync().mode
+  );
+  const titleColor = useColorModeValue("gray.800", "#ffffff");
+  const labelColor = useColorModeValue("gray.700", "#ffffff");
+  const subLabelColor = useColorModeValue("gray.500", "#ffffff");
+  // 启动 Logo 上传框用到的两处配色（其余样式变量随已删除的控件一并清理了）
+  const cardBorder = useColorModeValue("gray.200", "#333333");
+  const splashLogoHoverBorder = useColorModeValue("blue.400", "blue.300");
+  // 问候语列表用到（输入框 + 列表项底色）
+  const inputBg = useColorModeValue("white", "#1a1a1a");
+  const inputBorder = useColorModeValue("gray.200", "#333333");
+
+  useEffect(() => {
+    (async () => {
+      // 侧边栏标签
+      let v: boolean | null = await store.get<boolean>("nexbox_sidebar_show_label");
+      if (v !== null && v !== undefined) {
+        setSidebarShowLabel(v);
+      } else {
+        const ls = localStorage.getItem("nexbox_sidebar_show_label");
+        if (ls !== null) setSidebarShowLabel(ls === "true");
+      }
+
+      // 导航位置
+      let nv = await store.get<string>("nexbox_nav_position");
+      if (nv === "top" || nv === "left") {
+        setNavPosition(nv);
+      } else {
+        const ls = localStorage.getItem("nexbox_nav_position");
+        if (ls === "top") setNavPosition("top");
+      }
+
+      // 关闭行为
+      let cb = await store.get<string>("nexbox_close_behavior");
+      if (!cb) {
+        const ls = localStorage.getItem("nexbox_close_behavior");
+        cb = ls || null;
+      }
+      if (cb) {
+        setCloseBehavior(cb);
+        // 启动时同步给 Python 端，保证主窗口关闭按钮一上来就是用户设定的行为
+        void win.setCloseBehavior(cb as "ask" | "close" | "minimize");
+      }
+
+      // 启动 Logo
+      let logo = await store.get<string>("nexbox_splash_logo");
+      if (logo) {
+        setSplashLogo(logo);
+      } else {
+        const ls = localStorage.getItem("nexbox_splash_logo");
+        if (ls) setSplashLogo(ls);
+      }
+    })();
+    // undefined = 后端没有这个能力（浏览器/UI 演示环境），不等于「功能已关闭」。
+    // 以前 mock 恒返回 false，开关永远显示「关闭」，用户打开也只弹成功 toast，
+    // 实际上 Run 键根本没写进去 —— 静默伪成功比报错更糟。
+    invoke<boolean | undefined>("check_nexbox_auto_start")
+      .then((enabled) => {
+        if (enabled === undefined) {
+          setAutoStartUnavailable(true);
+          setAutoStart(false);
+        } else {
+          setAutoStartUnavailable(false);
+          setAutoStart(Boolean(enabled));
+        }
+      })
+      .catch(() => {
+        setAutoStartUnavailable(true);
+      })
+      .finally(() => setAutoStartLoading(false));
+
+    // 读取「默认启动页面」设置（后端持久化优先，非法值回落首页并回写）
+    store
+      .get<string>(STARTUP_PAGE_STORE_KEY)
+      .then((v) => {
+        const next = isValidStartupPage(v) ? v : readStartupPage();
+        setStartupPage(next);
+        localStorage.setItem(STARTUP_PAGE_STORE_KEY, next);
+      })
+      .catch(() => {});
+
+    // 读取"开机最小化启动"设置
+    store
+      .get<boolean>("nexbox_minimized_start")
+      .then((v) => {
+        if (typeof v === "boolean") setMinimizedStart(v);
+      })
+      .catch(() => {});
+
+    return () => {};
+  }, []);
+
+  // 标题用户名：留空时使用系统用户名
+  const handleSplashLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      // 先拦体积：dataURL 会膨胀约 1.33 倍，太大的图存不进 localStorage，
+      // 之前会静默丢图且只有控制台报错
+      if (file.size > 512 * 1024) {
+        toast({
+          title: "图片太大",
+          description: "启动 Logo 请控制在 512 KB 以内，否则无法保存",
+          status: "warning",
+          duration: 4000,
+          isClosable: true,
+        });
+        e.target.value = "";
+        return;
+      }
+
+      const reader = new FileReader();
+      reader.onloadend = () => {
+        const result = reader.result as string;
+        setSplashLogo(result);
+        // 先写 store（不受 localStorage 配额限制），再尽力写 localStorage 缓存。
+        // 之前顺序反了，localStorage 抛错会中断函数，store.set 根本不会执行。
+        void store
+          .set("nexbox_splash_logo", result)
+          .then(() => store.save())
+          .catch(() => {
+            /* 忽略 */
+          });
+        try {
+          localStorage.setItem("nexbox_splash_logo", result);
+        } catch {
+          console.warn("[Logo] localStorage 空间不足，已只保存到 store");
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+    e.target.value = "";
+  };
+
+  const handleSplashLogoReset = () => {
+    setSplashLogo(null);
+    localStorage.removeItem("nexbox_splash_logo");
+    store.delete("nexbox_splash_logo").then(() => store.save());
+  };
+
+  const handleCloseBehaviorChange = (value: string) => {
+    setCloseBehavior(value);
+    localStorage.setItem("nexbox_close_behavior", value);
+    store.set("nexbox_close_behavior", value).then(() => store.save());
+    // 同步到 Python 端：这样点击窗口关闭按钮时会按这里设定的行为处理
+    // （ask = 弹框询问 / close = 直接退出 / minimize = 最小化）
+    // 后端写盘失败会返回 false：此时必须告诉用户「没保存成功」，
+    // 否则界面显示已切换、点关闭却仍按旧行为走（最坑的是改成"直接退出"却不生效）。
+    void win.setCloseBehavior(value as "ask" | "close" | "minimize").then((saved) => {
+      if (saved === false) {
+        toast({
+          title: "关闭行为未能保存到后端",
+          description:
+            "界面已切换，但窗口设置文件写入失败，点窗口关闭按钮仍按旧行为处理。请检查程序目录是否只读或被占用。",
+          status: "warning",
+          duration: 6000,
+          isClosable: true,
+        });
+        return;
+      }
+      window.dispatchEvent(new CustomEvent("close-behavior-changed"));
+    });
+  };
+
+  const handleSidebarShowLabelChange = (value: string) => {
+    const newValue = value === "true";
+    setSidebarShowLabel(newValue);
+    localStorage.setItem("nexbox_sidebar_show_label", String(newValue));
+    store.set("nexbox_sidebar_show_label", newValue).then(() => store.save());
+    window.dispatchEvent(new CustomEvent("sidebar-show-label-changed", { detail: newValue }));
+  };
+
+  const handleNavPositionChange = (value: string) => {    const newValue = value as "left" | "top";
+    setNavPosition(newValue);
+    localStorage.setItem("nexbox_nav_position", newValue);
+    store.set("nexbox_nav_position", newValue).then(() => store.save());
+    window.dispatchEvent(new CustomEvent("nav-position-changed", { detail: newValue }));
+  };
+
+  const handleStartupPageChange = (value: string) => {
+    setStartupPage(value);
+    localStorage.setItem(STARTUP_PAGE_STORE_KEY, value);
+    store.set(STARTUP_PAGE_STORE_KEY, value).then(() => store.save());
+  };
+
+  /* ---------------- 问候语轮播 ---------------- */
+
+  /** 把当前三项设置落盘，并通知首页刷新 */
+  const persistGreetings = async (
+    list: string[],
+    interval: number,
+    mode: GreetingRotateMode
+  ) => {
+    const next: GreetingSettings = {
+      list: normalizeGreetingList(list),
+      interval: normalizeInterval(interval),
+      mode,
+    };
+    await saveGreetingSettings(next);
+    setGreetingItems(next.list);
+    setGreetingInterval(next.interval);
+    setGreetingMode(next.mode);
+    // 首页是常驻挂载的，必须靠事件通知它重新读取
+    window.dispatchEvent(new CustomEvent("home-greetings-changed"));
+  };
+
+  const handleAddGreeting = () => {
+    const text = normalizeGreeting(greetingDraft);
+    if (!text) {
+      toast({
+        title: "内容为空",
+        description: "请输入一条问候语再添加",
+        status: "warning",
+        duration: 2500,
+        isClosable: true,
+      });
+      return;
+    }
+    if (greetingItems.includes(text)) {
+      toast({
+        title: "已经有一条一样的了",
+        description: "换个说法，或者先删掉旧的",
+        status: "warning",
+        duration: 2500,
+        isClosable: true,
+      });
+      return;
+    }
+    if (greetingItems.length >= MAX_GREETINGS) {
+      toast({
+        title: "数量已达上限",
+        description: `最多 ${MAX_GREETINGS} 条，删掉一些再添加`,
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
+    const nextList = [...greetingItems, text];
+    setGreetingDraft("");
+    void persistGreetings(nextList, greetingInterval, greetingMode);
+  };
+
+  const handleRemoveGreeting = (index: number) => {
+    const nextList = greetingItems.filter((_, i) => i !== index);
+    void persistGreetings(nextList, greetingInterval, greetingMode);
+  };
+
+  const handleGreetingIntervalChange = (value: string) => {
+    const n = Number(value);
+    void persistGreetings(greetingItems, n, greetingMode);
+  };
+
+  const handleGreetingModeChange = (value: string) => {
+    void persistGreetings(
+      greetingItems,
+      greetingInterval,
+      normalizeMode(value)
+    );
+  };
+
+  const handleClearGreetings = () => {
+    void persistGreetings([], greetingInterval, greetingMode);
+  };
+
+  const handleAutoStartToggle = () => {
+    if (autoStartLoading) return;
+    if (autoStartUnavailable) {
+      // 不自作主张假装成功：明确告诉用户这台环境不具备该能力
+      toast({
+        title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
+        description: t(
+          "settings.generalSettings.autoStartUnavailableHint",
+          "需要在桌面版（继电管理器）里运行本程序，浏览器预览模式没有写注册表的能力"
+        ),
+        status: "warning",
+        duration: 4200,
+        isClosable: true,
+      });
+      return;
+    }
+    const newValue = !autoStart;
+    setAutoStartLoading(true);
+
+    // 关闭开机自启时，同步关闭"开机最小化启动"（最小化启动依赖自启）
+    if (!newValue && minimizedStart) {
+      setMinimizedStart(false);
+      store
+        .set("nexbox_minimized_start", false)
+        .then(() => store.save())
+        .catch(() => {});
+    }
+
+    invoke<unknown>("set_nexbox_auto_start", { enable: newValue, minimizedStart: newValue ? minimizedStart : false })
+      .then((ret) => {
+        // undefined = 走的是 browser-mock 的动作类兜底，实际什么都没写。
+        // 以前这里照样 setAutoStart + 绿 toast，属于「静默伪成功」。
+        if (ret === undefined) {
+          setAutoStartUnavailable(true);
+          toast({
+            title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
+            description: t(
+              "settings.generalSettings.autoStartUnavailableHint",
+              "需要在桌面版（继电管理器）里运行本程序，浏览器预览模式没有写注册表的能力"
+            ),
+            status: "warning",
+            duration: 4200,
+            isClosable: true,
+          });
+          return;
+        }
+        setAutoStart(newValue);
+        toast({
+          title: newValue ? t("settings.generalSettings.autoStartEnabled", "开机自启已开启") : t("settings.generalSettings.autoStartDisabled", "开机自启已关闭"),
+          status: "success",
+          duration: 2000,
+          isClosable: true,
+        });
+      })
+      .catch((err) => {
+        // Tauri v2 错误可能是 string 或 object
+        const errMsg = typeof err === "string"
+          ? err
+          : (err && typeof err === "object" && "message" in err)
+            ? String((err as { message: unknown }).message)
+            : String(err);
+        toast({
+          title: t("settings.generalSettings.autoStartError", "开机自启设置失败"),
+          description: errMsg || t("settings.generalSettings.autoStartErrorHint", "请尝试以管理员身份运行后再试"),
+          status: "error",
+          duration: 6000,
+          isClosable: true,
+        });
+      })
+      .finally(() => {
+        setAutoStartLoading(false);
+      });
+  };
+
+  // 切换"开机最小化启动"：保存设置；若自启已开启，则重写 Run 键以应用/移除 --autostart
+  const handleMinimizedStartToggle = () => {
+    const newValue = !minimizedStart;
+    setMinimizedStart(newValue);
+    store
+      .set("nexbox_minimized_start", newValue)
+      .then(() => store.save())
+      .catch(() => {});
+
+    if (autoStart) {
+      invoke<unknown>("set_nexbox_auto_start", { enable: true, minimizedStart: newValue })
+        .catch((err) => {
+          const errMsg = typeof err === "string"
+            ? err
+            : (err && typeof err === "object" && "message" in err)
+              ? String((err as { message: unknown }).message)
+              : String(err);
+          toast({
+            title: t("settings.generalSettings.autoStartError", "开机自启设置失败"),
+            description: errMsg,
+            status: "error",
+            duration: 4000,
+            isClosable: true,
+          });
+        });
+    }
+
+    // 自启开关本身不可用（无后端）时，只保存「最小化」这一项偏好，
+    // 不再弹「已开启」误导用户说 Run 键已改。
+    if (autoStartUnavailable) {
+      return;
+    }
+
+    toast({
+      title: newValue
+        ? t("settings.generalSettings.minimizedStartEnabled", "开机最小化启动已开启")
+        : t("settings.generalSettings.minimizedStartDisabled", "开机最小化启动已关闭"),
+      status: "success",
+      duration: 2000,
+      isClosable: true,
+    });
+  };
+
+  return (
+    <Box>
+      <Text fontSize="lg" fontWeight="bold" mb={6} color={titleColor}>
+        {t("settings.generalSettings.title")}
+      </Text>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.generalSettings.startup")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between" py={2}>
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.generalSettings.autoStartLabel")}
+              </Text>
+              {autoStartUnavailable && (
+                <Text fontSize="xs" color={subLabelColor} mt={1}>
+                  {t(
+                    "settings.generalSettings.autoStartUnavailableHint",
+                    "需要在桌面版（继电管理器）里运行本程序，浏览器预览模式没有写注册表的能力"
+                  )}
+                </Text>
+              )}
+            </Box>
+            <ThemeSwitch
+              size="md"
+              isChecked={autoStart}
+              onChange={handleAutoStartToggle}
+              isDisabled={autoStartLoading || autoStartUnavailable}
+            />
+          </HStack>
+          <HStack justify="space-between" py={2}>
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.generalSettings.minimizedStartLabel", "开机最小化启动")}
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={1}>
+                {t("settings.generalSettings.minimizedStartDesc", "开机时不显示主窗口，仅后台运行并保留托盘")}
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              isChecked={minimizedStart}
+              onChange={handleMinimizedStartToggle}
+              isDisabled={autoStartLoading || !autoStart}
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* 首页问候语轮播 */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          首页问候语
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <VStack spacing={3} align="stretch">
+            {/* 说明 */}
+            <Text fontSize="xs" color={subLabelColor}>
+              首页左上角显示的那句话。留空则用自动问候（按时间与节日变化）。
+              多条时会自动轮播，只有一条时固定显示。
+            </Text>
+
+            {/* 添加一条 */}
+            <HStack spacing={2}>
+              <Input
+                size="sm"
+                value={greetingDraft}
+                onChange={(e) => setGreetingDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleAddGreeting();
+                  }
+                }}
+                placeholder="输入一条问候语，回车添加"
+                maxLength={MAX_GREETING_LENGTH}
+                borderRadius="lg"
+                fontSize="sm"
+                bg={inputBg}
+                borderColor={inputBorder}
+              />
+              <Button
+                size="sm"
+                borderRadius="lg"
+                leftIcon={<LuPlus size={14} />}
+                onClick={handleAddGreeting}
+                isDisabled={!greetingDraft.trim() || greetingItems.length >= MAX_GREETINGS}
+              >
+                添加
+              </Button>
+            </HStack>
+
+            {/* 现有列表 */}
+            {greetingItems.length > 0 ? (
+              <VStack spacing={1.5} align="stretch">
+                {greetingItems.map((item, index) => (
+                  <HStack
+                    key={`${item}-${index}`}
+                    px={2.5}
+                    py={1.5}
+                    borderRadius="md"
+                    bg={inputBg}
+                    border="1px solid"
+                    borderColor={inputBorder}
+                    justify="space-between"
+                    spacing={2}
+                  >
+                    <HStack spacing={2} flex={1} minW={0}>
+                      <Text
+                        fontSize="2xs"
+                        color={subLabelColor}
+                        flexShrink={0}
+                        minW="18px"
+                      >
+                        {index + 1}
+                      </Text>
+                      <Text
+                        fontSize="sm"
+                        color={labelColor}
+                        isTruncated
+                        title={item}
+                      >
+                        {item}
+                      </Text>
+                    </HStack>
+                    <IconButton
+                      aria-label="删除这条"
+                      icon={<LuX size={12} />}
+                      size="xs"
+                      variant="ghost"
+                      color={subLabelColor}
+                      _hover={{ color: "red.400" }}
+                      onClick={() => handleRemoveGreeting(index)}
+                    />
+                  </HStack>
+                ))}
+                <HStack justify="space-between" pt={1}>
+                  <Text fontSize="2xs" color={subLabelColor}>
+                    共 {greetingItems.length} 条
+                    {greetingItems.length === 1 ? "（单条不轮播）" : ""}
+                  </Text>
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    color={subLabelColor}
+                    _hover={{ color: "red.400" }}
+                    leftIcon={<LuRotateCcw size={12} />}
+                    onClick={handleClearGreetings}
+                  >
+                    全部清空
+                  </Button>
+                </HStack>
+              </VStack>
+            ) : (
+              <Text fontSize="xs" color={subLabelColor} fontStyle="italic">
+                还没有自定义问候语，首页显示自动问候。
+              </Text>
+            )}
+
+            {/* 轮播设置：只有 2 条以上才有意义 */}
+            {greetingItems.length >= 2 && (
+              <>
+                <Divider />
+                <HStack justify="space-between">
+                  <Box flex={1}>
+                    <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                      切换间隔
+                    </Text>
+                    <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                      每隔这么久换下一条
+                    </Text>
+                  </Box>
+                  <CustomSelect
+                    value={String(greetingInterval)}
+                    onChange={handleGreetingIntervalChange}
+                    options={GREETING_INTERVAL_OPTIONS.map((sec) => ({
+                      value: String(sec),
+                      label:
+                        sec < 60
+                          ? `${sec} 秒`
+                          : `${Math.round(sec / 60)} 分钟`,
+                    }))}
+                    width="120px"
+                  />
+                </HStack>
+                <HStack justify="space-between">
+                  <Box flex={1}>
+                    <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                      切换方式
+                    </Text>
+                    <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                      顺序：按列表往下走；随机：打乱着来（不会连着重复同一条）
+                    </Text>
+                  </Box>
+                  <CustomSelect
+                    value={greetingMode}
+                    onChange={handleGreetingModeChange}
+                    options={[
+                      { value: "sequential", label: "顺序" },
+                      { value: "random", label: "随机" },
+                    ]}
+                    width="100px"
+                  />
+                </HStack>
+              </>
+            )}
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.generalSettings.splash")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <VStack spacing={0} align="stretch">
+            <HStack justify="space-between" align="center" py={2}>
+              <Box flex={1}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  {t("settings.generalSettings.splashLogoLabel")}
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  {t("settings.generalSettings.splashLogoDesc")}
+                </Text>
+                {splashLogo && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    mt={1.5}
+                    onClick={handleSplashLogoReset}
+                    leftIcon={<LuX size={12} />}
+                    color={subLabelColor}
+                    _hover={{ color: "red.400" }}
+                  >
+                    {t("settings.generalSettings.splashLogoReset")}
+                  </Button>
+                )}
+              </Box>
+              <Box
+                w="48px"
+                h="48px"
+                borderRadius="md"
+                overflow="hidden"
+                border="1px solid"
+                borderColor={cardBorder}
+                cursor="pointer"
+                onClick={() => {
+                  const input = document.getElementById("splash-logo-upload") as HTMLInputElement;
+                  input?.click();
+                }}
+                _hover={{ borderColor: splashLogoHoverBorder }}
+                transition="all 0.2s"
+                flexShrink={0}
+              >
+                <img
+                  src={splashLogo || "/logo/Chinesew.webp"}
+                  alt="Splash Logo"
+                  style={{ width: "100%", height: "100%", objectFit: "contain" }}
+                />
+              </Box>
+            </HStack>
+            <Divider />
+          </VStack>
+          <input
+            id="splash-logo-upload"
+            type="file"
+            accept="image/*"
+            style={{ display: "none" }}
+            onChange={handleSplashLogoUpload}
+          />
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.generalSettings.closeBehavior")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between" py={2}>
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.generalSettings.closeBehaviorLabel")}
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                {t("settings.generalSettings.closeBehaviorDesc")}
+              </Text>
+            </Box>
+            <CustomSelect
+              value={closeBehavior}
+              onChange={handleCloseBehaviorChange}
+              options={[
+                // 补回 ask：这是默认值，缺了它下拉框会直接显示英文 "ask"，
+                // 而且用户选了别的就再也选不回「每次询问」
+                { value: "ask", label: t("settings.generalSettings.closeBehaviorAsk", "每次询问") },
+                { value: "close", label: t("settings.generalSettings.closeDirectly") },
+                { value: "minimize", label: t("settings.generalSettings.minimizeToTray") },
+              ]}
+              width="140px"
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.generalSettings.startupSection")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between" py={2}>
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.generalSettings.startupPage")}
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                {t("settings.generalSettings.startupPageDesc")}
+              </Text>
+            </Box>
+            <CustomSelect
+              value={startupPage}
+              onChange={handleStartupPageChange}
+              options={STARTUP_PAGES.map((p) => ({ value: p.value, label: t(p.labelKey) }))}
+              width="140px"
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.navigation")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <VStack spacing={0} align="stretch">
+            <HStack justify="space-between" py={2}>
+              <Box flex={1}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  {t("settings.generalSettings.navPositionLabel")}
+                  <Badge
+                    ml={1.5}
+                    fontSize="0.6rem"
+                    variant="subtle"
+                    px={1.5}
+                    py={0.5}
+                    borderRadius="full"
+                    color={config.primaryColor}
+                    bg={hexToRgba(config.primaryColor, 0.15)}
+                  >
+                    BETA
+                  </Badge>
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  {t("settings.generalSettings.navPositionDesc")}
+                </Text>
+              </Box>
+              <CustomSelect
+                value={navPosition}
+                onChange={handleNavPositionChange}
+                options={[
+                  { value: "left", label: t("settings.generalSettings.navPositionLeft") },
+                  { value: "top", label: t("settings.generalSettings.navPositionTop") },
+                ]}
+                width="100px"
+              />
+            </HStack>
+            <Divider />
+            <HStack justify="space-between" py={2}>
+              <Box flex={1}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  {t("settings.generalSettings.sidebarShowLabel")}
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  {t("settings.generalSettings.sidebarShowLabelDesc")}
+                </Text>
+              </Box>
+              <CustomSelect
+                value={String(sidebarShowLabel)}
+                onChange={handleSidebarShowLabelChange}
+                options={[
+                  { value: "false", label: t("settings.generalSettings.sidebarShowLabelNoText") },
+                  { value: "true", label: t("settings.generalSettings.sidebarShowLabelWithText") },
+                ]}
+                width="100px"
+              />
+            </HStack>
+            <Divider />
+            {/* 导航项拖拽排序列表已移除：
+                那些页面（工具/优化/音乐/三角洲/Steam/喜加一等）已经从导航栏删除，
+                留着一个空空的可勾选列表只会让人困惑。 */}
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+    </Box>
+  );
+}
+
+function ThemeColorSettings() {
+  const { t } = useTranslation();
+  const {
+    config,
+    setPrimaryColor,
+    resetToDefault,
+  } = useThemeColor();
+  
+  const labelColor = useColorModeValue("gray.700", "#ffffff");
+  const subLabelColor = useColorModeValue("gray.500", "#ffffff");
+  const cardBorder = useColorModeValue("gray.200", "#333333");
+  const presetBorderColor = useColorModeValue("gray.200", "#444444");
+  const presetActiveBorderColor = useColorModeValue("gray.400", "#666666");
+  
+  const handlePresetClick = (color: string) => {
+    setPrimaryColor(color);
+  };
+  
+  return (
+    <Box mb={6}>
+      <Text
+        fontSize="xs"
+        fontWeight="semibold"
+        color={subLabelColor}
+        mb={3}
+        textTransform="uppercase"
+        letterSpacing="0.05em"
+      >
+        {t("settings.appearanceSettings.themeColor")}
+      </Text>
+      <LiquidGlassCard px={4} py={3} boxShadow="sm">
+        <VStack spacing={4} align="stretch">
+          <Box>
+            <HStack mb={2}>
+              <LuPalette size={14} />
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.appearanceSettings.presets")}
+              </Text>
+            </HStack>
+            <HStack spacing={2} flexWrap="wrap">
+              {PRESET_COLORS.map((preset) => (
+                <Tooltip key={preset.value} label={t(preset.labelKey)}>
+                  <Box
+                    w="32px"
+                    h="32px"
+                    borderRadius="lg"
+                    bg={preset.value}
+                    cursor="pointer"
+                    border="2px solid"
+                    borderColor={config.primaryColor === preset.value ? presetActiveBorderColor : presetBorderColor}
+                    boxShadow={config.primaryColor === preset.value ? "0 0 0 2px rgba(255,255,255,0.2)" : "none"}
+                    onClick={() => handlePresetClick(preset.value)}
+                    transition="all 0.2s"
+                    _hover={{ transform: "scale(1.1)" }}
+                  />
+                </Tooltip>
+              ))}
+            </HStack>
+          </Box>
+          
+          <Divider borderColor={cardBorder} />
+          
+          <Box>
+            <Text fontSize="xs" color={subLabelColor} mb={2}>
+              {t("settings.appearanceSettings.customColor")}
+            </Text>
+            <CustomColorPicker color={config.primaryColor} onChange={setPrimaryColor} />
+          </Box>
+          
+          <HStack justify="flex-end">
+            <Button
+              size="xs"
+              variant="ghost"
+              onClick={resetToDefault}
+            >
+              {t("settings.appearanceSettings.resetToDefault")}
+            </Button>
+          </HStack>
+        </VStack>
+      </LiquidGlassCard>
+    </Box>
+  );
+}
+
+function AppearanceSettings() {
+  const { t } = useTranslation();
+  const { getActiveColor } = useThemeColor();
+  const { font, setFont, fontOptions, importCustomFont, removeCustomFont, importing } = useFont();
+  const {
+    backgroundMode,
+    customBgImages,
+    activeBgIndex,
+    dynamicBgVideo,
+    setBackgroundMode,
+    addCustomBgImage,
+    removeCustomBgImage,
+    setActiveBgIndex,
+    setDynamicBgVideo,
+    liquidGlassEnabled,
+    glassStyle,
+    setGlassStyle,
+    liquidGlassBlur,
+    setLiquidGlassBlur,
+    islandLiquidGlassEnabled,
+    setIslandLiquidGlassEnabled,
+    islandGlassMode,
+    setIslandGlassMode,
+    backgroundBlur,
+    setBackgroundBlur,
+    activePresetIndex,
+    presetBackgrounds,
+    setActivePresetIndex,
+    carouselEnabled,
+    setCarouselEnabled,
+    jellyBounceEnabled,
+    setJellyBounceEnabled,
+    mrColorMode,
+    mrCustomColor,
+    setMrColorMode,
+    setMrCustomColor,
+  } = useBackground();
+  // 视频预览：走 /backgrounds/* 路由（视频存在程序数据目录）
+  const videoPreviewSrc = useMemo(() => backgroundAssetUrl(dynamicBgVideo), [dynamicBgVideo]);
+  const titleColor = useColorModeValue("gray.800", "#ffffff");
+  const cardBorder = useColorModeValue("gray.200", "#333333");
+  const labelColor = useColorModeValue("gray.700", "#ffffff");
+  const subLabelColor = useColorModeValue("gray.500", "#ffffff");
+  const emptySlotBg = useColorModeValue("gray.100", "#1a1a1a");
+  const emptySlotBorder = useColorModeValue("gray.200", "#333333");
+  const activeSlotBorder = useColorModeValue("blue.400", "blue.300");
+  const modeButtonActiveColor = useColorModeValue("gray.800", "white");
+  const glassSectionBorder = useColorModeValue("rgba(0,0,0,0.08)", "rgba(255,255,255,0.08)");
+  const toast = useDynamicIsland("settings");
+
+  const themeOptions = [
+    { value: "system", label: "跟随系统" },
+    { value: "light", label: "浅色" },
+    { value: "dark", label: "深色" },
+  ];
+
+  const { themeMode, setThemeMode } = useThemeMode();
+
+  const handleThemeChange = (value: string) => {
+    setThemeMode(value as "system" | "light" | "dark");
+  };
+
+  /**
+   * 背景图上传：改成「选文件 → 复制到程序数据目录 → 存副本路径」。
+   *
+   * 为什么不再用 FileReader 转 base64：
+   * 旧实现把整张图编码成 dataURL 塞进 localStorage（上限约 5MB），
+   * 一张几 MB 的壁纸就会撑爆配额，而且此后**所有**设置都静默写不进去。
+   * 现在只复制文件、存路径，**不受任何配额限制**（10MB 视频、几 GB 素材都能存），
+   * 而且原文件删掉/移走也不影响（用的就是程序内副本）。
+   */
+  const handleImageUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    e.target.value = ""; // 立刻清空，允许连续选同一个文件
+    // 桌面端走原生文件对话框（不经过 <input type=file>）
+    const picked = await pickBackgroundFile("image");
+    if (!picked.ok) {
+      // 用户取消不提示；真失败才提示
+      if (picked.message && picked.message !== "已取消") {
+        toast({
+          title: "选择图片失败",
+          description: picked.message,
+          status: "error",
+          duration: 4000,
+          isClosable: true,
+        });
+      }
+      return;
+    }
+
+    const copied = await copyBackgroundAsset(picked.path, "image");
+    if (!copied.ok) {
+      toast({
+        title: "添加壁纸失败",
+        description: copied.message || "复制图片到程序目录失败",
+        status: "error",
+        duration: 5000,
+        isClosable: true,
+      });
+      return;
+    }
+
+    const success = addCustomBgImage(copied.path);
+    if (!success) {
+      // 超张数上限：顺手把刚复制的副本删掉，别留垃圾
+      void deleteBackgroundAsset(copied.path);
+      toast({
+        title: t("settings.appearanceSettings.maxImagesReached") || "最多只能添加4张背景图片",
+        status: "warning",
+        duration: 2500,
+        isClosable: true,
+      });
+      return;
+    }
+
+    toast({
+      title: "壁纸已添加",
+      description: `${copied.name}（${(copied.size / 1024 / 1024).toFixed(1)} MB）`,
+      status: "success",
+      duration: 2000,
+      isClosable: true,
+    });
+  };
+
+  /**
+   * 背景视频上传：同样是「选文件 → 复制到程序目录 → 存副本路径」。
+   * 视频体积大（10MB 起步），绝对不能走 base64，只能存路径。
+   */
+  const handleVideoUpload = async () => {
+    const picked = await pickBackgroundFile("video");
+    if (!picked.ok) {
+      if (picked.message && picked.message !== "已取消") {
+        toast({
+          title: "选择视频失败",
+          description: picked.message,
+          status: "error",
+          duration: 4000,
+          isClosable: true,
+        });
+      }
+      return;
+    }
+
+    const ext = picked.name.split(".").pop()?.toLowerCase() ?? "";
+    const supportedFormats = ["mp4", "webm", "mkv", "mov"];
+    if (ext && !supportedFormats.includes(ext)) {
+      toast({
+        title: t("settings.appearanceSettings.unsupportedVideoFormat", "不支持的视频格式"),
+        description: "请使用 mp4 / webm / mkv / mov",
+        status: "warning",
+        duration: 4000,
+        isClosable: true,
+      });
+      return;
+    }
+
+    const copied = await copyBackgroundAsset(picked.path, "video");
+    if (!copied.ok) {
+      toast({
+        title: "添加背景视频失败",
+        description: copied.message || "复制视频到程序目录失败",
+        status: "error",
+        duration: 5000,
+        isClosable: true,
+      });
+      return;
+    }
+
+    setDynamicBgVideo(copied.path);
+    toast({
+      title: "背景视频已设置",
+      description: `${copied.name}（${(copied.size / 1024 / 1024).toFixed(1)} MB）`,
+      status: "success",
+      duration: 2000,
+      isClosable: true,
+    });
+  };
+
+  /**
+   * 点「添加」：直接调原生文件对话框。
+   * 不再走隐藏的 <input type=file>（那种方式拿不到真实路径，
+   * 只能拿到 File 对象再转 base64，受 localStorage 配额限制）。
+   */
+  const handleAddClick = () => {
+    if (customBgImages.length >= MAX_BG_IMAGES) {
+      toast({
+        title: t("settings.appearanceSettings.maxImagesReached") || "最多只能添加4张背景图片",
+        status: "warning",
+        duration: 2000,
+        isClosable: true,
+      });
+      return;
+    }
+    void handleImageUpload({ target: { value: "" } } as unknown as React.ChangeEvent<HTMLInputElement>);
+  };
+
+  const handleVideoAddClick = () => {
+    void handleVideoUpload();
+  };
+
+  return (
+    <Box>
+      <Text fontSize="lg" fontWeight="bold" mb={6} color={titleColor}>
+        {t("settings.appearanceSettings.title")}
+      </Text>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.appearanceSettings.theme")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between">
+            <Text fontSize="sm" color={labelColor}>
+              {t("settings.appearanceSettings.themeStyle")}
+            </Text>
+            <CustomSelect
+              value={themeMode}
+              onChange={handleThemeChange}
+              options={themeOptions}
+              width="140px"
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.appearanceSettings.font")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <VStack spacing={0} align="stretch">
+            <HStack justify="space-between">
+              <Box flex={1}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  {t("settings.appearanceSettings.fontLabel")}
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  {t("settings.appearanceSettings.fontDesc")}
+                </Text>
+              </Box>
+              <CustomSelect
+                value={font}
+                onChange={(val) => setFont(val)}
+                options={fontOptions.map((opt) => ({
+                  value: opt.value,
+                  label: opt.label,
+                }))}
+                width="180px"
+              />
+            </HStack>
+            <Divider />
+            <HStack justify="space-between" py={2}>
+              <Box flex={1}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  {t("settings.appearanceSettings.importCustomFontLabel")}
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  {t("settings.appearanceSettings.importCustomFontDesc")}
+                </Text>
+              </Box>
+              <HStack spacing={2}>
+                {importing && <Text fontSize="xs" color={subLabelColor}>{t("settings.appearanceSettings.importingFont")}</Text>}
+                <LiquidGlassButton
+                  size="xs"
+                  variant="outline"
+                  borderRadius="md"
+                  leftIcon={<LuUpload size={12} />}
+                  isLoading={importing}
+                  onClick={() => {
+                    const input = document.getElementById("custom-font-upload") as HTMLInputElement;
+                    input?.click();
+                  }}
+                >
+                  {t("settings.appearanceSettings.importFontButton")}
+                </LiquidGlassButton>
+              </HStack>
+            </HStack>
+            {fontOptions.filter(f => f.isCustom).length > 0 && (
+              <>
+                <Divider />
+                {fontOptions.filter(f => f.isCustom).map((cf) => (
+                  <HStack key={cf.value} justify="space-between" py={2}>
+                    <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                      {cf.label}
+                    </Text>
+                    <HStack spacing={2}>
+                      <Tooltip label={t("settings.appearanceSettings.removeFont")}>
+                        <Box
+                          w="24px"
+                          h="24px"
+                          borderRadius="md"
+                          display="flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          cursor="pointer"
+                          transition="all 0.2s"
+                          _hover={{ bg: "rgba(255,0,0,0.1)" }}
+                          onClick={() => removeCustomFont(cf.value)}
+                        >
+                          <LuX size={14} color="red" />
+                        </Box>
+                      </Tooltip>
+                    </HStack>
+                  </HStack>
+                ))}
+              </>
+            )}
+          </VStack>
+        </LiquidGlassCard>
+        <input
+          id="custom-font-upload"
+          type="file"
+          accept=".ttf,.otf,.woff,.woff2"
+          style={{ display: "none" }}
+          onChange={async (e) => {
+            const file = e.target.files?.[0];
+            if (file) {
+              try {
+                await importCustomFont(file);
+              } catch (err) {
+                if (err instanceof Error && err.message === "DUPLICATE_FONT") {
+                  toast({
+                    title: t("settings.appearanceSettings.duplicateFont"),
+                    status: "warning",
+                    duration: 2000,
+                    isClosable: true,
+                  });
+                } else {
+                  toast({
+                    title: t("settings.appearanceSettings.importFontFailed"),
+                    status: "error",
+                    duration: 2000,
+                    isClosable: true,
+                  });
+                }
+              }
+            }
+            e.target.value = "";
+          }}
+        />
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.appearanceSettings.liquidGlass")}
+          <Badge
+            ml={2}
+            fontSize="0.6rem"
+            colorScheme="purple"
+            variant="subtle"
+            px={2}
+            py={0.5}
+            borderRadius="full"
+          >
+            BETA
+          </Badge>
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          {/* 玻璃质感三选一：关闭 / 液态玻璃 / 毛玻璃 */}
+          <HStack spacing={2.5} align="stretch">
+            {[
+              {
+                id: "off" as const,
+                title: "关闭",
+                desc: "实心卡片",
+                // 预览：实心
+                previewBg: cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.08)"),
+                previewFilter: "none",
+                previewBorder: cmv("rgba(0,0,0,0.12)", "rgba(255,255,255,0.12)"),
+                previewShadow: "none",
+              },
+              {
+                id: "liquid" as const,
+                title: "液态玻璃",
+                desc: "折射高光",
+                previewBg: cmv("rgba(255,255,255,0.28)", "rgba(255,255,255,0.10)"),
+                previewFilter: "blur(6px) saturate(1.6)",
+                previewBorder: cmv("rgba(255,255,255,0.75)", "rgba(255,255,255,0.38)"),
+                previewShadow: `0 0 0 1px ${cmv("rgba(255,255,255,0.55)", "rgba(255,255,255,0.18)")} inset, 0 6px 18px ${cmv("rgba(120,140,255,0.25)", "rgba(120,140,255,0.30)")}`,
+              },
+              {
+                id: "frost" as const,
+                title: "毛玻璃",
+                desc: "模糊磨砂",
+                previewBg: cmv("rgba(255,255,255,0.36)", "rgba(16,16,18,0.42)"),
+                previewFilter: "blur(9px) saturate(1.05)",
+                previewBorder: cmv("rgba(255,255,255,0.6)", "rgba(255,255,255,0.16)"),
+                previewShadow: "none",
+              },
+            ].map((opt) => {
+              const active = glassStyle === opt.id;
+              return (
+                <Box
+                  key={opt.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setGlassStyle(opt.id)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" || e.key === " ") setGlassStyle(opt.id);
+                  }}
+                  flex={1}
+                  px={3}
+                  py={3}
+                  borderRadius="2xl"
+                  cursor="pointer"
+                  border="1px solid"
+                  borderColor={active ? getActiveColor() : cmv("rgba(0,0,0,0.10)", "rgba(255,255,255,0.10)")}
+                  bg={active ? hexToRgba(getActiveColor(), 0.10) : "transparent"}
+                  transition="all 0.25s cubic-bezier(0.4, 0, 0.2, 1)"
+                  _hover={{
+                    borderColor: getActiveColor(),
+                    transform: "translateY(-2px)",
+                  }}
+                  _active={{ transform: "scale(0.97)" }}
+                >
+                  {/* 效果预览色块：用一块棋盘背景衬托玻璃质感 */}
+                  <Box
+                    h="34px"
+                    mb={2}
+                    borderRadius="lg"
+                    position="relative"
+                    overflow="hidden"
+                    bg={cmv("#eef1f6", "#15171c")}
+                    backgroundImage={`linear-gradient(45deg, ${cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.06)")} 25%, transparent 25%, transparent 75%, ${cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.06)")} 75%), linear-gradient(45deg, ${cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.06)")} 25%, transparent 25%, transparent 75%, ${cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.06)")} 75%)`}
+                    backgroundSize="10px 10px"
+                    backgroundPosition="0 0, 5px 5px"
+                  >
+                    <Box
+                      position="absolute"
+                      inset="4px"
+                      borderRadius="md"
+                      bg={opt.previewBg}
+                      sx={{
+                        backdropFilter: opt.previewFilter,
+                        WebkitBackdropFilter: opt.previewFilter,
+                        border: `1px solid ${opt.previewBorder}`,
+                        boxShadow: opt.previewShadow,
+                      }}
+                    />
+                  </Box>
+                  <Text fontSize="sm" fontWeight={active ? "bold" : "medium"} color={active ? getActiveColor() : labelColor}>
+                    {opt.title}
+                  </Text>
+                  <Text fontSize="2xs" color={subLabelColor} mt={0.5}>
+                    {opt.desc}
+                  </Text>
+                </Box>
+              );
+            })}
+          </HStack>
+
+          {glassStyle !== "off" && (
+            <Box mt={4} pt={3} borderTop="1px solid" borderColor={cmv("rgba(0,0,0,0.08)", "rgba(255,255,255,0.08)")}>
+              <HStack justify="space-between" mb={2}>
+                <Text fontSize="sm" color={labelColor}>
+                  {glassStyle === "frost" ? "磨砂强度" : t("settings.appearanceSettings.liquidGlassBlurLabel")}
+                </Text>
+                <Text fontSize="sm" color={getActiveColor()} fontWeight="bold">{liquidGlassBlur}</Text>
+              </HStack>
+              <Slider
+                value={liquidGlassBlur}
+                min={1}
+                max={100}
+                step={1}
+                onChange={(val) => setLiquidGlassBlur(val)}
+              >
+                <SliderTrack bg={cmv("gray.200", "gray.700")}>
+                  <SliderFilledTrack bg={getActiveColor()} />
+                </SliderTrack>
+                <SliderThumb />
+              </Slider>
+            </Box>
+          )}
+          {liquidGlassEnabled && (
+            <Box mt={4} pt={3} borderTop="1px solid" borderColor={glassSectionBorder}>
+              <HStack justify="space-between">
+                <Box flex={1}>
+                  <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                    {t("settings.appearanceSettings.islandLiquidGlassLabel")}
+                  </Text>
+                  <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                    {t("settings.appearanceSettings.islandLiquidGlassDesc")}
+                  </Text>
+                </Box>
+                <ThemeSwitch
+                  size="md"
+                  isChecked={islandLiquidGlassEnabled}
+                  onChange={() => setIslandLiquidGlassEnabled(!islandLiquidGlassEnabled)}
+                />
+              </HStack>
+              {islandLiquidGlassEnabled && (
+                <>
+                  <HStack justify="space-between" mt={3}>
+                    <Text fontSize="sm" color={labelColor}>
+                      {t("settings.appearanceSettings.islandGlassModeLabel")}
+                    </Text>
+                    <CustomSelect
+                      value={islandGlassMode}
+                      onChange={(val) => setIslandGlassMode(val as "real" | "frosted")}
+                      width="160px"
+                      options={[
+                        { value: "frosted", label: t("settings.appearanceSettings.islandGlassModeFrosted") },
+                        { value: "real", label: t("settings.appearanceSettings.islandGlassModeReal") },
+                      ]}
+                    />
+                  </HStack>
+                  <Text fontSize="xs" color={subLabelColor} mt={1}>
+                    {islandGlassMode === "real"
+                      ? t("settings.appearanceSettings.islandGlassModeRealDesc")
+                      : t("settings.appearanceSettings.islandGlassModeFrostedDesc")}
+                  </Text>
+                </>
+              )}
+            </Box>
+          )}
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.appearanceSettings.jellyBounce")}
+          <Badge
+            ml={2}
+            fontSize="0.6rem"
+            colorScheme="pink"
+            variant="subtle"
+            px={2}
+            py={0.5}
+            borderRadius="full"
+          >
+            BETA
+          </Badge>
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between">
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.appearanceSettings.jellyBounceLabel")}
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                {t("settings.appearanceSettings.jellyBounceDesc")}
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              isChecked={jellyBounceEnabled}
+              onChange={() => setJellyBounceEnabled(!jellyBounceEnabled)}
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <ThemeColorSettings />
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.appearanceSettings.customBackground")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <VStack spacing={4} align="stretch">
+            <HStack justify="space-between">
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.appearanceSettings.customBackgroundLabel")}
+              </Text>
+              <ThemeSwitch
+                size="md"
+                isChecked={backgroundMode !== "none"}
+                onChange={() => {
+                  if (backgroundMode === "none") {
+                    setBackgroundMode("image");
+                  } else {
+                    setBackgroundMode("none");
+                  }
+                }}
+              />
+            </HStack>
+
+            {backgroundMode !== "none" && (
+              <>
+                <Divider borderColor={cardBorder} />
+
+                <HStack spacing={2}>
+                  <LiquidGlassCard
+                    flex={1}
+                    px={3}
+                    py={2}
+                    cursor="pointer"
+                    onClick={() => setBackgroundMode("preset")}
+                    border="1px solid"
+                    borderColor={backgroundMode === "preset" ? getActiveColor() : "transparent"}
+                    bg={backgroundMode === "preset" ? `${getActiveColor()}15` : "transparent"}
+                  >
+                    <Text
+                      fontSize="sm"
+                      color={backgroundMode === "preset" ? modeButtonActiveColor : labelColor}
+                      textAlign="center"
+                      fontWeight="medium"
+                    >
+                      {t("settings.appearanceSettings.presetBackground")}
+                    </Text>
+                  </LiquidGlassCard>
+                  <LiquidGlassCard
+                    flex={1}
+                    px={3}
+                    py={2}
+                    cursor="pointer"
+                    onClick={() => setBackgroundMode("image")}
+                    border="1px solid"
+                    borderColor={backgroundMode === "image" ? getActiveColor() : "transparent"}
+                    bg={backgroundMode === "image" ? `${getActiveColor()}15` : "transparent"}
+                  >
+                    <Text
+                      fontSize="sm"
+                      color={backgroundMode === "image" ? modeButtonActiveColor : labelColor}
+                      textAlign="center"
+                      fontWeight="medium"
+                    >
+                      {t("settings.appearanceSettings.imageBackground")}
+                    </Text>
+                  </LiquidGlassCard>
+                  <LiquidGlassCard
+                    flex={1}
+                    px={3}
+                    py={2}
+                    cursor="pointer"
+                    onClick={() => setBackgroundMode("dynamic")}
+                    border="1px solid"
+                    borderColor={backgroundMode === "dynamic" ? getActiveColor() : "transparent"}
+                    bg={backgroundMode === "dynamic" ? `${getActiveColor()}15` : "transparent"}
+                  >
+                    <Text
+                      fontSize="sm"
+                      color={backgroundMode === "dynamic" ? modeButtonActiveColor : labelColor}
+                      textAlign="center"
+                      fontWeight="medium"
+                    >
+                      {t("settings.appearanceSettings.dynamicBackground")}
+                    </Text>
+                  </LiquidGlassCard>
+                  <LiquidGlassCard
+                    flex={1}
+                    px={3}
+                    py={2}
+                    cursor="pointer"
+                    onClick={() => setBackgroundMode("mr")}
+                    border="1px solid"
+                    borderColor={backgroundMode === "mr" ? getActiveColor() : "transparent"}
+                    bg={backgroundMode === "mr" ? `${getActiveColor()}15` : "transparent"}
+                  >
+                    <Text
+                      fontSize="sm"
+                      color={backgroundMode === "mr" ? modeButtonActiveColor : labelColor}
+                      textAlign="center"
+                      fontWeight="medium"
+                    >
+                      {t("settings.appearanceSettings.mrBackground")}
+                    </Text>
+                  </LiquidGlassCard>
+                </HStack>
+
+                {/* 自动轮播：预设壁纸与自定义图片共用同一个开关 */}
+                {(backgroundMode === "preset" || backgroundMode === "image") && (
+                  <HStack justify="space-between" w="full">
+                    <Box>
+                      <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                        {t("settings.appearanceSettings.carouselLabel")}
+                      </Text>
+                      <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                        {backgroundMode === "image"
+                          ? t("settings.appearanceSettings.carouselDescImage")
+                          : t("settings.appearanceSettings.carouselDesc")}
+                      </Text>
+                    </Box>
+                    <ThemeSwitch
+                      size="md"
+                      isChecked={carouselEnabled}
+                      onChange={() => setCarouselEnabled(!carouselEnabled)}
+                    />
+                  </HStack>
+                )}
+
+                {backgroundMode === "preset" && (
+                  <>
+                    <HStack spacing={2} justify="flex-end">
+                      {presetBackgrounds.map((preset, index) => (
+                        <Box
+                          key={preset.id}
+                          position="relative"
+                          w="160px"
+                          h="90px"
+                          borderRadius="lg"
+                          overflow="hidden"
+                          border="2px solid"
+                          borderColor={index === activePresetIndex ? activeSlotBorder : emptySlotBorder}
+                          cursor="pointer"
+                          onClick={() => setActivePresetIndex(index)}
+                          transition="all 0.2s"
+                          _hover={{ borderColor: activeSlotBorder, transform: "scale(1.02)" }}
+                        >
+                          <img
+                            src={preset.path}
+                            alt={preset.name}
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                            }}
+                          />
+                          {index === activePresetIndex && (
+                            <Box
+                              position="absolute"
+                              bottom={1}
+                              left="50%"
+                              transform="translateX(-50%)"
+                              bg="blue.500"
+                              borderRadius="full"
+                              px={1.5}
+                              py={0.5}
+                            >
+                              <LuCheck size={10} color="white" />
+                            </Box>
+                          )}
+                        </Box>
+                      ))}
+                    </HStack>
+                  </>
+                )}
+
+                {backgroundMode === "image" && (
+                  <HStack spacing={2} justify="flex-end">
+                    {Array.from({ length: MAX_BG_IMAGES }, (_, i) => i).map((index) => (
+                      <Box
+                        key={index}
+                        position="relative"
+                        w="160px"
+                        h="90px"
+                        borderRadius="lg"
+                        overflow="hidden"
+                        border="2px solid"
+                        borderColor={
+                          customBgImages[index]
+                            ? index === activeBgIndex
+                              ? activeSlotBorder
+                              : cardBorder
+                            : emptySlotBorder
+                        }
+                        cursor={customBgImages[index] ? "pointer" : "default"}
+                        onClick={() => {
+                          if (customBgImages[index]) {
+                            setActiveBgIndex(index);
+                          }
+                        }}
+                        transition="all 0.2s"
+                        _hover={
+                          customBgImages[index]
+                            ? { borderColor: activeSlotBorder, transform: "scale(1.02)" }
+                            : {}
+                        }
+                      >
+                        {customBgImages[index] ? (
+                          <>
+                            <img
+                              src={backgroundAssetUrl(customBgImages[index]) ?? ""}
+                              alt={`Background ${index + 1}`}
+                              style={{
+                                width: "100%",
+                                height: "100%",
+                                objectFit: "cover",
+                              }}
+                            />
+                            <Box
+                              position="absolute"
+                              top={1}
+                              right={1}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                // 记住要删的路径：移除后自定义列表里就找不到它了
+                                const removedPath = customBgImages[index];
+                                removeCustomBgImage(index);
+                                // 程序目录里的副本也一起删，别留垃圾
+                                // （旧版 base64 数据不是文件，跳过）
+                                if (
+                                  removedPath &&
+                                  !removedPath.startsWith("data:") &&
+                                  /^[A-Za-z]:[\\/]/.test(removedPath)
+                                ) {
+                                  void deleteBackgroundAsset(removedPath);
+                                }
+                              }}
+                              bg="blackAlpha.600"
+                              borderRadius="full"
+                              p={0.5}
+                              cursor="pointer"
+                              _hover={{ bg: "blackAlpha.800" }}
+                              transition="all 0.2s"
+                            >
+                              <LuX size={12} color="white" />
+                            </Box>
+                            {index === activeBgIndex && (
+                              <Box
+                                position="absolute"
+                                bottom={1}
+                                left="50%"
+                                transform="translateX(-50%)"
+                                bg="blue.500"
+                                borderRadius="full"
+                                px={1.5}
+                                py={0.5}
+                              >
+                                <LuCheck size={10} color="white" />
+                              </Box>
+                            )}
+                          </>
+                        ) : (
+                          <Flex
+                            w="100%"
+                            h="100%"
+                            bg={emptySlotBg}
+                            align="center"
+                            justify="center"
+                            cursor="pointer"
+                            onClick={handleAddClick}
+                            _hover={{ bg: cmv("gray.200", "#222222") }}
+                            transition="all 0.2s"
+                          >
+                            <LuUpload size={18} color={subLabelColor} />
+                          </Flex>
+                        )}
+                      </Box>
+                    ))}
+                    <input
+                      id="bg-upload-new"
+                      type="file"
+                      accept="image/*"
+                      style={{ display: "none" }}
+                      onChange={handleImageUpload}
+                    />
+                  </HStack>
+                )}
+
+                {backgroundMode === "dynamic" && (
+                  <HStack spacing={2} justify="flex-end">
+                    <Box
+                      position="relative"
+                      w="160px"
+                      h="90px"
+                      borderRadius="lg"
+                      overflow="hidden"
+                      border="2px solid"
+                      borderColor={dynamicBgVideo ? activeSlotBorder : emptySlotBorder}
+                    >
+                      {dynamicBgVideo ? (
+                        <>
+                          <video
+                            src={videoPreviewSrc!}
+                            style={{
+                              width: "100%",
+                              height: "100%",
+                              objectFit: "cover",
+                            }}
+                            muted
+                            loop
+                            autoPlay
+                          />
+                          <Box
+                            position="absolute"
+                            top={1}
+                            right={1}
+                            onClick={() => setDynamicBgVideo(null)}
+                            bg="blackAlpha.600"
+                            borderRadius="full"
+                            p={0.5}
+                            cursor="pointer"
+                            _hover={{ bg: "blackAlpha.800" }}
+                            transition="all 0.2s"
+                          >
+                            <LuX size={12} color="white" />
+                          </Box>
+                        </>
+                      ) : (
+                        <Flex
+                          w="100%"
+                          h="100%"
+                          bg={emptySlotBg}
+                          align="center"
+                          justify="center"
+                          cursor="pointer"
+                          onClick={handleVideoAddClick}
+                          _hover={{ bg: cmv("gray.200", "#222222") }}
+                          transition="all 0.2s"
+                          flexDirection="column"
+                          gap={1}
+                        >
+                          <LuUpload size={20} color={subLabelColor} />
+                          <Text fontSize="xs" color={subLabelColor}>
+                            {t("settings.appearanceSettings.uploadVideo")}
+                          </Text>
+                        </Flex>
+                      )}
+                    </Box>
+                  </HStack>
+                )}
+
+                {backgroundMode === "mr" && (
+                  <VStack spacing={3} align="stretch">
+                    <LiquidGlassCard px={4} py={3}>
+                      <HStack spacing={3}>
+                        <Box
+                          w="160px"
+                          h="90px"
+                          borderRadius="lg"
+                          overflow="hidden"
+                          flexShrink={0}
+                          position="relative"
+                          // 预览图原来是 /logo/MR.webp，该文件已移除。
+                          // 改用渐变 + MR 字样占位，避免破图，也不依赖任何外部资源。
+                          bgGradient="linear(to-br, #0f172a, #1e3a5f 45%, #7c3aed)"
+                          display="flex"
+                          alignItems="center"
+                          justifyContent="center"
+                        >
+                          <Text
+                            fontSize="2xl"
+                            fontWeight="900"
+                            color="whiteAlpha.900"
+                            letterSpacing="0.14em"
+                          >
+                            MR
+                          </Text>
+                        </Box>
+                        <Box flex={1}>
+                          <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                            {t("settings.appearanceSettings.mrBackground")}
+                          </Text>
+                          <Text fontSize="xs" color={subLabelColor} mt={1}>
+                            {t("settings.appearanceSettings.mrBackgroundDesc")}
+                          </Text>
+                        </Box>
+                      </HStack>
+                    </LiquidGlassCard>
+
+                    <LiquidGlassCard px={4} py={3}>
+                      <VStack spacing={3} align="stretch">
+                        <HStack spacing={3}>
+                          <Box
+                            as="button"
+                            flex={1}
+                            px={3}
+                            py={2}
+                            borderRadius="lg"
+                            border="2px solid"
+                            borderColor={mrColorMode === "theme" ? getActiveColor() : cardBorder}
+                            bg={mrColorMode === "theme" ? `${getActiveColor()}15` : "transparent"}
+                            onClick={() => setMrColorMode("theme")}
+                            textAlign="center"
+                            cursor="pointer"
+                            transition="all 0.2s"
+                            _hover={{ borderColor: getActiveColor() }}
+                          >
+                            <Text fontSize="sm" fontWeight="medium" color={labelColor}>
+                              {t("settings.appearanceSettings.mrColorTheme")}
+                            </Text>
+                            <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                              {t("settings.appearanceSettings.mrColorThemeDesc")}
+                            </Text>
+                          </Box>
+                          <Box
+                            as="button"
+                            flex={1}
+                            px={3}
+                            py={2}
+                            borderRadius="lg"
+                            border="2px solid"
+                            borderColor={mrColorMode === "custom" ? getActiveColor() : cardBorder}
+                            bg={mrColorMode === "custom" ? `${getActiveColor()}15` : "transparent"}
+                            onClick={() => setMrColorMode("custom")}
+                            textAlign="center"
+                            cursor="pointer"
+                            transition="all 0.2s"
+                            _hover={{ borderColor: getActiveColor() }}
+                          >
+                            <Text fontSize="sm" fontWeight="medium" color={labelColor}>
+                              {t("settings.appearanceSettings.mrColorCustom")}
+                            </Text>
+                            <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                              {t("settings.appearanceSettings.mrColorCustomDesc")}
+                            </Text>
+                          </Box>
+                        </HStack>
+                        {mrColorMode === "custom" && (
+                          <HStack justify="flex-end">
+                            <CustomColorPicker color={mrCustomColor} onChange={setMrCustomColor} />
+                          </HStack>
+                        )}
+                      </VStack>
+                    </LiquidGlassCard>
+                  </VStack>
+                )}
+              </>
+            )}
+
+            <Divider borderColor={cardBorder} />
+            <HStack justify="space-between">
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.appearanceSettings.backgroundBlurLabel")}
+              </Text>
+              <Text fontSize="sm" color={getActiveColor()} fontWeight="bold">{backgroundBlur}px</Text>
+            </HStack>
+            <Slider
+              value={backgroundBlur}
+              min={0}
+              max={30}
+              step={1}
+              onChange={(val) => setBackgroundBlur(val)}
+            >
+              <SliderTrack bg={cmv("gray.200", "gray.700")}>
+                <SliderFilledTrack bg={getActiveColor()} />
+              </SliderTrack>
+              <SliderThumb />
+            </Slider>
+            <Text fontSize="xs" color={subLabelColor}>
+              {t("settings.appearanceSettings.backgroundBlurHint")}
+            </Text>
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+    </Box>
+  );
+}
+
+function AboutSettings() {
+  const { t } = useTranslation();
+  const { getActiveColor } = useThemeColor();
+  const titleColor = useColorModeValue("gray.800", "#ffffff");
+  const labelColor = useColorModeValue("gray.700", "#ffffff");
+  const subLabelColor = useColorModeValue("gray.500", "#ffffff");
+  const inputBg = useColorModeValue("white", "whiteAlpha.200");
+
+  // 应用名称（与标题栏共用同一个存储键）
+  const [appName, setAppName] = useState("ZerayUI");
+  const [isEditingName, setIsEditingName] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+
+  // 公告板：默认读根目录「公告.txt」，用户改过则用用户内容
+  const [noticeText, setNoticeText] = useState("");
+  const [isEditingNotice, setIsEditingNotice] = useState(false);
+  const [noticeDraft, setNoticeDraft] = useState("");
+  const [noticeLoading, setNoticeLoading] = useState(true);
+
+  // 读取根目录「公告.txt」作为默认公告内容
+  const loadDefaultNotice = async (): Promise<string> => {
+    try {
+      const resp = await fetch("./公告.txt", { cache: "no-store" });
+      return resp.ok ? (await resp.text()).trim() : "";
+    } catch {
+      return "";
+    }
+  };
+
+  useEffect(() => {
+    (async () => {
+      // ---- 名称 ----
+      let name = "";
+      try {
+        name = (await store.get<string>(LOGO_NAME_STORE_KEY)) || "";
+      } catch {
+        name = "";
+      }
+      if (!name) name = localStorage.getItem(LOGO_NAME_STORE_KEY) || "";
+      if (name) setAppName(name);
+
+      // ---- 公告 ----
+      let saved = "";
+      try {
+        saved = (await store.get<string>(NOTICE_STORE_KEY)) || "";
+      } catch {
+        saved = "";
+      }
+      if (!saved) saved = localStorage.getItem(NOTICE_STORE_KEY) || "";
+
+      if (saved) {
+        setNoticeText(saved);
+        setNoticeLoading(false);
+        return;
+      }
+
+      // 没改过 → 读取根目录的 公告.txt
+      setNoticeText(await loadDefaultNotice());
+      setNoticeLoading(false);
+    })();
+  }, []);
+
+  const saveName = async () => {
+    const value = nameDraft.trim() || "ZerayUI";
+    setAppName(value);
+    setIsEditingName(false);
+    try {
+      await store.set(LOGO_NAME_STORE_KEY, value);
+      await store.save();
+      localStorage.setItem(LOGO_NAME_STORE_KEY, value);
+    } catch {
+      localStorage.setItem(LOGO_NAME_STORE_KEY, value);
+    }
+    // 广播出去：标题栏是常驻挂载的，不通知它就不会刷新
+    window.dispatchEvent(new CustomEvent("logo-name-changed", { detail: value }));
+  };
+
+  const saveNotice = async () => {
+    const value = noticeDraft.trim();
+    setNoticeText(value);
+    setIsEditingNotice(false);
+    try {
+      await store.set(NOTICE_STORE_KEY, value);
+      await store.save();
+      localStorage.setItem(NOTICE_STORE_KEY, value);
+    } catch {
+      localStorage.setItem(NOTICE_STORE_KEY, value);
+    }
+  };
+
+  const resetNotice = async () => {
+    // 键名是「恢复默认」，默认值 = 根目录的 公告.txt。
+    // 之前只清空了内存和 store，没重新读文件，导致点完之后：
+    //   编辑框里还留着旧的自定义内容 / 退出编辑后显示「（暂无公告）」
+    // 直到刷新页面才变回默认 —— 和按钮语义不符，看起来像没生效。
+    try {
+      await store.delete(NOTICE_STORE_KEY);
+      await store.save();
+      localStorage.removeItem(NOTICE_STORE_KEY);
+    } catch {
+      localStorage.removeItem(NOTICE_STORE_KEY);
+    }
+    const restored = await loadDefaultNotice();
+    setNoticeText(restored);
+    setNoticeDraft(restored);
+  };
+
+  return (
+    <Box>
+      <Text fontSize="lg" fontWeight="bold" mb={6} color={titleColor}>
+        {t("settings.aboutSettings.title")}
+      </Text>
+
+      {/* 应用名称：一整个大字体居中，可点击编辑
+          外层套 LiquidGlassCard：否则白字直接压在亮色壁纸上完全看不见 */}
+      <LiquidGlassCard mb={5} py={7} px={4} boxShadow="sm">
+        <VStack spacing={2} align="center">
+          {isEditingName ? (
+            <HStack spacing={2}>
+              <Input
+                value={nameDraft}
+                onChange={(e) => setNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void saveName();
+                  if (e.key === "Escape") setIsEditingName(false);
+                }}
+                size="lg"
+                w="320px"
+                textAlign="center"
+                fontSize="3xl"
+                fontWeight="bold"
+                borderRadius="xl"
+                bg={inputBg}
+                autoFocus
+              />
+              <IconButton
+                aria-label="保存名称"
+                icon={<LuCheck size={15} />}
+                size="sm"
+                borderRadius="full"
+                colorScheme="green"
+                onClick={() => void saveName()}
+              />
+              <IconButton
+                aria-label="取消"
+                icon={<LuX size={15} />}
+                size="sm"
+                borderRadius="full"
+                variant="ghost"
+                onClick={() => setIsEditingName(false)}
+              />
+            </HStack>
+          ) : (
+            <HStack spacing={2} role="button" cursor="pointer" onClick={() => {
+              setNameDraft(appName);
+              setIsEditingName(true);
+            }} _hover={{ opacity: 0.8 }} transition="opacity 0.2s">
+              <Text
+                fontSize="5xl"
+                fontWeight="bold"
+                color={titleColor}
+                letterSpacing="0.02em"
+                lineHeight="1.2"
+              >
+                {appName}
+              </Text>
+              <IconButton
+                aria-label="编辑应用名称"
+                icon={<LuPencil size={14} />}
+                size="sm"
+                variant="ghost"
+                borderRadius="full"
+                color={subLabelColor}
+                opacity={0.5}
+                _hover={{ opacity: 1 }}
+                title="点击编辑名称"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setNameDraft(appName);
+                  setIsEditingName(true);
+                }}
+              />
+            </HStack>
+          )}
+        </VStack>
+      </LiquidGlassCard>
+
+      {/* 公告板：一整块，默认读根目录 公告.txt */}
+      <Box mb={4}>
+        <HStack justify="space-between" mb={2}>
+          <Text
+            fontSize="xs"
+            fontWeight="semibold"
+            color={subLabelColor}
+            textTransform="uppercase"
+            letterSpacing="0.05em"
+          >
+            公告
+          </Text>
+          {!isEditingNotice && (
+            <Button
+              size="xs"
+              variant="ghost"
+              leftIcon={<LuPencil size={12} />}
+              color={subLabelColor}
+              onClick={() => {
+                setNoticeDraft(noticeText);
+                setIsEditingNotice(true);
+              }}
+            >
+              编辑
+            </Button>
+          )}
+        </HStack>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          {isEditingNotice ? (
+            <VStack align="stretch" spacing={2}>
+              <Textarea
+                value={noticeDraft}
+                onChange={(e) => setNoticeDraft(e.target.value)}
+                placeholder="在这里写公告内容；留空保存则恢复读取根目录的 公告.txt"
+                minH="120px"
+                fontSize="sm"
+                borderRadius="lg"
+                resize="vertical"
+                bg={inputBg}
+              />
+              <HStack justify="space-between">
+                <Button size="xs" variant="ghost" color={subLabelColor} onClick={() => void resetNotice()}>
+                  恢复默认
+                </Button>
+                <HStack spacing={2}>
+                  <Button size="xs" variant="ghost" onClick={() => setIsEditingNotice(false)}>
+                    取消
+                  </Button>
+                  <Button size="xs" colorScheme="green" onClick={() => void saveNotice()}>
+                    保存
+                  </Button>
+                </HStack>
+              </HStack>
+            </VStack>
+          ) : (
+            <Text fontSize="sm" color={labelColor} whiteSpace="pre-wrap" lineHeight="tall">
+              {noticeLoading ? "读取中…" : noticeText || "（暂无公告，可点击右上角「编辑」填写）"}
+            </Text>
+          )}
+        </LiquidGlassCard>
+      </Box>
+
+      {/* 界面来源：正中间（同样套玻璃卡片保证可读） */}
+      <LiquidGlassCard py={6} px={4} textAlign="center" boxShadow="sm">
+        <Text fontSize="2xs" color={subLabelColor} textTransform="uppercase" letterSpacing="0.08em" mb={1}>
+          界面来源
+        </Text>
+        <Text fontSize="2xl" fontWeight="bold" color={getActiveColor()} letterSpacing="0.02em">
+          NexBox
+        </Text>
+        <Text fontSize="2xs" color={subLabelColor} mt={1}>
+          GPL-3.0 · 纯 UI 外壳版
+        </Text>
+      </LiquidGlassCard>
+    </Box>
+  );
+}
+
+export default function SettingsPage() {
+  const [activeItem, setActiveItem] = useState("general");
+  const [searchParams] = useSearchParams();
+  const { t } = useTranslation();
+  const { jellyBounceEnabled } = useBackground();
+  const isFirstRender = useRef(true);
+
+  // 支持通过 URL ?section=xxx 定位子菜单（如托盘"检查更新"导航到 /settings?section=about）
+  useEffect(() => {
+    const section = searchParams.get("section");
+    if (section && settingItems.some((item) => item.id === section)) {
+      setActiveItem(section);
+    }
+  }, [searchParams]);
+
+  // 子菜单切换时触发果冻弹跳动画（跳过首次挂载，避免与路由切换动画重复）
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    if (!jellyBounceEnabled) return;
+    document.body.classList.remove("jelly-bounce-active");
+    void document.body.offsetWidth; // 强制 reflow
+    document.body.classList.add("jelly-bounce-active");
+    const timer = setTimeout(() => {
+      document.body.classList.remove("jelly-bounce-active");
+    }, 700);
+    return () => {
+      clearTimeout(timer);
+      document.body.classList.remove("jelly-bounce-active");
+    };
+  }, [activeItem, jellyBounceEnabled]);
+
+  return (
+    <Flex gap={6} pt={8}>
+      <Box w="180px" flexShrink={0} position="sticky" top={8} alignSelf="flex-start">
+        <VStack spacing={0.5} align="stretch">
+          {settingItems.map((item) => {
+            const isActive = activeItem === item.id;
+
+            return (
+              <LiquidGlassMenuItem
+                key={item.id}
+                isActive={isActive}
+                onClick={() => setActiveItem(item.id)}
+                icon={item.icon}
+              >
+                {/* 老分页走 i18n key；「批量」是新加的，直接给中文（语言包里还没有它，
+                    硬编码反而更稳 —— 缺 key 时 t() 会回显原始 key，界面会出现 "settings.batch"） */}
+                {"labelKey" in item ? t(item.labelKey) : item.label}
+              </LiquidGlassMenuItem>
+            );
+          })}
+        </VStack>
+      </Box>
+
+      <Box flex={1}>
+        {/* 直接渲染子菜单，不做 motion 动画：opacity/transform 动画会让 backdrop-filter 失效，
+            导致液态玻璃卡片在切换时先透明、动画结束后瞬间出现模糊 */}
+        <div key={activeItem} style={{ position: 'relative', zIndex: 1 }}>
+          {activeItem === "general" && <GeneralSettings />}
+          {activeItem === "appearance" && <AppearanceSettings />}
+          {activeItem === "advanced" && <AdvancedPage />}
+          {activeItem === "batch" && <BatchPage />}
+          {activeItem === "about" && <AboutSettings />}
+        </div>
+      </Box>
+    </Flex>
+  );
+}

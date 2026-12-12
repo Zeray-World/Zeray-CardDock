@@ -1,0 +1,4526 @@
+"""
+ZerayUI 桌面壳
+==============
+基于 NexBox 的纯 UI / 动画外壳，用 pywebview 套一层原生窗口。
+
+窗口行为全部交给 pywebview 处理：
+  - 拖动窗口：由系统标题栏 / pywebview 自带能力负责
+  - 最大化 / 还原 / 最小化：通过 JS API 桥接
+  - 关闭：支持三种行为（询问 / 直接退出 / 最小化到托盘），
+    由前端写入的配置文件决定，跟界面上「关闭按钮行为」设置保持一致
+
+前端通过 window.pywebview.api.* 调用本文件末尾的 Api 类。
+
+运行前提
+--------
+1. 已执行过 `pnpm install` 与 `pnpm build`，存在 dist/index.html
+2. 已安装 pywebview（pip install pywebview）
+
+用法
+----
+    python main.py            # 正常启动
+    python main.py --dev      # 加载 Vite 开发服务器（需先运行 pnpm dev）
+    python main.py --debug    # 打开 WebView 调试工具
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import functools
+import http.server
+import json
+import mimetypes
+import os
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+# Windows 控制台默认 GBK，中文提示会乱码，强制切到 UTF-8
+try:
+    if os.name == "nt":
+        os.system("chcp 65001 >nul 2>&1")
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+APP_TITLE = "ZerayUI"
+APP_DIR = Path(__file__).resolve().parent
+DIST_DIR = APP_DIR / "dist"
+DEV_URL = "http://127.0.0.1:5199/"
+# 生产模式固定的本地服务端口。
+# 浏览器按 origin（含端口）隔离 localStorage，而前端把主题、语言、关闭行为
+# 等设置全存在 localStorage 里。以前每次启动都随机取端口，
+# origin 每次都不同 → 上次保存的设置这次读不到，表现为「设置每次重启都被重置」。
+# 固定端口后 origin 稳定，设置才能真正持久化；端口被占用时才退回随机端口。
+# 用 5200（紧邻 dev 的 5199，但不冲突）。
+FIXED_PORT = 5200
+
+# 「导入目录 → 复制模式」一次最多拷多少个文件。
+# 导入向导本身的上限是 20000（reflect.MAX_ENTRIES），但复制是**真实磁盘写入**，
+# 20000 个文件可能好几 GB、耗时几分钟。给一个更保守的上限，超出的告诉用户而不是拖死。
+MAX_COPY_FILES = 5000
+
+# ---- 复制进度（给前端轮询用）-----------------------------------------------
+# 为什么需要：`shutil.copytree` 拷 20GB 游戏要十几分钟，中间前端拿不到任何反馈，
+# 用户会以为程序卡死。这里把它包一层，用 `copy_function` 钩子按文件累计进度。
+#
+# 为什么要全局变量而不是 return：pywebview 的每个调用是**独立线程**，长耗时调用
+# 会一直挂着不返回；前端没法等它，只能另开一个 `get_copy_progress` 轮询。
+# 用锁保护，避免轮询线程读到半个状态。
+_COPY_PROGRESS: dict = {
+    "active": False,
+    "label": "",          # 人类可读：正在拷哪个目录
+    "done_bytes": 0,
+    "total_bytes": 0,
+    "done_files": 0,
+    "total_files": 0,
+    "current": "",        # 当前文件（相对路径，太长的话前端自己截）
+    "started_at": 0.0,
+    "error": "",
+}
+_COPY_PROGRESS_LOCK = threading.Lock()
+
+
+def webview_storage_path() -> str:
+    """本程序专属的 WebView2 数据目录（localStorage / 会话就存这里）。
+
+    为什么必须显式指定：
+    pywebview 的 private_mode 默认是 True（见 webview/_state），此时
+    winforms.init_storage() 会把 UserDataFolder 设成一个**临时目录**
+    （tempfile.TemporaryDirectory），程序一退出就没了。前端把主题、语言、
+    关闭行为等设置全存在 localStorage，于是每次重启
+    全部丢失——表现为「设置点了保存，重启又变回默认」。
+    所以这里显式 private_mode=False + 固定的专属目录。
+    """
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
+    if base:
+        path = Path(base) / "ZerayUI"
+    else:  # 极端环境下取不到标准目录，退回程序目录下的隐藏目录
+        path = APP_DIR / ".webview_data"
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return str(path)
+# 前端把「关闭行为」写到这里，Python 端启动时读一次
+WINDOW_PREFS_FILE = APP_DIR / "窗口设置.json"
+
+
+def _user_backgrounds_dir() -> Path:
+    """用户上传的背景图 / 视频存放目录：**项目根下的 backgrounds/**。
+
+    为什么放这里而不是 %LOCALAPPDATA%：
+    - 这些是大文件（实测 87MB 视频），用户需要自己看得见、能管理、
+      能直接删、能拷到别的机器。
+    - %LOCALAPPDATA%\\ZerayUI\\backgrounds 藏得太深，用户根本找不到，
+      想清理只能靠程序，体验很差。
+
+    注意与 `public/backgrounds/`（内建预设壁纸）区分：
+    那个是随程序分发的静态资源，这个是用户自己的数据，两者不同。
+    URL 上也分开：预设走 `/backgrounds/*`，用户壁纸走 `/user-backgrounds/*`。
+    """
+    d = APP_DIR / "backgrounds"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    _migrate_old_backgrounds(d)
+    return d
+
+
+def _user_icons_dir() -> Path:
+    """快捷方式图标目录：**项目根下的 icons/**。
+
+    和 backgrounds/ 同样的理由：文件要用户看得见、能删、能拷走。
+    用户自己选的图标和从 exe 抽出来的缓存图标都放这里，
+    URL 前缀走 `/user-icons/*`（和 `/backgrounds/*`、`/user-backgrounds/*` 都不撞）。
+    """
+    d = APP_DIR / "icons"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def thumbnails_dir() -> Path:
+    """卡片缩略图缓存目录：**项目根下的 thumbnails/**。
+
+    这里是纯缓存：删了不影响功能，下次用到会自动重新生成。
+    放在项目根而不是临时目录，是因为它跟着项目走 —— 换机器拷贝整个
+    文件夹时缩略图一起带走，不用重新生成几百张。
+
+    URL 前缀 `/user-thumbs/*`。注意它和 `/user-backgrounds`、
+    `/user-icons`、`/user-library` 必须是**不同前缀**，否则会互相劫持
+    （早期 `/backgrounds/` 劫持过预设壁纸，见维护文档 §2.7）。
+    """
+    d = APP_DIR / "thumbnails"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _user_library_dir() -> Path:
+    """程序自带的文件库：**项目根下的 library/**。
+
+    用户点「复制程序 / 复制目录」或者开着「添加时复制」时，文件会被搬一份到这里。
+    目的很直白：整个文件夹拷到另一台机器就能直接用，原文件删了也不影响。
+    URL 前缀 `/user-library/*`（和 /backgrounds、/user-backgrounds、/user-icons 都不撞）。
+    """
+    d = APP_DIR / "library"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _resolve_app_path(raw: str) -> Path | None:
+    """把「程序目录内的相对路径」解析成绝对路径。
+
+    为什么复制进 library 的条目要存**相对路径**（如 `library\\tool.exe`）：
+    用户要的是"整个文件夹拷到另一台电脑照样能用"。存绝对路径的话，
+    换台机器盘符一变就全失效了，复制就白做了。
+    绝对路径原样返回（用户添加的普通程序本来就是绝对路径）。
+    """
+    if not raw:
+        return None
+    try:
+        p = Path(raw)
+        if not p.is_absolute():
+            p = APP_DIR / p
+        return p.resolve()
+    except (OSError, ValueError):
+        return None
+
+
+def _expand_env_text(text: str) -> str:
+    """展开 `%SystemRoot%` 这类环境变量（未定义的保持原样，永不抛异常）。
+
+    快捷方式里的目标 / 图标路径经常写成环境变量形式（`%ProgramFiles%\\App\\a.exe`），
+    直接用 Path() 会当成一个字面名字带百分号的相对路径 → 文件"不存在"。
+    """
+    if not text or "%" not in text:
+        return text or ""
+    try:
+        return os.path.expandvars(text)
+    except Exception:
+        return text
+
+
+def _shortcut_expand(p: Path) -> dict:
+    """把 `.lnk` 展开成它真正指向的东西。**永不抛异常。**
+
+    实现在 shortcuts.py（纯 Python 解析 MS-SHLLINK，孤例才退回 PowerShell）。
+
+    为什么要在 main.py 里包这么一层而不是各处直接 import shortcuts：
+      1. `shortcuts` 是可选能力（第三方精简环境里可能缺），这里统一吞掉 ImportError；
+      2. 调用点有七八个，统一形状 `{ok, is_shortcut, target, ...}` 才不会各写一套判断。
+
+    返回同 shortcuts.resolve()：{ok, is_shortcut, source, target, exists, is_dir,
+    args, work_dir, icon, description, run_as_admin, method, chain, message}
+    """
+    empty = {
+        "ok": False, "is_shortcut": False, "source": str(p or ""), "target": "",
+        "exists": False, "is_dir": False, "args": "", "work_dir": "", "icon": "",
+        "description": "", "run_as_admin": False, "method": "", "chain": [],
+        "message": "",
+    }
+    try:
+        if p is None:
+            return empty
+        if Path(p).suffix.lower() != ".lnk":
+            return empty
+        import shortcuts
+
+        return shortcuts.resolve(str(p))
+    except ImportError:
+        # 没有 shortcuts.py：退回「按 lnk 自己启动」（老行为），不能让功能整个坏掉
+        empty["is_shortcut"] = True
+        empty["message"] = "缺少 shortcuts.py，无法展开快捷方式"
+        return empty
+    except Exception as exc:  # noqa: BLE001
+        empty["is_shortcut"] = True
+        empty["message"] = f"展开快捷方式失败：{exc}"
+        return empty
+
+
+def _unwrap_shortcut(p: Path | None, want: str = "file") -> Path | None:
+    """拿到「真正该操作的那个路径」：`.lnk` 就展开，其它原样返回。
+
+    这是本项目所有"用到卡片路径"的地方**必须**走的一层。
+
+    参数
+    ----
+    want : "file"   → 只要目标是文件/可执行文件才替换（抽图标、复制、启动都用这个）
+           "any"    → 目标是目录也替换（目录快捷方式定位时用）
+           "exists" → 只要目标存在就替换
+
+    为什么要区分：一个指向目录的 .lnk，如果拿来当 exe 去抽图标 / 启动会失败；
+    这种时候保留 lnk 本身走系统默认行为反而更稳。
+    """
+    if p is None:
+        return None
+    try:
+        if Path(p).suffix.lower() != ".lnk":
+            return p
+    except (TypeError, ValueError):
+        return p
+
+    info = _shortcut_expand(Path(p))
+    if not info.get("ok"):
+        # 展开不出来：**保留原 lnk**，交给系统自己按 lnk 处理（可能只是目标暂时离线）
+        return p
+
+    try:
+        target = Path(info["target"])
+    except (KeyError, TypeError, ValueError):
+        return p
+    if not info.get("exists"):
+        return p
+    if want == "file" and info.get("is_dir"):
+        return p
+    return target
+
+
+def _user_backup_dir() -> Path:
+    """删除 / 重定向的备份目录：**项目根下的 backups/**。
+
+    为什么放项目根：用户要能自己看见、能直接打开翻、能自己删。
+    备份目录里一个子目录 = 一份备份，名字就是时间戳，用户一眼认得出。
+
+    注意：library 和 backups 都在 APP_DIR 下（同一个卷），所以备份用
+    `shutil.move` 是**同卷重命名**，2GB 的游戏目录也是毫秒级，不会真的拷一份。
+    """
+    d = APP_DIR / "backups"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _same_volume(a: Path, b: Path) -> bool:
+    """两个路径是否在同一个卷上（跨卷时 shutil.move 会退化成真实复制）。
+
+    为什么需要它：
+    `backup_path` 的注释写着「backups/ 和 library/ 都在程序根目录下，同一个卷
+    → move 是重命名，2GB 的游戏目录也是毫秒级」。但同一份文件的 `_rel_to_app`
+    注释又在明确鼓励用户把 library/ 挪到别的盘、原位置建 junction
+    （`mklink /J <程序目录>\\library D:\\gameslib`）。
+
+    这两个前提是矛盾的：library 一旦指向别的盘，move 就变成 copytree + rmtree，
+    20GB 游戏要拷十几分钟，而 backup_path 完全不写进度 —— 界面表现为"点了删除
+    卡死"，用户强杀进程后留下半截备份且源目录没删，下次再删又拷一遍。
+    """
+    try:
+        return a.stat().st_dev == b.stat().st_dev
+    except OSError:
+        # 判断不了就当作同卷（走原来的 move 路径，行为和以前一致）
+        return True
+
+
+def _move_with_progress(src: Path, dst: Path, label: str = "") -> None:
+    """把 src 移到 dst：同卷直接 rename；跨卷走「拷进 .part 再改名，最后删源」。
+
+    ⚠️ 跨卷时绝不能直接 shutil.move：
+      它是 copy2 + rmtree(src)，中途失败/被杀会留下「目标半截 + 源还在」或更糟的
+      状态。这里改成显式的三段式，失败时目标只留一个可识别的 .part 残骸，
+      源目录完好无损，用户重试即可。
+    """
+    if _same_volume(src, dst.parent):
+        shutil.move(str(src), str(dst))
+        return
+
+    # 跨卷：先拷到同目录下的 .part，成功后再改名，最后删源
+    tmp = dst.with_name(f"{dst.name}.moving.part")
+    try:
+        _copy_progress_reset(label or src.name)
+        try:
+            if src.is_dir():
+                _copytree_with_progress(src, tmp, label=label or src.name)
+            else:
+                with _COPY_PROGRESS_LOCK:
+                    _COPY_PROGRESS.update({
+                        "active": True,
+                        "label": label or src.name,
+                        "done_bytes": 0,
+                        "total_bytes": src.stat().st_size,
+                        "done_files": 0,
+                        "total_files": 1,
+                        "current": src.name,
+                        "started_at": time.monotonic(),
+                        "error": "",
+                    })
+                (dst.parent).mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, tmp)
+                size = tmp.stat().st_size
+                with _COPY_PROGRESS_LOCK:
+                    _COPY_PROGRESS["done_bytes"] = size
+                    _COPY_PROGRESS["done_files"] = 1
+            os.replace(tmp, dst)
+        finally:
+            _copy_progress_finish()
+        # 目标已就位，这时才删源。删失败只记日志（备份在那里，数据没丢）
+        try:
+            if src.is_dir():
+                shutil.rmtree(src)
+            else:
+                src.unlink()
+        except OSError as exc:
+            log(f"[备份] 跨卷搬移后清理源失败（备份已就位，可手动删）：{exc}")
+    except Exception:
+        # 失败只清自己建的 .part，源目录一动不动
+        try:
+            if tmp.is_dir():
+                shutil.rmtree(tmp, ignore_errors=True)
+            elif tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def _free_bytes(path: Path) -> int:
+    """目标盘剩余可用字节数；取不到返回 -1（调用方据此放弃阻止，不要误拦用户）。
+
+    用标准库 shutil.disk_usage：以前这里是手写的
+    GetDiskFreeSpaceExW（ctypes + 三个 c_ulonglong 出参 + 错误码判断，18 行），
+    换成标准库只要一行，而且跨平台 —— 手写那版对 UNC 路径和刚拔插的盘符
+    边界情况还得自己兜。
+    """
+    try:
+        return int(shutil.disk_usage(str(path)).free)
+    except OSError:
+        return -1
+
+
+def _path_size(p: Path, timeout: float | None = None) -> int:
+    """文件 / 目录的总字节数（目录递归累加）。算不出来就返回 0，不要因此报错。
+
+    参数 timeout（秒）：目录体积的**时间上限**。给了上限时，超时就返回
+    已经累加到的值（偏小的不完整值），并在 _path_size_partial 里标记。
+
+    为什么需要上限（实测踩到的真卡死）：
+    `path_info` 在「复制目录」之前被调用来显示「这一坨多大」。
+    用户完全可能选中 `C:\\Windows` / `D:\\Games` 这种几十 GB、几十万文件的目录，
+    全量 os.walk 在机械盘或网络盘上要**几分钟**，而这是 pywebview 的一个
+    js_api 调用 —— 调用方 await 一直等不到，弹窗就停在「正在读目录…」，
+    用户只能杀进程。实测 path_info("C:\\Windows") 递归到 186 亿字节仍未返回。
+    """
+    try:
+        if p.is_file():
+            return p.stat().st_size
+        total = 0
+        deadline = (time.monotonic() + timeout) if timeout else None
+        for root, _dirs, files in os.walk(p):
+            for name in files:
+                try:
+                    total += (Path(root) / name).stat().st_size
+                except OSError:
+                    continue
+            # 每层目录检查一次：比每个文件都取一次时间便宜得多，
+            # 而且目录层级数远小于文件数，精度足够
+            if deadline is not None and time.monotonic() > deadline:
+                return total
+        return total
+    except OSError:
+        return 0
+
+
+def _path_size_partial(p: Path, timeout: float | None = None) -> tuple[int, bool]:
+    """体积 + 是否「没数完」。给 path_info 用：界面必须能区分
+    「真的这么大」和「没数完就先返回了」，否则用户会把偏小的数字当成真实体积。
+
+    返回 (bytes, partial)。partial=True 表示 bytes 只是下限。
+    """
+    try:
+        if p.is_file():
+            return p.stat().st_size, False
+    except OSError:
+        return 0, False
+
+    total = 0
+    deadline = (time.monotonic() + timeout) if timeout else None
+    try:
+        for root, _dirs, files in os.walk(p):
+            for name in files:
+                try:
+                    total += (Path(root) / name).stat().st_size
+                except OSError:
+                    continue
+            if deadline is not None and time.monotonic() > deadline:
+                return total, True
+    except OSError:
+        return total, True
+    return total, False
+
+
+def _human_bytes(n: int) -> str:
+    """给用户看的体积说明（MB / GB），避免提示里出现一串难读的字节数。"""
+    size = float(max(0, n))
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if size < 1024 or unit == "TB":
+            return f"{size:.0f} {unit}" if unit in ("B", "KB") else f"{size:.1f} {unit}"
+        size /= 1024
+    return f"{size:.1f} TB"
+
+
+def _rel_to_app(p: Path) -> str:
+    """取相对程序目录的路径字符串（不在程序目录内返回空串）。
+
+    ⚠️ 为什么**不能**用 `p.resolve().relative_to(APP_DIR.resolve())`：
+
+    用户为了省 C 盘，很可能把 `library/` 挪到别的盘、再在原位置建一个
+    junction（`mklink /J <程序目录>\\library D:\\gameslib`）—— 这是启动器类
+    软件的常规做法，而且本项目「整个文件夹拷走就能换机器用」的卖点鼓励用户
+    把数据搬来搬去。
+
+    此时 `dst` 是 `APP_DIR\\library\\Game`（字面路径仍在程序目录内），
+    但 `resolve()` 会**跟穿 junction** 得到 `D:\\gameslib\\Game`，
+    于是 `relative_to(APP_DIR)` 抛 ValueError → 本函数返回空串 →
+    卡片存下**空路径**：打不开、点路径行没反应、`paths_exist` 还会跳过空串
+    导致它永远不被描红（用户完全没有线索，只能删卡重加）。
+
+    正确做法：**先按字面路径算相对**，只有字面算不出来时（真的在程序目录外）
+    再退回 resolve 版本。这样 junction 场景得到正常相对路径，
+    真正越界的路径仍然返回空串。
+    """
+    candidates: list[Path] = []
+    # 1) 字面路径（不跟穿 junction / 符号链接）—— junction 场景靠这一条
+    try:
+        candidates.append(Path(os.path.abspath(str(p))))
+    except (OSError, ValueError):
+        pass
+    # 2) resolve 后的路径 —— 非 junction 的普通场景（也处理 .. 之类的归一化）
+    try:
+        candidates.append(p.resolve())
+    except (OSError, ValueError):
+        pass
+
+    app_resolved = None
+    try:
+        app_resolved = APP_DIR.resolve()
+    except OSError:
+        pass
+    app_abspath = Path(os.path.abspath(str(APP_DIR)))
+
+    for cand in candidates:
+        for base in (app_abspath, app_resolved):
+            if base is None:
+                continue
+            try:
+                return str(cand.relative_to(base))
+            except ValueError:
+                continue
+    return ""
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    """child 是否在 parent 里面（含同路径）。用 relative_to 判断，不依赖 3.9+ 的
+    Path.is_relative_to，免得把程序的 Python 版本要求悄悄抬上去。"""
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _safe_file_name(name: str) -> str:
+    """把文件名收敛成 Windows 允许的形式（保留中文，去掉路径分隔符与非法字符）。
+
+    这里**不清洗成纯 ASCII**：library/ 是给用户自己看的目录，
+    把「哔哩哔哩.exe」改成「bilibili.exe」只会让人找不到东西。
+    中文名在 URL 上由 library_url() 统一做 percent-encode。
+
+    ⚠️ 截断必须**保留扩展名**：
+    以前是 `cleaned[:120]` 对整串（含 .exe）直接切。一个名字很长的程序复制进来后
+    扩展名可能被切掉 → 卡片变成无扩展名文件 → isExecutablePath() 判成 file 而不是
+    program → 点一下不再启动，而是走「打开方式」。而且库目录自己是按扩展名决定
+    用什么程序打开的，没了后缀连双击都打不开。
+    """
+    import re
+
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    if not cleaned:
+        return "file"
+
+    # 拆出扩展名单独拼接，保证后缀一定完整（Windows 文件名上限 255，这里留 120 足够）
+    p = Path(cleaned)
+    stem, suffix = p.stem, p.suffix
+    # 后缀本身异常长时（不是合法扩展名）整体当 stem 处理
+    if len(suffix) > 16:
+        stem, suffix = cleaned, ""
+    keep = max(1, 120 - len(suffix))
+    return f"{stem[:keep] or 'file'}{suffix}"
+
+
+def _unique_dest(base: Path, name: str) -> Path:
+    """同名不覆盖：xxx.exe 已存在就变成 xxx (2).exe。
+
+    为什么不覆盖：用户可能两次拖同一个程序进来，
+    覆盖会悄悄毁掉之前那份（万一还引用着它）。
+    """
+    dst = base / name
+    if not dst.exists():
+        return dst
+    stem = dst.stem
+    suffix = dst.suffix
+    for i in range(2, 1000):
+        candidate = base / f"{stem} ({i}){suffix}"
+        if not candidate.exists():
+            return candidate
+    return base / f"{stem} ({int(time.time())}){suffix}"
+
+
+def _claim_file(base: Path, name: str) -> Path | None:
+    """**原子地**认领一个不存在的文件名（同名不覆盖）。
+
+    和 `_claim_dst` 同一个道理，只是目标是文件而不是目录：
+
+    `_unique_dest` 是「先 exists() 判断、再返回名字」，两步之间有窗口期。
+    并发时两个线程会拿到同一个名字，都往同一个路径写 → 最后到的赢，
+    另一个的副本根本没落地，但两个都返回 ok=True 和同一个 rel
+    → 两张卡片指向同一份文件（实测复现）。
+
+    本函数用 `open(..., "xb")`（独占创建）抢名字：谁创建成功谁就拥有它，
+    失败就换 `xxx (2).ext` 重试。返回的是**已经建好的空文件**。
+
+    ⚠️ 调用方拿到之后用 `_copy_atomic` 之类的方式填内容；失败清理时只许删
+       这个路径（一定是自己创建的）。
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    candidates = [name] + [f"{stem} ({i}){suffix}" for i in range(2, 1000)]
+    for cand_name in candidates:
+        cand = base / cand_name
+        try:
+            # "xb" = 独占创建，文件已存在就抛 FileExistsError（原子）
+            with open(cand, "xb"):
+                pass
+            return cand
+        except FileExistsError:
+            continue
+        except OSError:
+            return None
+    fallback = base / f"{stem} ({int(time.time())}){suffix}"
+    try:
+        with open(fallback, "xb"):
+            pass
+        return fallback
+    except OSError:
+        return None
+
+
+def _claim_dst(base: Path, name: str) -> Path | None:
+    """**原子地**认领一个不存在的目标名（同名不覆盖）。
+
+    和 `_unique_dest` 的区别（这是修一个真的丢数据 Bug 引入的）：
+
+    `_unique_dest` 是「先 exists() 判断、再返回名字」，调用方拿到名字之后才真正
+    创建文件/目录。**两步之间有窗口期**，pywebview 每个调用一个线程，并发时：
+
+        A: exists(library/Game)=False → 决定用 library/Game
+        B: exists(library/Game)=False → 也决定用 library/Game
+        A: copy 完成 → ok=True, rel="library\\Game"
+        B: copy 撞 WinError 183 → except 里 rmtree(library/Game) → **删掉 A 的成品**
+        A 的卡片随后指向一个不存在的路径
+
+    本函数把「判断 + 占位」合成一步：循环 `mkdir(exist_ok=False)`，
+    谁 mkdir 成功谁就拥有这个名字，失败就换 `Game (2)` 重试。
+    返回的是**已经建好的空目录**（或 None = 试了 1000 个名字都被占）。
+
+    调用方约定：
+      - 拿到目录后往里写东西；
+      - **失败清理时只许删这个目录**（它一定是自己建的）；
+      - `_unique_dest` 仍然保留给「单个文件」的场景（那里用 `_copy_atomic`，
+        临时文件名带 pid+线程 id，本来就不会撞）。
+    """
+    base.mkdir(parents=True, exist_ok=True)
+    stem = Path(name).stem
+    suffix = Path(name).suffix
+    candidates = [name] + [f"{stem} ({i}){suffix}" for i in range(2, 1000)]
+    for cand_name in candidates:
+        cand = base / cand_name
+        try:
+            cand.mkdir(parents=True, exist_ok=False)
+            return cand
+        except FileExistsError:
+            continue
+        except OSError:
+            # 盘满 / 无权限：这时候还没建出任何东西，直接放弃
+            return None
+    # 极端：1000 个名字都被占，加时间戳兜底
+    fallback = base / f"{stem} ({int(time.time())}){suffix}"
+    try:
+        fallback.mkdir(parents=True, exist_ok=False)
+        return fallback
+    except OSError:
+        return None
+
+
+def _copy_progress_reset(label: str = "") -> None:
+    with _COPY_PROGRESS_LOCK:
+        _COPY_PROGRESS.update(
+            {
+                "active": False,
+                "label": label,
+                "done_bytes": 0,
+                "total_bytes": 0,
+                "done_files": 0,
+                "total_files": 0,
+                "current": "",
+                "started_at": time.monotonic(),
+                "error": "",
+            }
+        )
+
+
+def _copy_progress_finish(error: str = "") -> None:
+    with _COPY_PROGRESS_LOCK:
+        if error:
+            _COPY_PROGRESS["error"] = error
+        _COPY_PROGRESS["active"] = False
+        _COPY_PROGRESS["current"] = ""
+
+
+def _copytree_with_progress(
+    src: Path, dst: Path, dirs_exist_ok: bool = False, label: str = ""
+) -> None:
+    """`shutil.copytree`，但把进度写进 `_COPY_PROGRESS` 供前端轮询。
+
+    为什么不用 copytree 的 dirs_exist_ok / ignore 等一堆参数：
+    我们要的只是「按文件累计字节数」，用 `copy_function` 钩子最省事 ——
+    copytree 每拷一个文件就调一次我们的函数，顺手把累计值更新掉。
+
+    为什么 total 要提前算一遍：
+    进度条需要分母。先 walk 一遍统计总字节数是**纯元数据**操作（不读文件内容），
+    几万个文件也就几百毫秒，比「拷到一半发现不知道进度到哪了」值得多。
+    统计失败（权限等问题）就退化成「只报已拷字节数」，前端显示不确定进度。
+
+    参数 dirs_exist_ok：`_claim_dst` 会先原子地建好空目录，这里要允许写进已存在的目录。
+    """
+    total_bytes = 0
+    total_files = 0
+    try:
+        for root, _dirs, files in os.walk(src):
+            for f in files:
+                try:
+                    total_bytes += os.path.getsize(os.path.join(root, f))
+                    total_files += 1
+                except OSError:
+                    continue
+    except OSError as exc:
+        log(f"[文件库] 统计目录体积失败（进度条会不完整）：{exc}")
+
+    with _COPY_PROGRESS_LOCK:
+        _COPY_PROGRESS.update(
+            {
+                "active": True,
+                # ⚠️ label 优先用调用方传进来的（批量复制会传 "[2/5] 游戏名"），
+                # 没传才退回目录名。以前这里无条件写 src.name，把批量复制
+                # 精心拼好的「第几个 / 共几个」前缀**整个覆盖掉** ——
+                # 前端 Modal 只能看到目录名，用户排队拷三个大目录时
+                # 根本判断不出整体进度到哪了（实测的 Bug）。
+                "label": label or src.name,
+                "done_bytes": 0,
+                "total_bytes": total_bytes,
+                "done_files": 0,
+                "total_files": total_files,
+                "current": "",
+                "started_at": time.monotonic(),
+                "error": "",
+            }
+        )
+
+    def _hook(a: str, b: str, **_kwargs) -> str:
+        """copytree 的 copy_function 钩子：拷一个文件、记一次进度。
+
+        ⚠️ 返回值必须是目标路径（copytree 会拿它去改 mtime / copystat），
+           忘了 return 会让 copytree 报 `TypeError`（踩过类似坑）。
+        """
+        r = shutil.copy2(a, b)
+        try:
+            size = os.path.getsize(b)
+        except OSError:
+            size = 0
+        try:
+            rel = str(Path(b).relative_to(dst))
+        except ValueError:
+            rel = Path(b).name
+        with _COPY_PROGRESS_LOCK:
+            _COPY_PROGRESS["done_bytes"] = int(_COPY_PROGRESS["done_bytes"]) + size
+            _COPY_PROGRESS["done_files"] = int(_COPY_PROGRESS["done_files"]) + 1
+            _COPY_PROGRESS["current"] = rel
+        return r
+
+    shutil.copytree(src, dst, copy_function=_hook, dirs_exist_ok=dirs_exist_ok)
+
+
+def _copy_atomic(src: Path, dst: Path) -> None:
+    """把 src 复制到 dst：先写临时文件、成功后再原子替换。
+
+    ⚠️ 为什么不能直接 `if not dst.exists(): shutil.copy2(src, dst)`：
+    复制大文件时如果中途失败（磁盘满、U 盘拔出、进程被杀），会在 dst 留下
+    **半截文件**。下次用户对同一个源再选一次时，`dst.exists()` 为真 → 跳过复制
+    → 直接返回成功。结果用户拿到一个坏文件却收到"成功"提示：
+    背景视频黑屏、图标破图，而且没有任何途径发现（实测过）。
+
+    这里的做法：
+      1. 内容先写到同目录的临时文件（`.part` 后缀）
+      2. 校验字节数与源一致（防"写了一半却报成功"）
+      3. 用 os.replace 原子替换到目标名
+      4. 任何一步失败都清掉临时文件，不让残骸留在目录里
+    """
+    tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.part")
+    try:
+        shutil.copy2(src, tmp)
+        expected = src.stat().st_size
+        actual = tmp.stat().st_size
+        if actual != expected:
+            raise OSError(f"复制不完整（期望 {expected} 字节，实际 {actual} 字节）")
+        os.replace(tmp, dst)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+# 旧版本把背景存在这里，改到根目录后要自动搬过来，否则用户之前上传的壁纸/视频
+# 会「凭空消失」（界面上还记着路径，但文件已经不在新目录 → 显示不出来）。
+_BG_MIGRATED = False
+
+
+def _migrate_old_backgrounds(new_dir: Path) -> None:
+    """把旧版 %LOCALAPPDATA%\\ZerayUI\\backgrounds 里的文件搬到项目根 backgrounds/。
+
+    只在第一次调用时执行（模块级 _BG_MIGRATED 标记），避免每次请求都扫一遍。
+    搬迁失败不影响主流程：文件留在原地，最多是那个背景显示不出来。
+    """
+    global _BG_MIGRATED
+    if _BG_MIGRATED:
+        return
+    _BG_MIGRATED = True
+
+    try:
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
+        if not base:
+            return
+        old_dir = Path(base) / "ZerayUI" / "backgrounds"
+        if not old_dir.is_dir():
+            return
+        moved = 0
+        for f in old_dir.iterdir():
+            if not f.is_file():
+                continue
+            target = new_dir / f.name
+            if target.exists():
+                # 新目录已有同名文件：保留新的，删掉旧的重复项
+                try:
+                    f.unlink()
+                except OSError:
+                    pass
+                continue
+            try:
+                shutil.move(str(f), str(target))
+                moved += 1
+            except (OSError, shutil.Error) as exc:
+                log(f"[背景] 迁移旧文件失败 {f.name}：{exc}")
+        if moved:
+            log(f"[背景] 已从旧目录迁移 {moved} 个背景文件到 {new_dir}")
+        # 旧目录空了就删掉
+        try:
+            if not any(old_dir.iterdir()):
+                old_dir.rmdir()
+        except OSError:
+            pass
+    except Exception as exc:
+        log(f"[背景] 迁移检查异常：{exc}")
+
+
+# pywebview 的每个 js_api 调用跑在独立线程里（前端可能连续调 get/set），
+# 两个线程同时写同一个 .tmp 再 os.replace 会互相踩，这里串行化。
+_PREFS_LOCK = threading.Lock()
+
+# 让 WebView2 能正确识别 webp / woff2 等静态资源
+mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/svg+xml", ".svg")
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("font/woff", ".woff")
+mimetypes.add_type("font/ttf", ".ttf")
+mimetypes.add_type("font/otf", ".otf")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")
+
+
+def log(msg: str) -> None:
+    """打印日志，同时追加到 %LOCALAPPDATA%\\ZerayUI\\main.log。
+
+    为什么要落文件：窗口启动后 stdout 就看不到了（双击启动时连控制台都没有），
+    用户报「点了没反应」这类问题时，唯一能定位的依据就是后端有没有收到调用。
+    日志按大小滚动（超过 1MB 截断重来），避免无限增长。
+    """
+    print(msg, flush=True)
+    try:
+        log_dir = Path(webview_storage_path())
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_file = log_dir / "main.log"
+        # 简单滚动：超过 1MB 就只保留最近的部分
+        if log_file.exists() and log_file.stat().st_size > 1024 * 1024:
+            tail = log_file.read_text(encoding="utf-8", errors="replace")[-200_000:]
+            log_file.write_text(tail, encoding="utf-8")
+        with log_file.open("a", encoding="utf-8") as f:
+            f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg + "\n")
+    except Exception:
+        # 写日志失败绝不能影响主流程
+        pass
+
+
+def pick_free_port(preferred: int | None = None, wait_seconds: float = 8.0) -> int:
+    """向系统申请一个空闲端口，避免与其它程序冲突。
+
+    preferred 不为空时优先用它。为什么需要固定端口：
+    浏览器把 localStorage / IndexedDB 按 **origin（含端口）** 隔离，
+    而前端把主题、语言、关闭行为等设置全存在 localStorage。
+    以前每次启动都随机取端口，origin 每次都变 → 上次存的设置这次一律读不到，
+    表现就是「设置每次重启都被重置」。所以这里优先固定端口，
+    只有该端口被占用（比如开了两个实例）时才退回随机端口。
+
+    ⚠️ 为什么被占用时要**等一会儿**再放弃：
+    「一键提权」是先用 runas 拉起管理员实例、1.2 秒后才关掉自己，这中间
+    旧实例还占着端口。新实例立刻抢不到就退回随机端口 → origin 一变，
+    主题/壁纸/问候语全部读不到（用户实测踩过）。旧实例退出只要 1~2 秒，
+    所以这里先等几秒（每 0.2 秒试一次），等到就继续用固定端口。
+    真被别的程序长期占用时，等满 wait_seconds 后才退回随机端口。
+    """
+    if preferred:
+        deadline = time.monotonic() + max(0.0, wait_seconds)
+        complained = False
+        while True:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                try:
+                    s.bind(("127.0.0.1", preferred))
+                    if complained:
+                        log(f"[信息] 端口 {preferred} 已释放，继续使用固定端口（设置不会丢）")
+                    return int(preferred)
+                except OSError:
+                    pass
+            if time.monotonic() >= deadline:
+                break
+            if not complained:
+                complained = True
+                log(f"[信息] 固定端口 {preferred} 被占用，先等上一个实例退出…")
+            time.sleep(0.2)
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    """静默的静态文件处理器 + SPA 回退。
+
+    为什么要 SPA 回退：
+    前端用的是 BrowserRouter，`/settings` 是前端路由，磁盘上并没有对应文件。
+    若不回退，直接访问或刷新这个地址会 404 白屏。
+    规则：只对「不是文件、也没有扩展名」的 GET 请求回退到 index.html。
+
+    另外负责两条**不在 dist/ 里**的资源路由：
+      /user-backgrounds/*  → 项目根 backgrounds/（用户上传的壁纸/视频）
+      /user-icons/*        → 项目根 icons/（快捷方式图标）
+    它们不经 dist/，靠这两条路由才能被 <img>/<video> 加载。
+    """
+
+    # 每个请求独立的待发送文件（在 _try_spa_fallback 里设置）
+    _bg_serve_path: str | None = None
+
+    def log_message(self, fmt: str, *args) -> None:  # noqa: D401
+        pass
+
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store, must-revalidate")
+        super().end_headers()
+
+    def _try_spa_fallback(self) -> bool:
+        """把前端路由请求改写为 index.html，交给后面默认的静态处理。
+
+        注意返回值语义：**只有真的「需要提前结束请求」时才返回 True**。
+        本函数靠改写 `self.path` 生效，改写完必须返回 False，让调用方继续
+        `super().do_GET()` 去把 index.html 读出来发出去。
+        如果这里改成 return True，调用方会直接 return，什么都不发 → 白屏。
+        """
+        from urllib.parse import unquote, urlparse
+
+        raw_path = urlparse(self.path).path
+        path = unquote(raw_path)
+
+        # ── /user-backgrounds/* 映射到程序数据目录里的用户上传背景 ──
+        # ⚠️ 前缀必须和 public/backgrounds 区分开！
+        # 预设壁纸的 URL 是 `/backgrounds/preset1.webp`（来自 dist/backgrounds/），
+        # 早期这里用 `/backgrounds/` 做前缀，把预设壁纸也劫持到了用户目录，
+        # 结果 4 张预设全部 404 破图（踩过）。用户上传的走 /user-backgrounds/。
+        if path.startswith("/user-backgrounds/"):
+            rel = path[len("/user-backgrounds/") :]
+            bg_dir = _user_backgrounds_dir().resolve()
+            try:
+                target = (bg_dir / rel).resolve()
+            except OSError:
+                self.send_error(404)
+                return True
+            # 防目录穿越：必须严格在 backgrounds/ 内
+            if target != bg_dir and bg_dir not in target.parents:
+                log(f"[背景] 拒绝越界请求：{target}")
+                self.send_error(404)
+                return True
+            if not target.is_file():
+                self.send_error(404)
+                return True
+            # 不改写 self.path：直接把绝对路径交给 _serve_background_file 发送。
+            # （早期这里写过 self.path = "/@bg/" + rel，但那个路径根本不存在，
+            #   只会让后来的人以为有个 @bg 目录，已删掉。）
+            self._bg_serve_path = str(target)
+            return False
+
+        # 根路径交给默认处理（会返回 index.html）
+        if path in ("/", ""):
+            return False
+
+        # ── /user-icons/* 映射到项目根 icons/（快捷方式图标）──
+        # 与上面的 /user-backgrounds/ 完全同理：文件不在 dist/ 里，
+        # 必须靠这条路由才能被 <img> 加载。前缀故意和 /backgrounds/ 分开，
+        # 否则会劫持随程序分发的静态资源（踩过一次，见 §23）。
+        if path.startswith("/user-icons/"):
+            rel = path[len("/user-icons/") :]
+            icon_dir = _user_icons_dir().resolve()
+            try:
+                target = (icon_dir / rel).resolve()
+            except OSError:
+                self.send_error(404)
+                return True
+            if target != icon_dir and icon_dir not in target.parents:
+                log(f"[图标] 拒绝越界请求：{target}")
+                self.send_error(404)
+                return True
+            if not target.is_file():
+                self.send_error(404)
+                return True
+            # 复用同一个发送逻辑（图标很小，但共用一套代码少一处 bug）
+            self._bg_serve_path = str(target)
+            return False
+
+        # ── /user-library/* 映射到项目根 library/（随程序走的文件库）──
+        # 内置查看器要 <img>/<video> 直接加载图片视频，就必须有这条路由：
+        # 浏览器不允许 file:// 读本地文件，只能由本地 HTTP 服务发出去。
+        if path.startswith("/user-library/"):
+            rel = path[len("/user-library/") :]
+            lib_dir = _user_library_dir().resolve()
+            try:
+                target = (lib_dir / rel).resolve()
+            except OSError:
+                self.send_error(404)
+                return True
+            if target != lib_dir and lib_dir not in target.parents:
+                log(f"[文件库] 拒绝越界请求：{target}")
+                self.send_error(404)
+                return True
+            if not target.is_file():
+                self.send_error(404)
+                return True
+            self._bg_serve_path = str(target)
+            return False
+
+        # ── /user-thumbs/* 映射到项目根 thumbnails/（卡片缩略图缓存）──
+        # 与 /user-icons/ 同理：缩略图在运行时生成，不在 dist/ 里，
+        # 必须靠这条路由才能被 <img> 加载。前缀再单独一个，避免和
+        # /backgrounds、/user-backgrounds、/user-icons、/user-library 撞。
+        if path.startswith("/user-thumbs/"):
+            rel = path[len("/user-thumbs/") :]
+            thumb_dir = thumbnails_dir().resolve()
+            try:
+                target = (thumb_dir / rel).resolve()
+            except OSError:
+                self.send_error(404)
+                return True
+            if target != thumb_dir and thumb_dir not in target.parents:
+                log(f"[缩略图] 拒绝越界请求：{target}")
+                self.send_error(404)
+                return True
+            if not target.is_file():
+                self.send_error(404)
+                return True
+            self._bg_serve_path = str(target)
+            return False
+
+        # 带扩展名的按静态资源处理（找不到就让它 404，便于发现缺资源）
+        last = path.rsplit("/", 1)[-1]
+        if "." in last:
+            return False
+
+        # 真实存在的文件/目录也走默认处理
+        target = Path(self.directory) / path.lstrip("/")
+        if target.exists():
+            return False
+
+        # 其余一律回退到 index.html，由前端路由接管（改写路径，返回 False）
+        self.path = "/index.html"
+        return False
+
+    def do_GET(self) -> None:  # noqa: N802
+        self._bg_serve_path = None
+        try:
+            if self._try_spa_fallback():
+                return
+            if self._bg_serve_path:
+                self._serve_background_file(self._bg_serve_path)
+                return
+            super().do_GET()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # 用户关窗口 / 刷新 / 切走页面时浏览器会直接断开连接，
+            # 服务端写响应就会抛这几个异常。这是**完全正常**的客户端行为，
+            # 不吞掉的话每次关窗都会在日志里刷一大段 traceback（实测过）。
+            pass
+        except Exception as exc:
+            # 其它异常也别让 socketserver 打整页 traceback 把日志淹了
+            log(f"[静态服务] 请求处理异常：{type(exc).__name__}: {exc}")
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        self._bg_serve_path = None
+        try:
+            if self._try_spa_fallback():
+                return
+            if self._bg_serve_path:
+                self._serve_background_file(self._bg_serve_path, head_only=True)
+                return
+            super().do_HEAD()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            pass
+        except Exception as exc:
+            log(f"[静态服务] HEAD 处理异常：{type(exc).__name__}: {exc}")
+
+    def _serve_background_file(self, file_path: str, head_only: bool = False) -> None:
+        """把 backgrounds/ 下的文件发出去（支持 Range，让 <video> 能拖动进度）。"""
+        p = Path(file_path)
+        try:
+            size = p.stat().st_size
+        except OSError:
+            self.send_error(404)
+            return
+
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        range_header = self.headers.get("Range")
+
+        try:
+            if range_header and range_header.startswith("bytes="):
+                spec = range_header[len("bytes=") :].split(",")[0].strip()
+                start_s, _, end_s = spec.partition("-")
+
+                # ⚠️ RFC 7233 的三种形式必须分开处理：
+                #   bytes=100-200   → 从 100 到 200
+                #   bytes=100-      → 从 100 到末尾
+                #   bytes=-100      → **最后 100 字节**（后缀区间！）
+                # 早期实现把 `bytes=-100` 也当成 `start=0, end=100`，
+                # 返回的是文件**开头**的字节却声明成别的区间 ——
+                # HTML5 <video> 读 MP4 尾部 moov、拖进度条时常发这种请求，
+                # 拿到错误数据就会花屏/卡住。
+                if not start_s and end_s:
+                    # 后缀区间：最后 N 字节
+                    suffix_len = max(0, int(end_s))
+                    if suffix_len == 0:
+                        # 非法的 bytes=-0：按规范忽略 Range，回整文件
+                        start, end = 0, size - 1
+                    else:
+                        start = max(0, size - suffix_len)
+                        end = size - 1
+                else:
+                    start = int(start_s) if start_s else 0
+                    end = int(end_s) if end_s else size - 1
+
+                # 超出末尾的区间按规范回 416（早期会错报 206 + 1 字节）
+                if start >= size or start < 0 or end < start:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                start = max(0, min(start, size - 1))
+                end = max(start, min(end, size - 1))
+                length = end - start + 1
+
+                self.send_response(206)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(length))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                if head_only:
+                    return
+                with p.open("rb") as f:
+                    f.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = f.read(min(256 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
+
+            self.send_response(200)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(size))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            if head_only:
+                return
+            with p.open("rb") as f:
+                while True:
+                    chunk = f.read(256 * 1024)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # 浏览器切页/切壁纸/关窗口时会主动中断 Range 请求，这是**正常行为**。
+            # 10053 (ConnectionAbortedError) 必须一起捕获，否则会落到下面的
+            # `except OSError` 分支打一堆错误日志（之前就漏了它，日志里刷屏）。
+            pass
+        except OSError as exc:
+            # 其它 OSError 才可能真有问题（磁盘读失败等）
+            errno_val = getattr(exc, "errno", None)
+            if errno_val in (10053, 10054, 10058, 32, 104, 103):
+                # 这些都是"连接被对端关闭"类，正常
+                pass
+            else:
+                log(f"[背景] 发送文件失败：{exc}")
+
+
+class _ThreadingHTTPServer(socketserver.ThreadingMixIn, socketserver.TCPServer):
+    """多线程 HTTP 服务。
+
+    ⚠️ 必须多线程，不能用裸 TCPServer！
+    裸 TCPServer 是**串行**的：一次只处理一个请求，处理完才接下一个。
+    视频背景播放时浏览器会持续发 Range 请求拉流，一个 90MB 视频会把处理线程
+    占住几十秒，期间**所有**其它请求（CSS/JS/图片/API）全部排队阻塞 ——
+    表现就是"视频播着播着整个界面卡死不动"（实测踩过）。
+
+    ⚠️⚠️ `request_queue_size` 必须调大（默认只有 5）！
+    4K 视频播放时浏览器会同时发起多个 Range 请求（前后预读、seek 预取等），
+    加上前端资源请求，**待处理连接很容易超过 5 个**。
+    队列一满，OS 直接拒绝新连接 → 视频数据流被打断 →
+    画面卡在最后一帧不动（日志里表现为刷屏的 WinError 10053）。
+    调到 128 留足余量。
+
+    allow_reuse_address：关掉再启动时端口可能还在 TIME_WAIT，不复用会 bind 失败。
+    daemon_threads：主程序退出时别等这些线程。
+    """
+
+    allow_reuse_address = True
+    daemon_threads = True
+    # 默认 5 太小，4K 视频并发 Range 请求会被拒（详见类说明）
+    request_queue_size = 128
+
+
+def start_static_server(root: Path, port: int) -> socketserver.TCPServer:
+    """在后台线程启动静态文件服务器（多线程，见 _ThreadingHTTPServer 的说明）。"""
+    handler = functools.partial(QuietHandler, directory=str(root))
+    httpd = _ThreadingHTTPServer(("127.0.0.1", port), handler)
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    return httpd
+
+
+
+# 数据文件读取时的编码尝试顺序。
+# utf-8-sig 放最前（能吃掉 BOM），然后纯 utf-8，再 GBK（中文老记事本），
+# 最后 UTF-16 变体（PowerShell 的 `>` 重定向默认写 UTF-16LE）。
+_DATA_ENCODINGS: tuple = ("utf-8-sig", "utf-8", "gbk", "utf-16", "utf-16-le", "utf-16-be")
+
+
+def _read_text_tolerant_impl(path: Path, encodings=None) -> tuple:
+    """按多种编码尝试读文本，返回 (内容, 实际用的编码)；全失败抛 UnicodeDecodeError。
+
+    ⚠️ 单靠「能 decode 成功」不足以判断编码对：UTF-16LE 的字节里常混着
+    ASCII 的 0x00，用 utf-8 也能"成功"解出一串带 NUL 的垃圾。
+    所以额外要求：解出来的文本**不能含 NUL 字符**，且**必须能当 JSON 解析**。
+
+    为什么要有这个模块级版本：
+    `read_window_prefs()` 是模块级函数，而 `窗口设置.json` 同样在项目根、
+    同样允许用户记事本手改。它以前直接 read_text(encoding="utf-8")，
+    被另存成带 BOM / ANSI(GBK) / UTF-16 后就读不出来，
+    `get_close_behavior()` 拿到 None → 回落 "ask" →
+    用户设的「直接退出 / 最小化到托盘」静默失效。
+    """
+    raw = path.read_bytes()
+    if not raw:
+        return "", "utf-8"
+
+    encs = encodings if encodings is not None else _DATA_ENCODINGS
+    fallback = None
+    for enc in encs:
+        try:
+            text = raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+        # 剥掉可能残留的 BOM
+        if text.startswith("﻿"):
+            text = text.lstrip("﻿")
+        # 解出 NUL 说明编码选错了（典型：UTF-16LE 被当成 utf-8）
+        if "\x00" in text:
+            continue
+        try:
+            json.loads(text)
+            return text, enc
+        except (json.JSONDecodeError, ValueError):
+            if fallback is None:
+                fallback = (text, enc)
+            continue
+
+    if fallback is not None:
+        return fallback
+    raise UnicodeDecodeError("utf-8", raw, 0, min(1, len(raw)), "无法用任何已知编码解码")
+
+
+
+def read_window_prefs() -> dict:
+    """读取前端保存的窗口偏好（目前只有关闭行为）。
+
+    必须保证**永远返回 dict**：文件里是合法 JSON 但顶层不是对象（被别的工具
+    改过、被旧版本写坏、用户手改）时，json.loads 会返回 list/str/int/None，
+    调用方一 .get() 就抛 AttributeError。close() 里就是这个调用点 ——
+    点窗口关闭按钮直接抛异常，窗口关不掉（最小化/退出设置也读不到）。
+    """
+    try:
+        if WINDOW_PREFS_FILE.exists():
+            # ⚠️ 必须走多编码容错，不能直接 read_text(encoding="utf-8")。
+            #
+            # 这个文件和 程序列表.json / 设置.json 一样在**项目根目录**，
+            # 使用说明里也写了「记事本可打开、可手改」。而记事本另存会写成
+            #   「UTF-8」→ 带 BOM、 「ANSI」→ GBK、PowerShell `>` → UTF-16LE
+            # 三种都不是纯 UTF-8，直接读全部抛异常 → 落到下面的 except → 返回 {} →
+            # get_close_behavior() 拿到 None → 回落 "ask" →
+            # 用户设的「直接退出 / 最小化到托盘」**静默失效**，点关闭变成弹确认框。
+            #
+            # 实测：同一份 {"close_behavior":"close"} 用 4 种编码写入，
+            # 只有「UTF-8 无 BOM」能读出 'close'，其余三种全是 'ask'。
+            # 而 程序列表.json / 设置.json 走 _read_text_tolerant，4 种编码都正常。
+            text, _enc = _read_text_tolerant_impl(WINDOW_PREFS_FILE)
+            data = json.loads(text) if text and text.strip() else {}
+            if isinstance(data, dict):
+                return data
+            log("[窗口] 窗口设置.json 顶层不是对象，已忽略并回退默认值")
+    except Exception as exc:
+        log(f"[窗口] 读取窗口偏好失败（回退默认值）：{exc}")
+    return {}
+
+
+def write_window_prefs(prefs: dict) -> bool:
+    """写入窗口偏好，返回是否真的写成功。
+
+    必须把失败回报给调用方：以前这里 `except Exception: pass`，
+    set_close_behavior 又无条件 return True，于是文件写不进去（只读/被占用/
+    磁盘满）时前端照样提示「已保存」，而 close() 读到的还是旧值 ——
+    用户设的「最小化到托盘 / 直接退出」静默不生效。
+
+    另外必须**原子写**：以前直接 write_text，它会先把文件截成 0 字节再写，
+    这中间进程被杀/断电（用户点完设置立刻关程序正是高发时机），磁盘上就留下
+    空文件或半个 JSON。下次启动读取失败 → 关闭行为回退 ask，
+    用户明明设过「直接退出」却被弹框问。
+    做法：先写同目录临时文件并 fsync，再用 os.replace 原子替换。
+    """
+    tmp_file = WINDOW_PREFS_FILE.with_name(WINDOW_PREFS_FILE.name + ".tmp")
+    try:
+        text = json.dumps(prefs, ensure_ascii=False, indent=2)
+    except (TypeError, ValueError) as exc:
+        log(f"[窗口] 窗口偏好无法序列化：{exc}")
+        return False
+    with _PREFS_LOCK:
+        try:
+            with open(tmp_file, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_file, WINDOW_PREFS_FILE)  # 原子替换：磁盘上只有旧内容或新内容
+            return True
+        except OSError as exc:
+            log(f"[窗口] 保存窗口偏好失败：{exc}")
+            try:
+                tmp_file.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return False
+
+
+class Api:
+    """暴露给前端 JS 的窗口控制接口。
+
+    前端调用方式：window.pywebview.api.minimize() / toggle_maximize() / close()
+
+    注意：pywebview 的 Window 没有 is_maximized()，
+    因此最大化状态由 Python 侧自行记录（_maximized 标志），
+    并同时参考窗口尺寸是否等于屏幕尺寸做兜底。
+    """
+
+    def __init__(self, window=None):
+        self._window = window
+        self._maximized = False
+        self._always_on_top = False
+
+    # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
+    # 为什么要放在根目录：
+    #   localStorage 存在 WebView2 的数据目录里（%LOCALAPPDATA%\ZerayUI\EBWebView\...），
+    #   那是个多层嵌套的 leveldb 二进制文件，用户既看不见也搬不走；
+    #   而「设置」和「我的程序」是用户最想自己掌控的数据 —— 放在项目根目录就能
+    #   直接看、直接备份、直接拷到另一台机器。
+    #   现在这些 JSON 文件是**权威存储**，localStorage 只留一份镜像做首帧加速。
+    def _data_file(self, name: str) -> Path:
+        """项目根下的数据文件路径（只允许固定的几个名字，防路径穿越）。"""
+        allowed = {
+            "settings": APP_DIR / "设置.json",
+            # 首页程序启动器：分页 + 每个分页里的快捷方式
+            "launchers": APP_DIR / "程序列表.json",
+        }
+        return allowed[name]
+
+    # ── 数据文件读取的关键容错（务必看完再改）─────────────────────────
+    # 用户被明确告知「这两个 JSON 能用记事本打开、手改」（见 使用说明.md）。
+    # 一旦他们用记事本 / PowerShell 5.1 另存过，编码就可能变成：
+    #   ① ANSI(GBK)         —— 中文系统记事本的默认「ANSI」
+    #   ② UTF-8 带 BOM      —— 记事本「UTF-8」实际会写 BOM
+    # 早期实现只 `read_text(encoding="utf-8")` 且只捕获 OSError：
+    #   · GBK 文件 → UnicodeDecodeError（不是 OSError，没被捕获）→ 抛到前端
+    #   · BOM 文件 → 返回 "\ufeff{...}" → 前端 JSON.parse 失败
+    # 两种情况前端都会回落到 localStorage 镜像 / 默认空数据；而用户之后
+    # 只要切一次分页就会 persist 写盘，把空数据覆盖到原文件上 ——
+    # **全部分页卡片丢失**。这是本项目唯一会静默丢光用户数据的路径。
+    #
+    # 所以这里改成：多编码尝试 + 去 BOM + 解析失败时**自动备份坏文件**再返回。
+    _DATA_ENCODINGS = ("utf-8-sig", "utf-8", "gbk", "utf-16", "utf-16-le", "utf-16-be")
+
+    def _read_text_tolerant(self, path: Path) -> tuple[str, str]:
+        """按多种编码尝试读文本，返回 (内容, 实际用的编码)；全失败抛 UnicodeDecodeError。
+
+        顺序讲究：先 utf-8-sig（能吃掉 BOM），再纯 utf-8，然后 GBK（中文老记事本），
+        最后 UTF-16 变体（PowerShell 的 `>` 重定向默认就写 UTF-16LE）。
+
+        ⚠️ 单靠「能 decode 成功」不足以判断编码对：UTF-16LE 的字节里常混着
+        ASCII 的 0x00，用 utf-8 也能"成功"解出一串带 \\x00 的垃圾。
+        所以额外要求：解出来的文本**不能含 NUL 字符**，且**必须能当 JSON 解析**
+        （调用方要的就是 JSON）。这样能可靠地把 UTF-16 交给正确的编码处理。
+        """
+        raw = path.read_bytes()
+        if not raw:
+            return "", "utf-8"
+
+        fallback: tuple[str, str] | None = None
+        for enc in self._DATA_ENCODINGS:
+            try:
+                text = raw.decode(enc)
+            except (UnicodeDecodeError, LookupError):
+                continue
+            # utf-8-sig 只在有 BOM 时才有意义；纯 utf-8 遇到 BOM 会留下 \\ufeff，
+            # 这里统一兜底剥掉，免得前端 JSON.parse 报「Unexpected token」
+            if text.startswith("\ufeff"):
+                text = text.lstrip("\ufeff")
+            # 解出 NUL 说明编码选错了（典型：UTF-16LE 被当成 utf-8）
+            if "\x00" in text:
+                continue
+            # 优先返回"能当 JSON 解析"的那个
+            try:
+                json.loads(text)
+                return text, enc
+            except (json.JSONDecodeError, ValueError):
+                if fallback is None:
+                    fallback = (text, enc)
+                continue
+
+        if fallback is not None:
+            # 都不是合法 JSON，但至少有一种编码能把文本读出来 —— 交给调用方
+            # 走「JSON 损坏 → 备份 + 返回空」的逻辑（比直接报编码错更有用）
+            return fallback
+        raise UnicodeDecodeError("utf-8", raw, 0, min(1, len(raw)), "无法用任何已知编码解码")
+
+    def load_app_data(self, kind: str) -> str:
+        """读取设置/程序列表 JSON，返回字符串（前端自己 JSON.parse）。
+
+        返回空串表示「没有数据」——首次启动就是这个状态，前端会用默认值。
+
+        ⚠️ 绝不能在「文件存在但读不出来」时默默返回空串：
+        那会让前端以为没有数据、用默认值，然后下次保存把空的写回去。
+        （编码不兼容的道理见上面 _read_text_tolerant 上方的说明。）
+        """
+        try:
+            path = self._data_file(kind)
+        except KeyError:
+            return ""
+        if not path.is_file():
+            return ""
+
+        text = ""
+        try:
+            text, enc = self._read_text_tolerant(path)
+            if enc not in ("utf-8", "utf-8-sig"):
+                # 能读出来但编码不对（记事本存成 ANSI=GBK / PowerShell 写成 UTF-16）。
+                #
+                # ⚠️ 这里**只记日志，不写盘**。以前是顺手转存成 UTF-8，但那是个
+                #    危险的写路径 —— 实测能丢数据：
+                #      load: 读到旧文本（GBK）→ 解码 → 准备写回
+                #      save: 在这个窗口里把用户刚改的新内容写进 设置.json
+                #      load: os.replace(tmp, path) → **用旧文本覆盖掉刚存的新内容**
+                #      用户这次保存静默丢失，前端还收到 ok=True
+                #    加锁只能让两次写不交错，**救不回**这个逻辑覆盖 ——
+                #    因为 load 手里的文本本来就是旧的。
+                #
+                # 正确做法：读取路径绝不写盘。转码放到「保存」时做（save_app_data
+                # 本来就是全量覆盖写，写的时候自然就是 UTF-8）。
+                # 代价：每次启动都要再猜一遍编码 —— 那是纯内存操作，几毫秒，
+                # 比「偶尔静默丢一次用户数据」划算得多。
+                log(f"[数据] {kind} 是 {enc} 编码（读取已自动兼容，保存时会写成标准 UTF-8）")
+        except UnicodeDecodeError as exc:
+            log(f"[数据] {kind} 编码无法识别：{exc}")
+            self._quarantine_bad_data(path, kind, "编码无法识别")
+            return ""
+        except OSError as exc:
+            log(f"[数据] 读取 {kind} 失败：{exc}")
+            return ""
+
+        # 内容本身不是合法 JSON（手改漏了逗号/括号）也要保护：
+        # 备份坏文件、返回空串，让前端用默认值而不是在下次保存时把坏的写成好的。
+        # 但空文件不算坏（就是"没有数据"）。
+        if text.strip():
+            try:
+                json.loads(text)
+            except json.JSONDecodeError as exc:
+                log(f"[数据] {kind} 不是合法 JSON：{exc}")
+                self._quarantine_bad_data(path, kind, f"JSON 损坏：{exc}")
+                return ""
+        return text
+
+    # 本次进程已经隔离过的坏文件（path -> 备份路径）。
+    #
+    # ⚠️ 为什么需要：`data_status`（前端启动时诊断）和 `load_app_data`（真正读取）
+    #    都会走到 `_quarantine_bad_data`。时间戳只精确到秒，两次调用一旦跨秒，
+    #    就会给同一份坏文件生成**两份**隔离副本，在项目根目录留下一堆
+    #    `程序列表.json.bad_xxx`（实测：一次启动 2~3 份）。
+    #    用这个表保证「同一份坏文件、同一次运行」只备份一次，且两处拿到同一个路径。
+    _QUARANTINED: dict = {}
+
+    def _quarantine_bad_data(self, path: Path, kind: str, why: str) -> str:
+        """把读不出来的数据文件另存一份带时间戳的副本，避免用户数据被直接覆盖。
+
+        不删除原文件（万一我们的判断错了），只是复制一份带时间戳的备份，
+        并写进日志让用户能在界面上看到"你的数据文件坏了，已备份到 xxx"。
+
+        返回备份文件的绝对路径（失败返回空串），`data_status` 会把它带给前端，
+        由界面明确告诉用户「原文件已备份到这里」，而不是静默清空。
+        """
+        key = str(path)
+        # 同一次运行里已经隔离过 → 直接返回同一个路径，不再重复复制
+        cached = self._QUARANTINED.get(key)
+        if cached:
+            return cached
+        try:
+            import time as _t
+
+            stamp = _t.strftime("%Y%m%d_%H%M%S")
+            bak = path.with_name(f"{path.name}.bad_{stamp}")
+            # 同一秒内重复诊断也不要反复生成副本
+            if not bak.exists():
+                shutil.copy2(path, bak)
+            self._QUARANTINED[key] = str(bak)
+            log(f"[数据] {kind} 已备份到 {bak}（原因：{why}）")
+            return str(bak)
+        except OSError as exc:
+            log(f"[数据] {kind} 备份失败：{exc}")
+            return ""
+
+
+    def save_app_data(self, kind: str, payload: str) -> dict:
+        """保存会话/设置 JSON 到项目根目录（原子写 + fsync + 保留上一版）。
+
+        返回 {"ok": bool, "path": str, "bytes": int, "message": str}
+
+        ⚠️ 为什么必须 fsync + 留上一版（这是本项目最核心的数据文件）：
+        以前只 `tmp.write_text(...)` 然后 `os.replace`。Windows 上 write_text 返回
+        只代表数据进了**系统缓存**，掉电/蓝屏/任务管理器结束进程时，磁盘上完全可能
+        是 0 字节或半截内容。而 `程序列表.json` 就是用户所有的分页和卡片 ——
+        坏一次等于整套配置归零，且**没有任何上一版可回滚**
+        （`backups/` 只覆盖删除/重定向，从不覆盖 save）。
+
+        现在的顺序：
+          1. 写同目录临时文件 → flush → fsync（真正落盘）
+          2. 把**现有的**文件复制一份到 backups/（按分钟粒度去重，只留最近几份）
+          3. os.replace 原子替换
+        任何一步失败都不会破坏原文件。
+
+        ⚠️ 临时文件名必须**每进程唯一**（带 pid），不能固定叫 `.tmp`：
+           同时开两个 ZerayUI 实例时（UAC 提权瞬间会有两个、或者用户手滑双击两次），
+           两个进程会抢同一个 `程序列表.json.tmp` —— 实测直接抛
+           `[WinError 32] 另一个程序正在使用此文件`，这次保存整个失败，
+           而前端那边用户的操作已经在内存里生效了。
+        """
+        try:
+            path = self._data_file(kind)
+        except KeyError:
+            return {"ok": False, "path": "", "bytes": 0, "message": f"未知数据类型：{kind}"}
+
+        if not isinstance(payload, str):
+            return {"ok": False, "path": "", "bytes": 0, "message": "数据必须是字符串"}
+
+        # 先校验是不是合法 JSON：写进去一个坏 JSON 会让下次启动读不出来
+        try:
+            json.loads(payload)
+        except json.JSONDecodeError as exc:
+            return {"ok": False, "path": "", "bytes": 0, "message": f"JSON 格式错误：{exc}"}
+
+        # 临时名带 pid + 线程 id：同进程内 pywebview 是多线程，跨进程还会多实例
+        tmp = path.with_name(
+            f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+        )
+        try:
+            with _PREFS_LOCK:
+                with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(payload)
+                    f.flush()
+                    os.fsync(f.fileno())
+                # 替换前留一份上一版。备份失败不阻止保存（宁可没备份也要存住新数据）
+                self._snapshot_prev_data(path)
+                # os.replace 在 Windows 上对「目标正被另一个进程读取」也可能抛
+                # WinError 5/32。重试几次：另一个实例的读取窗口只有几毫秒，
+                # 而这里放弃一次就等于用户这次改动没存住。
+                last_exc = None
+                for attempt in range(6):
+                    try:
+                        os.replace(tmp, path)  # 原子替换：磁盘上只有旧内容或新内容
+                        last_exc = None
+                        break
+                    except OSError as exc:
+                        last_exc = exc
+                        time.sleep(0.05 * (attempt + 1))
+                if last_exc is not None:
+                    raise last_exc
+            size = path.stat().st_size
+            return {"ok": True, "path": str(path), "bytes": size, "message": ""}
+        except OSError as exc:
+            log(f"[数据] 保存 {kind} 失败：{exc}")
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {"ok": False, "path": str(path), "bytes": 0, "message": f"写入失败：{exc}"}
+        except Exception as exc:
+            log(f"[数据] 保存 {kind} 异常：{exc}")
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return {"ok": False, "path": str(path), "bytes": 0, "message": f"保存失败：{exc}"}
+
+    # 上一版数据最多留几份（按分钟去重，正常用不到 5 份）
+    _PREV_DATA_KEEP = 5
+
+    def _snapshot_prev_data(self, path: Path) -> None:
+        """把现有的数据文件复制一份到 backups/，防止写坏后彻底没救。
+
+        命名 `程序列表.prev_20261202_1912.json`，按**分钟**粒度去重 ——
+        用户拖主题色滑杆时一秒能触发好几次保存，不节流会把 backups/ 撑爆。
+        """
+        try:
+            if not path.is_file() or path.stat().st_size <= 0:
+                return
+            bak_dir = _user_backup_dir()
+            stem = path.stem
+            suffix = path.suffix
+            stamp = time.strftime("%Y%m%d_%H%M")
+            target = bak_dir / f"{stem}.prev_{stamp}{suffix}"
+            if not target.exists():
+                shutil.copy2(path, target)
+            self._trim_prev_data(bak_dir, stem, suffix)
+        except (OSError, shutil.Error) as exc:
+            # 备份失败绝不影响保存本身
+            log(f"[数据] 上一版备份失败（不影响本次保存）：{exc}")
+
+    def _trim_prev_data(self, bak_dir: Path, stem: str, suffix: str) -> None:
+        """只保留最近 N 份上一版数据，旧的删掉。"""
+        try:
+            prefix = f"{stem}.prev_"
+            olds = sorted(
+                (p for p in bak_dir.iterdir()
+                 if p.is_file() and p.name.startswith(prefix) and p.name.endswith(suffix)),
+                key=lambda p: p.name,
+                reverse=True,
+            )
+            for stale in olds[self._PREV_DATA_KEEP:]:
+                try:
+                    stale.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+    def data_status(self, kind: str) -> dict:
+        """诊断一个数据文件的健康状态。
+
+        为什么前端需要它
+        ----------------
+        前端必须能区分三种情况，否则「一次解析失败 = 整份配置被空数据覆盖」：
+          ① 文件不存在      → 首次启动，用默认值，正常写盘
+          ② 文件存在且健康  → 正常读写
+          ③ 文件存在但读不出来（编码坏 / JSON 坏 / 0 字节）→ **禁止写回**，
+             先把原文备份好、界面提示用户，由用户确认后才允许覆盖
+
+        `load_app_data` 对前两种都返回空串/正常内容，前端无法自己分辨 ② 和 ③，
+        所以单开这个方法。
+
+        返回 {"ok","exists","bytes","healthy","quarantinePath","message"}
+        """
+        try:
+            path = self._data_file(kind)
+        except KeyError:
+            return {"ok": False, "exists": False, "bytes": 0, "healthy": False,
+                    "quarantinePath": "", "message": f"未知数据类型：{kind}"}
+
+        if not path.is_file():
+            # 不存在 = 首次启动，属于正常状态（healthy=True 表示"可以正常写盘"）
+            return {"ok": True, "exists": False, "bytes": 0, "healthy": True,
+                    "quarantinePath": "", "message": ""}
+
+        try:
+            size = path.stat().st_size
+        except OSError as exc:
+            return {"ok": False, "exists": True, "bytes": 0, "healthy": False,
+                    "quarantinePath": "", "message": f"读取文件信息失败：{exc}"}
+
+        # 0 字节：既不是"没有数据"也不是合法内容，是写坏了
+        if size <= 0:
+            q = self._quarantine_bad_data(path, kind, "文件是空的（0 字节）")
+            return {"ok": True, "exists": True, "bytes": 0, "healthy": False,
+                    "quarantinePath": q,
+                    "message": f"{path.name} 是空文件（可能上次保存时断电或进程被结束）"}
+
+        try:
+            text, _enc = self._read_text_tolerant(path)
+        except UnicodeDecodeError as exc:
+            q = self._quarantine_bad_data(path, kind, "编码无法识别")
+            return {"ok": True, "exists": True, "bytes": size, "healthy": False,
+                    "quarantinePath": q,
+                    "message": f"{path.name} 编码无法识别：{exc}"}
+        except OSError as exc:
+            return {"ok": False, "exists": True, "bytes": size, "healthy": False,
+                    "quarantinePath": "", "message": f"读取失败：{exc}"}
+
+        # ⚠️ 「内容全是空白」也等于坏了，不能只看 size<=0。
+        #    实测：只有 BOM（3 字节）、或只剩几个空格/换行的文件，size 都不为 0，
+        #    但里面没有任何 JSON —— 这就是写坏之后最典型的形态。
+        #    以前只判 `size <= 0`，这种文件会被误判成 healthy=True，
+        #    前端于是正常写盘，把用户原本还能抢救的数据彻底冲掉。
+        if not text.strip():
+            q = self._quarantine_bad_data(path, kind, "内容为空或只有空白字符")
+            return {"ok": True, "exists": True, "bytes": size, "healthy": False,
+                    "quarantinePath": q,
+                    "message": f"{path.name} 里没有任何内容（可能上次保存时断电或进程被结束）"}
+
+        if text.strip():
+            try:
+                json.loads(text)
+            except json.JSONDecodeError as exc:
+                q = self._quarantine_bad_data(path, kind, f"JSON 损坏：{exc}")
+                return {"ok": True, "exists": True, "bytes": size, "healthy": False,
+                        "quarantinePath": q,
+                        "message": f"{path.name} 不是合法 JSON：{exc}"}
+
+        return {"ok": True, "exists": True, "bytes": size, "healthy": True,
+                "quarantinePath": "", "message": ""}
+
+    def get_data_paths(self) -> dict:
+        """告诉前端数据文件在哪，方便界面里显示「数据存这里」。"""
+        return {
+            "launchers": str(APP_DIR / "程序列表.json"),
+            "settings": str(APP_DIR / "设置.json"),
+            "project_root": str(APP_DIR),
+        }
+
+    # ---- 背景资源（图片 / 视频）：复制到程序目录，避免依赖原文件 ----------
+    def pick_background_file(self, kind: str = "image") -> dict:
+        """弹出原生文件对话框选一张背景图 / 一个背景视频。
+
+        返回 {"ok": bool, "path": str, "name": str, "size": int, "message": str}
+        path 是**用户原始文件**路径；真正的复制由 copy_background_asset 做。
+        为什么要拆两步：前端可以先把选中的文件名/大小显示出来，
+        再决定要不要复制（也方便用户取消）。
+        """
+        if self._window is None:
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": "窗口未就绪"}
+        try:
+            import webview  # type: ignore
+
+            # pywebview 的 file_types 格式有严格正则校验：
+            #   '描述 (*.ext1;*.ext2)'   —— 描述里不能有括号，扩展名必须是 *.xxx，
+            #   **不能带换行**（'xxx\n*.png' 会被判成非法过滤器，实测踩过）。
+            # 最后一个 '所有文件 (*.*)' 让用户能绕过过滤（选非标准扩展名）。
+            if kind == "video":
+                file_types = (
+                    "视频文件 (*.mp4;*.webm;*.mkv;*.mov;*.avi)",
+                    "所有文件 (*.*)",
+                )
+            else:
+                file_types = (
+                    "图片文件 (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp;*.avif)",
+                    "所有文件 (*.*)",
+                )
+
+            # pywebview 新版本用 FileDialog.OPEN，旧的 OPEN_DIALOG 已弃用
+            # （会打一条 deprecation 警告）。这里做兼容：有 FileDialog 用新的。
+            dialog_type = getattr(
+                getattr(webview, "FileDialog", None), "OPEN", None
+            ) or webview.OPEN_DIALOG
+
+            result = self._window.create_file_dialog(
+                dialog_type, allow_multiple=False, file_types=file_types
+            )
+            if not result:
+                return {"ok": False, "path": "", "name": "", "size": 0, "message": "已取消"}
+
+            chosen = result[0] if isinstance(result, (list, tuple)) else result
+            p = Path(chosen)
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            return {"ok": True, "path": str(p), "name": p.name, "size": size, "message": ""}
+        except Exception as exc:
+            log(f"[背景] 选择文件失败：{exc}")
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": f"选择文件失败：{exc}"}
+
+    def copy_background_asset(self, source: str, kind: str = "image") -> dict:
+        """把用户选中的背景文件复制到程序数据目录，返回可长期使用的本地路径。
+
+        为什么必须复制：用户选完就把原文件删掉/移动/重命名是常事，
+        直接引用原路径会导致「上次好好的壁纸这次打不开」。
+        复制到**项目根目录的 backgrounds/** 之后，只有用户主动清数据才会消失。
+
+        返回 {"ok": bool, "path": str, "name": str, "size": int, "message": str}
+        """
+        try:
+            src = Path(source)
+        except (TypeError, ValueError):
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": "路径无效"}
+
+        if not src.is_file():
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": "文件不存在或无法访问"}
+
+        # 体积无需设上限：这里只做文件复制，不进 localStorage、不做 base64，
+        # 10MB 视频、甚至几 GB 的素材都只是磁盘拷贝，不受浏览器配额限制。
+        try:
+            dst_dir = _user_backgrounds_dir()
+            dst_dir.mkdir(parents=True, exist_ok=True)
+
+            # 文件名策略：**只用 ASCII 安全字符**。
+            # 中文/emoji 文件名虽然能存，但要在「磁盘路径 → URL 编码 → HTTP 请求 →
+            # urllib 解码 → 磁盘查表」这一整条链路上保证每一环都对，任何一环
+            # 处理不好就是 404（实测踩过：中文名视频取不到）。
+            # 用户看到的名字（在前端 toast 里）用的是原名，磁盘上用什么无所谓。
+            import hashlib
+            import re
+
+            try:
+                stat = src.stat()
+                stem_hash = hashlib.sha1(
+                    f"{src.resolve()}-{stat.st_size}-{stat.st_mtime_ns}".encode()
+                ).hexdigest()[:10]
+            except OSError:
+                stem_hash = hashlib.sha1(str(src).encode()).hexdigest()[:10]
+
+            # 只保留 ASCII 字母数字，其余一律丢掉（中文名会变成空 → 用 bg 兜底）
+            ascii_stem = re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:40] or "bg"
+            suffix = src.suffix.lower()
+            # 后缀也限制成 ASCII 字母/数字，防止奇形怪状的后缀
+            if not re.fullmatch(r"\.[A-Za-z0-9]{1,8}", suffix):
+                suffix = ""
+            dst = dst_dir / f"{ascii_stem}_{stem_hash}{suffix}"
+
+            # 内容文件名里带 hash（路径+大小+mtime），所以同名必然同内容。
+            # 但**不能**因为 exists 就跳过：可能是上次复制中断留下的半截文件。
+            # 用 _copy_atomic 覆盖它（原子替换，中途失败不会破坏已有文件）。
+            _copy_atomic(src, dst)
+
+            size = dst.stat().st_size if dst.exists() else 0
+            log(f"[背景] 已复制 {src.name} -> {dst}（{size} 字节）")
+            return {"ok": True, "path": str(dst), "name": dst.name, "size": size, "message": ""}
+        except OSError as exc:
+            log(f"[背景] 复制失败：{exc}")
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": f"复制失败：{exc}"}
+        except Exception as exc:
+            log(f"[背景] 复制异常：{exc}")
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": f"复制失败：{exc}"}
+
+    def delete_background_asset(self, path: str) -> dict:
+        """删除之前复制到程序目录的背景文件（用户从列表里移除时调用）。
+
+        只允许删程序自己的 backgrounds 目录下的文件，防止前端传个任意路径把用户文件删了。
+        """
+        try:
+            target = Path(path)
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "路径无效"}
+
+        try:
+            allowed_dir = _user_backgrounds_dir().resolve()
+            resolved = target.resolve()
+        except OSError as exc:
+            return {"ok": False, "message": f"路径解析失败：{exc}"}
+
+        # 必须严格位于 backgrounds/ 之内（resolve 后再比，防 ../ 逃逸）
+        if allowed_dir != resolved.parent and allowed_dir not in resolved.parents:
+            log(f"[背景] 拒绝删除越界路径：{resolved}")
+            return {"ok": False, "message": "该文件不在程序数据目录内，已拒绝删除"}
+
+        try:
+            if resolved.exists():
+                resolved.unlink()
+                log(f"[背景] 已删除 {resolved}")
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            log(f"[背景] 删除失败：{exc}")
+            return {"ok": False, "message": f"删除失败：{exc}"}
+
+    # ---- 基础窗口操作 -------------------------------------------------
+    def minimize(self) -> bool:
+        try:
+            self._window.minimize()
+            return True
+        except Exception as exc:
+            log(f"[窗口] 最小化失败：{exc}")
+            return False
+
+    def toggle_maximize(self) -> bool:
+        """最大化 / 还原，返回操作后是否处于最大化状态。"""
+        try:
+            if self._maximized:
+                self._window.restore()
+                self._maximized = False
+            else:
+                self._window.maximize()
+                self._maximized = True
+            return self._maximized
+        except Exception as exc:
+            log(f"[窗口] 最大化切换失败：{exc}")
+            return self._maximized
+
+    def is_maximized(self) -> bool:
+        """返回当前是否最大化（由 Python 侧记录）。"""
+        return bool(self._maximized)
+
+    def close(self) -> None:
+        """按用户设定的关闭行为处理窗口。"""
+        # ⚠️ 用 self.get_close_behavior() 而不是直接读文件再 .lower()：
+        # 那个方法已经做了类型容错，手改坏的 窗口设置.json 不会让窗口关不掉。
+        behavior = self.get_close_behavior()
+        log(f"[窗口] 关闭请求，行为={behavior}")
+
+        if behavior == "minimize":
+            try:
+                self._window.minimize()
+                return
+            except Exception:
+                pass
+        elif behavior == "close":
+            self.destroy()
+            return
+
+        # 默认 ask：弹出询问框
+        self.ask_and_close()
+
+    def ask_and_close(self) -> None:
+        """弹原生确认框，用户选择是否退出。"""
+        try:
+            result = self._window.create_confirmation_dialog(
+                "退出 ZerayUI", "确定要关闭窗口吗？"
+            )
+            if result:
+                self.destroy()
+        except Exception as exc:
+            log(f"[窗口] 确认框失败（直接退出）：{exc}")
+            self.destroy()
+
+    def destroy(self) -> None:
+        try:
+            self._window.destroy()
+        except Exception as exc:
+            log(f"[窗口] 销毁失败：{exc}")
+
+    # ---- 置顶（灵动岛常驻用）-----------------------------------------
+    @staticmethod
+    def _read_topmost(hwnd: int) -> bool:
+        """读取窗口真实的置顶位（WS_EX_TOPMOST），而不是我们自己的缓存标志。
+
+        为什么要读真实位：缓存标志一旦和系统状态不一致，
+        界面就会出现「开关显示关、窗口其实置顶」这类鬼状态。
+        """
+        if os.name != "nt" or not hwnd:
+            return False
+        try:
+            GWL_EXSTYLE = -20
+            WS_EX_TOPMOST = 0x00000008
+            ex = ctypes.windll.user32.GetWindowLongW(
+                ctypes.c_void_p(hwnd), GWL_EXSTYLE
+            )
+            return bool(int(ex) & WS_EX_TOPMOST)
+        except Exception:
+            return False
+
+    def set_always_on_top(self, enabled: bool) -> dict:
+        """把主窗口设为置顶 / 取消置顶，返回真实结果。
+
+        不能用 pywebview 的 window.on_top：它会去调 gui.set_on_top，
+        而 js_api 方法跑在独立线程里，与 GUI 主线程互等会造成界面无响应（卡死）。
+        这里直接用 Win32 的 SetWindowPos 操作 HWND，最稳且不阻塞。
+
+        返回 {"ok": bool, "enabled": bool, "message": str}：
+        必须显式区分「操作是否成功」和「操作后的置顶状态」。
+        历史 Bug：这里以前直接返回置顶状态，而取消置顶后状态本来就是 False，
+        前端把返回值当成功标志 → 每次关闭都判为失败，开关点不动。
+        """
+        if os.name != "nt":
+            return {
+                "ok": False,
+                "enabled": False,
+                "message": "当前系统不支持窗口置顶（仅 Windows）",
+            }
+
+        hwnd = self._get_hwnd()
+        if not hwnd:
+            log("[窗口] 置顶失败：拿不到窗口句柄")
+            return {
+                "ok": False,
+                "enabled": bool(self._always_on_top),
+                "message": "未找到主窗口句柄，无法置顶",
+            }
+
+        HWND_TOPMOST = -1
+        HWND_NOTOPMOST = -2
+        SWP_NOSIZE = 0x0001
+        SWP_NOMOVE = 0x0002
+        SWP_NOACTIVATE = 0x0010
+        insert_after = HWND_TOPMOST if enabled else HWND_NOTOPMOST
+
+        err = 0
+        try:
+            kernel32 = ctypes.windll.kernel32
+            user32 = ctypes.windll.user32
+            kernel32.SetLastError(0)
+            ok = user32.SetWindowPos(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_void_p(insert_after),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE,
+            )
+            err = int(kernel32.GetLastError())
+        except Exception as exc:
+            log(f"[窗口] 置顶异常：{exc}")
+            return {
+                "ok": False,
+                "enabled": self._read_topmost(hwnd),
+                "message": f"置顶操作异常：{exc}",
+            }
+
+        # 无论成败都回读真实置顶位，保证前端拿到的是系统实际状态
+        real = self._read_topmost(hwnd)
+        self._always_on_top = real
+        if ok:
+            log(f"[窗口] 置顶请求 enabled={enabled} 成功，当前真实置顶位={real}")
+            return {"ok": True, "enabled": real}
+
+        log(f"[窗口] 置顶失败：SetWindowPos 返回 0，GetLastError={err}，真实置顶位={real}")
+        return {
+            "ok": False,
+            "enabled": real,
+            "message": f"设置窗口置顶失败（SetWindowPos 返回 0，GetLastError={err}）",
+        }
+
+    def _get_hwnd(self) -> int:
+        """取主窗口的 HWND（多种途径兜底）。
+
+        pywebview 6.x（Windows / WinForms 后端）会把 WinForms 窗体挂到
+        window.native 上，window.native.Handle.ToInt32() 就是本窗口 HWND，
+        这是最可靠的来源（实测与本进程顶层窗口枚举结果一致）。
+        其余途径（标题查找 / 按 pid 枚举）仅作兜底。
+        """
+        # 1) 首选 pywebview 6.x 暴露的 WinForms 窗体句柄
+        try:
+            win = self._window
+            native = getattr(win, "native", None)
+            if native is not None:
+                handle = getattr(native, "Handle", None)
+                if handle is not None:
+                    v = int(handle.ToInt32())
+                    if v:
+                        return v
+        except Exception:
+            pass
+
+        # 2) 某些后端/版本会把句柄直接挂出来
+        try:
+            win = self._window
+            for attr in ("hwnd", "_hwnd"):
+                v = getattr(win, attr, None)
+                if v:
+                    return int(v)
+            gui = getattr(win, "gui", None)
+            if gui is not None:
+                for attr in ("hwnd", "_hwnd"):
+                    v = getattr(gui, attr, None)
+                    if v:
+                        return int(v)
+        except Exception:
+            pass
+
+        if os.name != "nt":
+            return 0
+
+        try:
+            user32 = ctypes.windll.user32
+            # 句柄是无符号指针，不声明 restype 会按 32 位 int 截断，必须显式声明
+            user32.FindWindowW.restype = ctypes.c_void_p
+            user32.FindWindowW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p]
+
+            # 3) 先按当前窗口标题精确查找
+            title = ""
+            try:
+                title = self._window.title or ""
+            except Exception:
+                title = ""
+            for t in (title, APP_TITLE):
+                if not t:
+                    continue
+                h = user32.FindWindowW(None, t)
+                if h:
+                    return int(h)
+
+            # 4) 枚举顶层窗口，找属于本进程且可见、有标题的那个
+            pid_self = os.getpid()
+            found = []
+
+            WNDENUMPROC = ctypes.WINFUNCTYPE(
+                ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p
+            )
+
+            def callback(hwnd, _lparam):
+                try:
+                    pid = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(
+                        ctypes.c_void_p(hwnd), ctypes.byref(pid)
+                    )
+                    if pid.value != pid_self:
+                        return True
+                    if not user32.IsWindowVisible(ctypes.c_void_p(hwnd)):
+                        return True
+                    # 只要有标题就认为是主窗口
+                    length = user32.GetWindowTextLengthW(ctypes.c_void_p(hwnd))
+                    if length > 0:
+                        found.append(int(hwnd))
+                    return True
+                except Exception:
+                    return True
+
+            user32.EnumWindows(WNDENUMPROC(callback), None)
+            if found:
+                return found[0]
+        except Exception as exc:
+            log(f"[窗口] 枚举句柄失败：{exc}")
+
+        return 0
+
+    def get_always_on_top(self) -> bool:
+        """返回窗口**真实**的置顶状态（读 WS_EX_TOPMOST，不靠缓存标志）。"""
+        hwnd = self._get_hwnd()
+        if hwnd:
+            real = self._read_topmost(hwnd)
+            self._always_on_top = real
+            return real
+        return bool(self._always_on_top)
+
+    # ---- 关闭行为偏好 -------------------------------------------------
+    #
+    # ⚠️ `窗口设置.json` 是**用户可以手改**的文件。里面 close_behavior 可能是
+    #    数字 / 布尔 / 列表 / 字典（手滑、别的工具写过、旧版本写坏）。
+    #    以前这里直接 `.lower()`，非字符串就抛 AttributeError →
+    #    `close()` 和 `get_close_behavior()` 两个入口一起崩 →
+    #    **点关闭按钮窗口关不掉**，设置页也读不到当前行为。
+    #    所以统一在一个地方做类型判断，非法值一律回落 "ask"。
+    _CLOSE_BEHAVIORS = ("ask", "close", "minimize", "exit")
+
+    def get_close_behavior(self) -> str:
+        raw = read_window_prefs().get("close_behavior")
+        if not isinstance(raw, str):
+            return "ask"
+        value = raw.strip().lower()
+        return value if value in self._CLOSE_BEHAVIORS else "ask"
+
+    def set_close_behavior(self, behavior: str) -> bool:
+        raw = behavior if isinstance(behavior, str) else ""
+        value = raw.strip().lower()
+        if value not in self._CLOSE_BEHAVIORS:
+            value = "ask"
+        prefs = read_window_prefs()
+        prefs["close_behavior"] = value
+        # 只有真的落盘成功才回 True，否则前端会显示「已保存」但实际不生效
+        if not write_window_prefs(prefs):
+            return False
+        log(f"[窗口] 关闭行为已保存：{value}")
+        return True
+
+    # ---- 系统用户名（首页问候语「晚上好，XXX」用）-----------------------
+    def get_system_username(self) -> str:
+        try:
+            import getpass
+
+            return getpass.getuser()
+        except Exception:
+            return "User"
+
+    # ---- 首页「我的程序」：分页 + 快捷方式 ---------------------------------
+    # 前端把分页/快捷方式整份存成 JSON（项目根\程序列表.json），后端只负责
+    # 前端做不到的三件事：弹原生选择框、启动程序、在资源管理器里定位文件。
+    #
+    # ⚠️ 返回值一律是 dict（带 ok / message），不要改成裸 bool：
+    #    「操作是否成功」和「操作后的状态」混在一个布尔里最容易判反
+    #    （维护文档 §2.5、§2.6 两个真实翻车案例）。
+    def pick_program_file(self, mode: str = "program") -> dict:
+        """选一个要启动的程序 / 快捷方式 / 脚本，或者任意文件。
+
+        mode:
+          - "program"（默认）只列可执行类型
+          - "any"           一律放开（添加图片/视频/文档时用）
+        返回 {"ok", "path", "name", "dir", "message"}
+        name 去掉扩展名，直接拿来当默认显示名（用户还能改）。
+        """
+        if self._window is None:
+            return {"ok": False, "path": "", "name": "", "dir": "", "message": "窗口未就绪"}
+        try:
+            import webview  # type: ignore
+
+            # pywebview 的过滤器格式有严格校验：描述里不能有括号嵌套，
+            # 扩展名必须是 *.xxx，且不能带换行（踩过）。
+            if mode == "any":
+                file_types = ("所有文件 (*.*)",)
+            else:
+                file_types = (
+                    "程序 (*.exe;*.lnk;*.bat;*.cmd;*.msc)",
+                    "所有文件 (*.*)",
+                )
+            dialog_type = (
+                getattr(getattr(webview, "FileDialog", None), "OPEN", None)
+                or webview.OPEN_DIALOG
+            )
+            result = self._window.create_file_dialog(
+                dialog_type, allow_multiple=False, file_types=file_types
+            )
+            if not result:
+                return {"ok": False, "path": "", "name": "", "dir": "", "message": "已取消"}
+
+            chosen = result[0] if isinstance(result, (list, tuple)) else result
+            p = Path(chosen)
+            return {
+                "ok": True,
+                "path": str(p),
+                "name": p.stem or p.name,
+                "dir": str(p.parent),
+                "message": "",
+            }
+        except Exception as exc:
+            log(f"[启动器] 选择程序失败：{exc}")
+            return {
+                "ok": False,
+                "path": "",
+                "name": "",
+                "dir": "",
+                "message": f"选择程序失败：{exc}",
+            }
+
+    def save_launcher_icon(self, source: str) -> dict:
+        """把用户选的图标复制到 项目根/icons/，返回 {"ok","url","path","message"}。
+
+        为什么要复制：用户选完把原图删掉/移走很常见，直接引用原路径会变成破图。
+        文件名只用 ASCII —— 中文名要经过「磁盘路径 → URL 编码 → HTTP 请求 →
+        urllib 解码 → 磁盘查表」整条链路，任何一环没处理好就是 404（踩过）。
+        """
+        try:
+            src = Path(source)
+        except (TypeError, ValueError):
+            return {"ok": False, "url": "", "path": "", "message": "路径无效"}
+        if not src.is_file():
+            return {"ok": False, "url": "", "path": "", "message": "文件不存在或无法访问"}
+
+        import hashlib
+        import re
+
+        try:
+            stat = src.stat()
+            stem_hash = hashlib.sha1(
+                f"{src.resolve()}-{stat.st_size}-{stat.st_mtime_ns}".encode()
+            ).hexdigest()[:10]
+        except OSError:
+            stem_hash = hashlib.sha1(str(src).encode()).hexdigest()[:10]
+
+        ascii_stem = re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:30] or "icon"
+        suffix = src.suffix.lower()
+        if not re.fullmatch(r"\.[A-Za-z0-9]{1,8}", suffix):
+            suffix = ".png"
+
+        try:
+            dst_dir = _user_icons_dir()
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / f"{ascii_stem}_{stem_hash}{suffix}"
+            # 同背景图：不能因为同名文件存在就跳过（可能是上次复制的半截残骸），
+            # 用原子复制覆盖它。
+            _copy_atomic(src, dst)
+            return {
+                "ok": True,
+                "url": f"/user-icons/{dst.name}",
+                "path": str(dst),
+                "message": "",
+            }
+        except OSError as exc:
+            log(f"[启动器] 复制图标失败：{exc}")
+            return {"ok": False, "url": "", "path": "", "message": f"复制图标失败：{exc}"}
+
+    def extract_program_icon(self, program: str) -> dict:
+        """从 exe 里抽一个图标缓存成 png，返回 {"ok","url","message"}。
+
+        实现用 PowerShell + System.Drawing（Windows 自带 .NET），**不引入 Pillow**。
+        抽不出来不算故障：前端会退化成「首字母色块」，所以失败只记日志不报错。
+        结果按「路径+大小+修改时间」缓存，同一个 exe 不会反复调 PowerShell。
+        """
+        if os.name != "nt":
+            return {"ok": False, "url": "", "message": "仅支持 Windows"}
+        # ⚠️ 必须走 _resolve_app_path，不能裸 Path(program)。
+        #
+        # 卡片里最常见的是 `library\xxx\die.exe` 这种**相对程序目录**的路径
+        # （复制进库的条目一律存相对路径，这样整个文件夹拷到别的电脑还能用）。
+        # 裸 Path() 会按**进程当前工作目录**去找：
+        #   · 从桌面快捷方式的「起始位置」启动、
+        #   · 命令行在别的目录下 `python D:\某处\main.py`、
+        #   · 一键提权重启后父进程的 cwd 不同、
+        #   · 换一台电脑后从任意位置双击 ——
+        # 只要 cwd 不是程序目录，is_file() 就是 False，
+        # 于是**所有程序卡的图标都抽不出来**，卡片集体退化成首字母色块，
+        # 而且用户完全无从察觉（只是"图标没了"）。
+        # 实测：同一份 library\...\die.exe，cwd=程序目录时 ok=True，
+        #       cwd=C:\Windows 时 ok=False（message="文件不存在"）。
+        # 本文件里 path_info / paths_exist / path_stats / diff_dir / make_thumbnail
+        # 早就都做了这个解析，只有这里漏了。
+        src = _resolve_app_path(program) if isinstance(program, str) else None
+        if src is None:
+            return {"ok": False, "url": "", "message": "路径无效"}
+
+        # ⭐ 快捷方式：先展开成真身再抽图标（用户要求：lnk 要展开找真正的路径）。
+        #
+        # 为什么 lnk 不能直接抽：ExtractAssociatedIcon(某个.lnk) 抽到的是
+        # **lnk 文件类型自己的图标**（一张白纸带箭头），几乎所有 lnk 抽出来都一样，
+        # 卡片上一排一模一样的图标，用户完全分不清哪个是哪个。
+        # 展开成目标 exe 之后每个程序才有自己的图标。
+        #
+        # lnk 自带自定义 IconLocation（用户手动换过图标）时优先用它 —— 那才是
+        # 用户自己挑的样子，比目标程序的图标更符合预期。
+        if src.suffix.lower() == ".lnk":
+            info = _shortcut_expand(src)
+            icon_hint = (info.get("icon") or "").split(",")[0].strip()
+            picked = None
+            if icon_hint:
+                try:
+                    cand = Path(_expand_env_text(icon_hint))
+                    if cand.is_file():
+                        picked = cand
+                except (OSError, ValueError):
+                    picked = None
+            if picked is None:
+                picked = _unwrap_shortcut(src, want="file")
+            if picked is not None and Path(picked) != src:
+                log(f"[启动器] 抽图标前展开快捷方式：{src} -> {picked}")
+                src = Path(picked)
+
+        if not src.is_file():
+            return {"ok": False, "url": "", "message": "文件不存在"}
+
+        import hashlib
+
+        try:
+            stat = src.stat()
+            key = hashlib.sha1(
+                f"{src.resolve()}-{stat.st_size}-{int(stat.st_mtime)}".encode()
+            ).hexdigest()[:12]
+        except OSError:
+            return {"ok": False, "url": "", "message": "读取文件信息失败"}
+
+        try:
+            dst_dir = _user_icons_dir()
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            dst = dst_dir / f"exe_{key}.png"
+            if dst.is_file() and dst.stat().st_size > 0:
+                return {"ok": True, "url": f"/user-icons/{dst.name}", "message": ""}
+
+            # 单引号转义：PowerShell 里用 '' 表示一个字面单引号
+            src_ps = str(src).replace("'", "''")
+            dst_ps = str(dst).replace("'", "''")
+            script = (
+                "Add-Type -AssemblyName System.Drawing;"
+                f"$i=[System.Drawing.Icon]::ExtractAssociatedIcon('{src_ps}');"
+                "if($i -eq $null){exit 2};"
+                f"$i.ToBitmap().Save('{dst_ps}',[System.Drawing.Imaging.ImageFormat]::Png);"
+                "$i.Dispose()"
+            )
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            proc = subprocess.run(
+                [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    script,
+                ],
+                capture_output=True,
+                timeout=10,
+                creationflags=flags,
+            )
+            if proc.returncode != 0 or not dst.is_file() or dst.stat().st_size == 0:
+                return {"ok": False, "url": "", "message": "该程序没有可提取的图标"}
+            return {"ok": True, "url": f"/user-icons/{dst.name}", "message": ""}
+        except (OSError, subprocess.SubprocessError) as exc:
+            log(f"[启动器] 提取图标失败：{exc}")
+            return {"ok": False, "url": "", "message": f"提取图标失败：{exc}"}
+        except Exception as exc:
+            log(f"[启动器] 提取图标异常：{exc}")
+            return {"ok": False, "url": "", "message": f"提取图标失败：{exc}"}
+
+    def launch_program(
+        self,
+        path: str,
+        args: str = "",
+        work_dir: str = "",
+        admin: bool = False,
+    ) -> dict:
+        """启动一个程序 / 快捷方式 / 脚本。
+
+        用 ShellExecute 的 "open" 谓词（`os.startfile` 走的就是它），
+        不用 subprocess.Popen：后者对 .lnk、带空格的路径、需要 UAC 清单的 exe
+        都不如 ShellExecute 靠谱（.lnk 会直接报「不是有效的 Win32 应用」）。
+
+        支持相对路径（`library\\xxx.exe`），会自动按程序目录解析。
+
+        参数（args / work_dir / admin）都只有「真的填了才生效」：
+          - 三个都没填 → 走以前的老路子 os.startfile，行为完全不变
+          - 填了任意一个 → 改用 ShellExecuteW（要带参数只能靠它）
+        之所以不统一用 ShellExecuteW：老路径被大量实测过（.lnk / UAC 清单 /
+        带空格路径都能起），没必要为了新功能去改一条已经稳定的路。
+
+        admin=True 走 "runas" 谓词（会弹 UAC），只对 .exe 有意义；
+        用户点「取消」时 ShellExecuteW 返回 <= 32，按失败报出去。
+
+        ⭐ 快捷方式（.lnk）会被**先展开再启动**（用户明确要求）：
+        拿到 lnk 不要拿 lnk 自己去 startfile，而是解析出它真正指向的目标，
+        然后启动那个目标。好处：
+          · 换台电脑后 lnk 里记的相对路径 / 环境变量仍能被正确展开；
+          · 「以管理员身份启动」对 lnk 本来无效（runas 作用在 lnk 上会报
+            "该文件没有与之关联的应用"），展开成 exe 之后才真的能提权；
+          · 用户在卡片里配的参数能正常拼给目标程序。
+
+        展开失败（目标已被删除 / 不是普通路径）时**退回原 lnk 启动** ——
+        那说明系统自己可能还有别的解释方式，比直接报错更接近用户预期。
+        """
+        p = _resolve_app_path(path)
+        if p is None:
+            return {"ok": False, "message": "路径无效"}
+        if not p.exists():
+            return {"ok": False, "message": "文件不存在，可能已被移动或删除"}
+
+        raw_args = args.strip() if isinstance(args, str) else ""
+        raw_dir = work_dir.strip() if isinstance(work_dir, str) else ""
+        use_admin = bool(admin)
+
+        # 快捷方式展开：拿到真身再往下走（这一段是本次改动的核心）
+        link_info = _shortcut_expand(p)
+        if link_info.get("is_shortcut"):
+            if link_info.get("ok"):
+                try:
+                    real = Path(link_info["target"])
+                except (KeyError, TypeError, ValueError):
+                    real = p
+                if real != p:
+                    log(
+                        f"[启动器] 快捷方式已展开：{p} -> {real}"
+                        f"（来源 {link_info.get('method') or '未知'}）"
+                    )
+                    # lnk 里自带的参数 / 工作目录：用户没在卡片上单独填时继承它。
+                    # 这是「双击 lnk」的原始语义，不能丢。
+                    if not raw_args and link_info.get("args"):
+                        raw_args = str(link_info["args"])
+                    if not raw_dir and link_info.get("work_dir"):
+                        raw_dir = str(link_info["work_dir"])
+                    if not use_admin and link_info.get("run_as_admin"):
+                        use_admin = True
+                        log("[启动器] 该快捷方式勾选了「以管理员身份运行」，已继承")
+                    p = real
+            else:
+                # 展开不出来：保留 lnk 走系统默认行为，只记一条日志。
+                # 绝不能因此判卡片失效 —— 目标可能只是暂时离线（U 盘没插）。
+                log(
+                    f"[启动器] 快捷方式展开失败，改用原 lnk 启动：{p}"
+                    f"（{link_info.get('message') or '未知原因'}）"
+                )
+
+        if not p.exists():
+            return {
+                "ok": False,
+                "message": f"快捷方式指向的目标不存在，可能已被移动或删除：{p}",
+            }
+
+        # 老路径：什么都没配，保持原样（用 os.startfile）
+        if not raw_args and not raw_dir and not use_admin:
+            try:
+                if os.name == "nt":
+                    os.startfile(str(p))  # type: ignore[attr-defined]
+                else:
+                    subprocess.Popen(["xdg-open", str(p)])
+                log(f"[启动器] 已启动：{p}")
+                return {"ok": True, "message": ""}
+            except OSError as exc:
+                log(f"[启动器] 启动失败：{exc}")
+                return {"ok": False, "message": f"启动失败：{exc}"}
+            except Exception as exc:
+                log(f"[启动器] 启动异常：{exc}")
+                return {"ok": False, "message": f"启动失败：{exc}"}
+
+        # 配了参数 / 工作目录 / 管理员：走 ShellExecuteW
+        if os.name != "nt":
+            # 非 Windows 没有 ShellExecute，退回 subprocess 并拼上参数
+            try:
+                cmd = [str(p)]
+                if raw_args:
+                    cmd.extend(raw_args.split())
+                subprocess.Popen(cmd, cwd=raw_dir or str(p.parent))
+                log(f"[启动器] 已启动（带参数）：{p} {raw_args}")
+                return {"ok": True, "message": ""}
+            except OSError as exc:
+                return {"ok": False, "message": f"启动失败：{exc}"}
+
+        try:
+            # 工作目录：没填就用程序所在目录（比继承主程序目录更符合预期）
+            cwd = raw_dir or str(p.parent)
+            if raw_dir:
+                try:
+                    cwd_path = Path(raw_dir)
+                    if not cwd_path.is_absolute():
+                        cwd_path = APP_DIR / cwd_path
+                    cwd = str(cwd_path.resolve())
+                except (OSError, ValueError):
+                    cwd = str(p.parent)
+            # 参数原样拼：用户写什么就是什么（引号由用户自己负责，避免我们改写坏路径）
+            params = raw_args or None
+            verb = "runas" if use_admin else "open"
+            rc = ctypes.windll.shell32.ShellExecuteW(
+                None, verb, str(p), params, cwd, 1
+            )
+            if rc <= 32:
+                # 32 及以下都是失败码；5 常见于用户在 UAC 里点了「否」
+                log(f"[启动器] ShellExecute 失败 rc={rc}（{p}）")
+                if use_admin:
+                    return {
+                        "ok": False,
+                        "message": "以管理员身份启动失败（可能是你在 UAC 弹窗点了「否」，或这个文件不支持提权启动）",
+                    }
+                return {"ok": False, "message": f"启动失败（ShellExecute 返回 {rc}）"}
+            log(f"[启动器] 已启动{'（管理员）' if use_admin else ''}：{p} {raw_args}")
+            return {"ok": True, "message": ""}
+        except Exception as exc:
+            log(f"[启动器] 启动异常：{exc}")
+            return {"ok": False, "message": f"启动失败：{exc}"}
+
+    def open_folder(self, path: str) -> dict:
+        """在资源管理器里**打开这个目录本身**（支持 library 相对路径）。
+
+        ⚠️ 和 `reveal_in_folder` 的区别是关键，别混用：
+
+          reveal_in_folder(dir)  → `explorer /select, <dir>`
+                                   打开 dir 的**父目录**并选中 dir 这一行
+          open_folder(dir)       → `explorer <dir>`
+                                   直接进入 dir，看到它里面的东西
+
+        用户的抱怨就是踩了这个：
+        「从 A 里选了 B，添加完点那张 B 文件夹卡，结果打开的是 A 的根目录，
+          应该是 B 的根目录」
+        —— 因为「点文件夹卡」走的是 reveal_in_folder，`/select,` 永远停在上层。
+
+        传文件进来时的行为：打开它所在的目录（文件没有"自己里面"可进）。
+
+        ⭐ 快捷方式同样先展开（本次改动）：
+        指向目录的 lnk → 直接进那个目录；
+        指向文件的 lnk → 进**目标文件**所在的目录（不是 lnk 所在的桌面/文件夹）。
+        「我点快捷方式的路径，想看看它到底在哪」——用户要的从来是目标位置。
+        """
+        p = _resolve_app_path(path)
+        if p is None:
+            return {"ok": False, "message": "路径无效"}
+
+        # 快捷方式展开：目录快捷方式展开成目录，文件快捷方式展开成那个文件
+        if p.suffix.lower() == ".lnk":
+            info = _shortcut_expand(p)
+            if info.get("ok"):
+                try:
+                    real = Path(info["target"])
+                except (KeyError, TypeError, ValueError):
+                    real = p
+                if real != p:
+                    log(f"[启动器] 打开目录：快捷方式已展开 {p} -> {real}")
+                    p = real
+
+        try:
+            if os.name == "nt":
+                if p.is_dir():
+                    # 目录：直接进去
+                    subprocess.Popen(["explorer", str(p)])
+                elif p.is_file():
+                    # 文件：退化成"打开所在目录"（文件本身不能当目录进）
+                    subprocess.Popen(["explorer", str(p.parent)])
+                else:
+                    # 路径不存在：如果父目录还在，至少让用户看见现场
+                    if p.parent.is_dir():
+                        subprocess.Popen(["explorer", str(p.parent)])
+                        # ⚠️ 必须把「退化了」这件事报给前端。
+                        #    以前这里照样 return ok=True，用户点路径行看到的是
+                        #    一个不相关的目录（library 根），界面却没有任何提示，
+                        #    完全查不到原因（典型场景：重定向后旧副本进了 backups）。
+                        log(f"[启动器] 目录不存在，已退化为打开父目录：{p} -> {p.parent}")
+                        return {
+                            "ok": True,
+                            "degraded": True,
+                            "opened": str(p.parent),
+                            "message": "这个目录已经不存在了（可能被移动、删除，或已移进备份），"
+                                       "已为你打开它原本所在的文件夹",
+                        }
+                    else:
+                        return {"ok": False, "message": "这个目录不存在（可能被移动或删除了）"}
+            else:
+                target = p if p.is_dir() else p.parent
+                subprocess.Popen(["xdg-open", str(target)])
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            log(f"[启动器] 打开目录失败：{exc}")
+            return {"ok": False, "message": f"打开目录失败：{exc}"}
+        except Exception as exc:
+            log(f"[启动器] 打开目录异常：{exc}")
+            return {"ok": False, "message": f"打开目录失败：{exc}"}
+
+    def reveal_in_folder(self, path: str) -> dict:
+        """在资源管理器里打开文件所在文件夹并选中它（支持 library 相对路径）。
+
+        ⭐ 快捷方式先展开（本次改动）：用户点「在文件夹中打开」时，想看的是
+        **快捷方式指向的那个程序放在哪**，而不是桌面上的那个 .lnk 本身。
+        所以这里展开后去 `/select,` 目标文件；展开失败才退回选中 lnk 自己。
+        """
+        p = _resolve_app_path(path)
+        if p is None:
+            return {"ok": False, "message": "路径无效"}
+
+        if p.suffix.lower() == ".lnk":
+            info = _shortcut_expand(p)
+            if info.get("ok"):
+                try:
+                    real = Path(info["target"])
+                except (KeyError, TypeError, ValueError):
+                    real = p
+                if real != p:
+                    log(f"[启动器] 定位：快捷方式已展开 {p} -> {real}")
+                    p = real
+
+        try:
+            if os.name == "nt":
+                if p.exists():
+                    # ⚠️ "/select," 必须和路径**分开传**，拼成一个参数 explorer 不认
+                    subprocess.Popen(["explorer", "/select,", str(p)])
+                elif p.parent.is_dir():
+                    # 文件被删了：退化成打开所在文件夹，至少让用户看见现场
+                    subprocess.Popen(["explorer", str(p.parent)])
+                else:
+                    return {"ok": False, "message": "文件及其所在文件夹都不存在"}
+            else:
+                target = p.parent if p.is_file() else p
+                subprocess.Popen(["xdg-open", str(target)])
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            log(f"[启动器] 打开文件夹失败：{exc}")
+            return {"ok": False, "message": f"打开文件夹失败：{exc}"}
+        except Exception as exc:
+            log(f"[启动器] 打开文件夹异常：{exc}")
+            return {"ok": False, "message": f"打开文件夹失败：{exc}"}
+
+    # ---- 文件库：复制程序 / 复制目录 / 内置查看器用的 URL -------------------
+    def pick_folder(self) -> dict:
+        """选一个目录（「复制目录」用）。返回 {"ok","path","name","message"}。"""
+        if self._window is None:
+            return {"ok": False, "path": "", "name": "", "message": "窗口未就绪"}
+        try:
+            import webview  # type: ignore
+
+            dialog_type = (
+                getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+                or getattr(webview, "FOLDER_DIALOG", None)
+            )
+            result = self._window.create_file_dialog(dialog_type, allow_multiple=False)
+            if not result:
+                return {"ok": False, "path": "", "name": "", "message": "已取消"}
+            chosen = result[0] if isinstance(result, (list, tuple)) else result
+            p = Path(chosen)
+            return {"ok": True, "path": str(p), "name": p.name, "message": ""}
+        except Exception as exc:
+            log(f"[文件库] 选择目录失败：{exc}")
+            return {"ok": False, "path": "", "name": "", "message": f"选择目录失败：{exc}"}
+
+    def copy_program_to_library(self, source: str) -> dict:
+        """把一个程序复制进 程序根/library/，返回副本路径。
+
+        用途：卡片指向副本之后，原文件可以随便删，整个程序目录拷走就能换机器用。
+
+        ⭐ 快捷方式（.lnk）现在**会先展开再复制真身**（本次改动）：
+        以前直接拒绝，理由是「lnk 里存的是绝对路径，复制走位就废了」——
+        这个理由依然成立，但拒绝不是唯一的解法：lnk 能解析出真正的目标，
+        把**目标文件**复制进库，卡片就指向一份真正随拷随用的副本，
+        用户想要的效果（拷进来就能用）反而达成了。
+        只有展开失败（目标已删 / 不是普通文件）时才回退成"请直接选原程序"。
+
+        返回额外带 `expanded`（原 lnk 路径）与 `targetName`，前端可以据此提示
+        「已把快捷方式展开成 xxx.exe 复制进来」。
+        """
+        try:
+            src = Path(source)
+        except (TypeError, ValueError):
+            return {"ok": False, "path": "", "name": "", "message": "路径无效"}
+        if not src.is_file():
+            return {"ok": False, "path": "", "name": "", "message": "文件不存在或无法访问"}
+
+        source_lnk = ""
+        if src.suffix.lower() == ".lnk":
+            info = _shortcut_expand(src)
+            if not info.get("ok"):
+                return {
+                    "ok": False,
+                    "path": "",
+                    "name": "",
+                    "message": (
+                        "这个快捷方式展开不出可用的目标，没法复制："
+                        f"{info.get('message') or info.get('target') or '未知原因'}"
+                        "。请直接选它指向的原程序文件。"
+                    ),
+                }
+            try:
+                real = Path(info["target"])
+            except (KeyError, TypeError, ValueError):
+                return {"ok": False, "path": "", "name": "", "message": "快捷方式目标无效"}
+            if not real.is_file():
+                return {
+                    "ok": False,
+                    "path": "",
+                    "name": "",
+                    "message": (
+                        "快捷方式指向的不是一个可复制的文件"
+                        f"（{real}{'，是个目录' if info.get('is_dir') else ''}）"
+                    ),
+                }
+            log(f"[文件库] 快捷方式展开后复制：{src} -> {real}")
+            source_lnk = str(src)
+            src = real
+
+        dst = None
+        claimed = False
+        try:
+            # ⚠️ 用 _claim_file 原子抢名字（不能是 _unique_dest）。
+            #
+            # 两个原因：
+            # 1. **并发同名**：两个线程同时复制不同目录里的同名文件（a/icon.png、
+            #    b/icon.png），_unique_dest 都读到不存在 → 拿到同一个名字
+            #    → 最后到的赢，另一个的副本根本没落地，但两个都返回 ok=True 和
+            #    同一个 rel → 两张卡片指向同一个文件（实测复现）。
+            # 2. **中途失败留半截**：裸 copy2 磁盘满/被杀会留半截文件，
+            #    下次同名复制变成 xxx (2).exe，用户分不清哪个是好的。
+            #
+            # _claim_file 用 open("xb") 独占创建抢名字（抢不到自动换 (2)）；
+            # 内容用 _copy_atomic 写（临时文件名带 pid+线程 id，失败自动清理，
+            # 还会校验字节数）。
+            dst = _claim_file(_user_library_dir(), _safe_file_name(src.name))
+            if dst is None:
+                return {"ok": False, "path": "", "name": "",
+                        "message": "复制失败：无法在程序目录里创建文件（可能磁盘满了或没有写权限）"}
+            claimed = True
+            _copy_atomic(src, dst)
+            size = dst.stat().st_size if dst.exists() else 0
+            log(f"[文件库] 已复制程序 {src} -> {dst}（{size} 字节）")
+            return {
+                "ok": True,
+                "path": str(dst),
+                # 前端要存这个（相对路径），换电脑才还能打开
+                "rel": _rel_to_app(dst),
+                "name": src.stem,
+                "bytes": size,
+                # 这一份是不是「快捷方式展开后的真身」：让界面能说清发生了什么
+                "expandedFrom": source_lnk,
+                "message": "",
+            }
+        except OSError as exc:
+            log(f"[文件库] 复制程序失败：{exc}")
+            # 只清自己抢到的那个空文件（claimed），别动别人的
+            if claimed and dst is not None:
+                try:
+                    dst.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return {"ok": False, "path": "", "name": "", "message": f"复制失败：{exc}"}
+        except Exception as exc:
+            log(f"[文件库] 复制程序异常：{exc}")
+            if claimed and dst is not None:
+                try:
+                    dst.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return {"ok": False, "path": "", "name": "", "message": f"复制失败：{exc}"}
+
+    def copy_files_to_library(self, sources: list, base: str = "") -> dict:
+        """把多个文件复制进 程序根/library/，**保留源目录里的相对结构**。
+
+        用途：「导入目录」选了**复制**模式时，一次把几百个文件拷进来。
+        逐个调 `copy_program_to_library` 会让前端发几百次 IPC，很慢。
+
+        参数
+        ----
+        sources : 文件绝对路径列表
+        base    : 这些文件所属的源根目录。传了它就把源目录里的子目录结构
+                  一起复刻到 library 下（`大目录/图片/a.png` → `library/大目录/图片/a.png`）。
+                  **不传**则所有文件平铺到 library 根，同名会自动加 (2)。
+                  保留结构的必要性：一堆素材目录里往往每个子目录都有同名文件
+                  （`icon.png` / `cover.jpg`），平铺会变成 icon.png、icon (2).png…
+                  用户根本分不清哪个是哪个。
+
+        返回
+        ----
+        {"ok","items":[{"src","rel","ok","message"}],"copied","failed","message"}
+
+        ⚠️ 单个文件失败不影响其它文件：用户导 500 张图，坏了 1 张不该整批失败。
+           失败项在 items 里标 ok=false，前端只给成功的那些建卡片。
+        """
+        if not isinstance(sources, list) or not sources:
+            return {"ok": False, "items": [], "copied": 0, "failed": 0,
+                    "message": "没有要复制的文件"}
+
+        lib_root = _user_library_dir()
+        try:
+            lib_root.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return {"ok": False, "items": [], "copied": 0, "failed": 0,
+                    "message": f"程序目录不可用：{exc}"}
+
+        # 源根目录（用来算相对结构）。无效/不存在就退化成平铺。
+        base_dir: Path | None = None
+        if isinstance(base, str) and base.strip():
+            try:
+                cand = Path(base.strip())
+                if cand.is_dir():
+                    base_dir = cand.resolve()
+            except (OSError, ValueError):
+                base_dir = None
+
+        results = []
+        copied = 0
+        failed = 0
+
+        for raw in sources[:MAX_COPY_FILES]:
+            entry = {"src": "", "rel": "", "ok": False, "message": ""}
+            try:
+                src = Path(str(raw))
+            except (TypeError, ValueError):
+                entry["message"] = "路径无效"
+                results.append(entry)
+                failed += 1
+                continue
+
+            entry["src"] = str(src)
+            if not src.is_file():
+                entry["message"] = "文件不存在"
+                results.append(entry)
+                failed += 1
+                continue
+            if src.suffix.lower() == ".lnk":
+                # ⭐ 快捷方式：展开成真身再复制（和 copy_program_to_library 保持一致）。
+                # 以前这里是直接跳过（"快捷方式不能复制"）—— 批量导入时用户目录里
+                # 混着几个 lnk，它们就静默消失了，用户只看到"少了几个"。
+                # 现在展开成功就复制真身；失败才记一条失败原因，不再静默跳过。
+                info = _shortcut_expand(src)
+                real = None
+                if info.get("ok"):
+                    try:
+                        cand = Path(info["target"])
+                        if cand.is_file():
+                            real = cand
+                    except (KeyError, TypeError, ValueError):
+                        real = None
+                if real is None:
+                    entry["message"] = (
+                        "快捷方式展开失败，已跳过："
+                        f"{info.get('message') or info.get('target') or '未知原因'}"
+                    )
+                    results.append(entry)
+                    failed += 1
+                    continue
+                log(f"[文件库] 批量复制：快捷方式展开 {src} -> {real}")
+                src = real
+
+            # 算出副本在 library 里的位置
+            #
+            # ⚠️ 必须用 _claim_file（原子抢名字），**不能用 _unique_dest**。
+            #
+            # _unique_dest 是「先 exists() 判断、再返回名字」，判断和真正落地之间
+            # 有窗口期。两个线程同时复制同名文件时（前端 Promise.all / 双击导入 /
+            # 自动刷新撞手动刷新），两边都读到"不存在"→ 拿到同一个目标名 →
+            # 后写的把先写的**覆盖掉**，而调用方两边都报 ok=True。
+            # 实测复现：两线程同时 _unique_dest("same.txt") 都返回 same.txt，
+            #          目录里只有一个文件；换成 _claim_file 则得到
+            #          same.txt + same (2).txt。
+            # 用户视角：一次导入 500 张图，其中同名的少了若干张，
+            #          界面没有任何提示，事后也无从发现。
+            # 本文件的 copy_program_to_library / copy_folder_to_library
+            # 早就在用 _claim_* 系列了（注释里还专门写了这个坑），这里漏改。
+            try:
+                if base_dir is not None:
+                    rel_parent = src.resolve().parent.relative_to(base_dir)
+                    dst_dir = lib_root / rel_parent
+                else:
+                    dst_dir = lib_root
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                dst = _claim_file(dst_dir, _safe_file_name(src.name))
+                if dst is None:
+                    entry["message"] = "复制失败：无法在程序目录里创建文件（可能磁盘满了或没有写权限）"
+                    failed += 1
+                    results.append(entry)
+                    continue
+                # _claim_file 已经建好一个空文件，_copy_atomic 会原子替换掉它。
+                # 失败时只删自己抢到的那个路径，绝不碰别人的。
+                try:
+                    _copy_atomic(src, dst)
+                except Exception:
+                    try:
+                        dst.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    raise
+                entry["ok"] = True
+                entry["rel"] = _rel_to_app(dst)
+                copied += 1
+            except ValueError:
+                # src 不在 base 里面（用户传了不匹配的 base）：退化成平铺
+                try:
+                    dst = _claim_file(lib_root, _safe_file_name(src.name))
+                    if dst is None:
+                        entry["message"] = "复制失败：无法在程序目录里创建文件"
+                        failed += 1
+                        results.append(entry)
+                        continue
+                    try:
+                        _copy_atomic(src, dst)
+                    except Exception:
+                        try:
+                            dst.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                        raise
+                    entry["ok"] = True
+                    entry["rel"] = _rel_to_app(dst)
+                    copied += 1
+                except (OSError, Exception) as exc:  # noqa: BLE001
+                    entry["message"] = f"复制失败：{exc}"
+                    failed += 1
+            except OSError as exc:
+                entry["message"] = f"复制失败：{exc}"
+                failed += 1
+            except Exception as exc:  # noqa: BLE001
+                entry["message"] = f"复制失败：{exc}"
+                failed += 1
+            results.append(entry)
+
+        if len(sources) > MAX_COPY_FILES:
+            log(f"[文件库] 一次最多复制 {MAX_COPY_FILES} 个文件，其余已跳过")
+
+        log(f"[文件库] 批量复制完成：成功 {copied}，失败 {failed}")
+        return {
+            "ok": copied > 0,
+            "items": results,
+            "copied": copied,
+            "failed": failed,
+            "skipped": max(0, len(sources) - MAX_COPY_FILES),
+            "message": "" if failed == 0 else f"{failed} 个文件没复制成功",
+        }
+
+    def map_dirs_to_library(self, base: str, dirs: list) -> dict:
+        """把一批源目录映射成 library 里**已经存在**的对应目录（纯查表，不复制）。
+
+        为什么需要它
+        ------------
+        「文件夹里的东西 → 复制」这条链路（前端 import-engine.ts）是分两步走的：
+          1. `copy_files_to_library(files, base)` —— 把所有**文件**按源目录结构
+             铺进 library（`src/sub/a.png` → `library/sub/a.png`）；
+          2. 再对每个**子目录条目**调 `copy_folder_to_library(dir)`。
+
+        第 2 步在 recursive 模式下是灾难性的：第 1 步已经把子目录里的文件
+        全部铺好了，第 2 步又把每个子目录**整个重新复制一遍**，而且因为
+        目标名已被占用，会生成 `sub (2)`、`sub (3)`… 于是：
+          · 磁盘占用按目录层数成倍膨胀（实测 4 层 / 5 MB 的目录 →
+            library 里 15 MB / 15 个文件，膨胀 3 倍）；
+          · library 根目录堆出一堆 `lv0 (2)`、`lv1 (2)` 这种用户完全看不懂的副本；
+          · 卡片指向的还是**第二份**副本，用户删掉一份、另一份还在，占用清不掉。
+
+        正确做法：目录卡**只需要一个路径**，不需要再拷内容。只要
+        `library/<相对路径>` 存在（第 1 步已经建好了），直接把它当 containerRel 用。
+
+        参数
+        ----
+        base : 源根目录（和传给 copy_files_to_library 的是同一个）
+        dirs : 源目录绝对路径列表
+
+        返回
+        ----
+        {"ok", "items": {源目录绝对路径: {"ok","rel","existed","message"}}, "message"}
+          rel     : `library\\sub\\deep` 这样的相对路径（换机器也能用）
+          existed : True = 这个目录在第 1 步就已经铺好了（没重复复制任何字节）
+        """
+        result: dict = {"ok": True, "items": {}, "message": ""}
+        if not isinstance(dirs, list):
+            return {"ok": False, "items": {}, "message": "参数必须是目录数组"}
+
+        try:
+            lib_root = _user_library_dir().resolve()
+        except OSError as exc:
+            return {"ok": False, "items": {}, "message": f"库目录不可用：{exc}"}
+
+        # ⚠️ 拼目标路径必须用**未 resolve 的** library 字面路径。
+        #
+        # 用户完全可能把 library/ 挪到别的盘、原位置建 junction
+        # （`mklink /J <程序目录>\library D:\gameslib`，项目自己的注释就在推荐）。
+        # 此时 lib_root 会变成 D:\gameslib，拼出来的 target 不在 APP_DIR 下，
+        # `_rel_to_app()` 直接返回空串 → 每一张目录卡都映射失败 → 全部退回
+        # 「真的复制」→ 磁盘又膨胀回 3 倍，而且用户完全不知道为什么。
+        # 用字面路径拼接，`_rel_to_app()` 的字面分支（专为 junction 写的）
+        # 就能正常算出 `library\sub`。
+        lib_literal = _user_library_dir()
+
+        base_dir: Path | None = None
+        if isinstance(base, str) and base.strip():
+            try:
+                cand = Path(base.strip())
+                if cand.is_dir():
+                    base_dir = cand.resolve()
+            except (OSError, ValueError):
+                base_dir = None
+
+        for raw in dirs:
+            entry = {"ok": False, "rel": "", "existed": False, "message": ""}
+            if not isinstance(raw, str) or not raw.strip():
+                entry["message"] = "路径无效"
+                result["items"][str(raw)] = entry
+                continue
+            try:
+                src = Path(raw.strip())
+            except (TypeError, ValueError):
+                entry["message"] = "路径无效"
+                result["items"][raw] = entry
+                continue
+
+            if not src.is_dir():
+                entry["message"] = "不是有效的文件夹"
+                result["items"][raw] = entry
+                continue
+
+            # 没有 base 就没法算相对结构 → 让调用方退回「真的复制」
+            # （平铺模式下 library 根没有子目录可言，硬映射只会指错地方）
+            if base_dir is None:
+                entry["message"] = "没有源根目录，无法映射"
+                result["items"][raw] = entry
+                continue
+
+            try:
+                rel_parent = src.resolve().relative_to(base_dir)
+            except (ValueError, OSError):
+                entry["message"] = "不在源根目录里"
+                result["items"][raw] = entry
+                continue
+
+            target = lib_literal / rel_parent
+            try:
+                if not target.is_dir():
+                    entry["message"] = "库里的对应目录不存在（文件可能没铺过来）"
+                    result["items"][raw] = entry
+                    continue
+            except OSError as exc:
+                entry["message"] = f"检查失败：{exc}"
+                result["items"][raw] = entry
+                continue
+
+            rel = _rel_to_app(target)
+            if not rel:
+                entry["message"] = "无法生成相对路径"
+                result["items"][raw] = entry
+                continue
+
+            entry.update({"ok": True, "rel": rel, "existed": True})
+            result["items"][raw] = entry
+
+        result["ok"] = any(v.get("ok") for v in result["items"].values())
+        return result
+
+    def list_entry_candidates(self, dir_path: str, limit: int = 800) -> dict:
+        """扫一个目录，列出**所有可以当入口**的文件（不限扩展名）。
+
+        为什么不再只认 .exe
+        -------------------
+        用户原话：「全认 就算选了个 jpg 也认，毕竟对于一些开发者他们有一些是
+        源码文件，然后他们电脑装了环境，他们就能直接双击」。
+
+        真实场景：
+          - 游戏 / 工具     → 启动器是 .exe，也可能套一层 .bat
+          - 开发者的项目     → 入口是 .py / .js / .jar，装了环境就能双击
+          - 一堆素材         → 用户就是把整个目录当文件夹卡用（选「整个目录」）
+
+        所以这里**不按扩展名过滤**，只做分组和排序，让前端把
+        「最可能是入口的」排在最前面。分不清的时候交给用户点一下，
+        猜错主程序比让用户多看一眼糟得多（这个原则一直没变）。
+
+        扫描范围：**只扫一层**，不递归。
+        理由：一个游戏目录递归下去动辄几万个素材文件，全列出来既慢又没用 ——
+        真正的入口几乎总在根目录（`game.exe` / `启动.bat` / `run.py`）。
+        需要更深的话点「手动选其他文件」自己去挑。
+
+        参数
+        ----
+        dir_path : 要扫的目录（一般是「复制目录」刚选中的那个源目录）
+        limit    : 最多返回多少条（默认 800）。超出会截断并标 truncated
+
+        返回
+        ----
+        {"ok", "items":[{name,path,rel,kind,ext,bytes}], "total", "hidden",
+         "truncated", "message"}
+          kind : program（双击能跑）| script（脚本/文档）| other（其它）
+          rel  : 相对 dir_path 的路径（目前都是文件名，留给以后递归用）
+          hidden: 因为超出 limit 没返回的数量
+        """
+        empty = {"ok": False, "items": [], "total": 0, "hidden": 0,
+                 "truncated": False, "message": ""}
+
+        raw = dir_path.strip() if isinstance(dir_path, str) else ""
+        if not raw:
+            return {**empty, "message": "路径无效"}
+        try:
+            src = Path(raw)
+        except (TypeError, ValueError):
+            return {**empty, "message": "路径无效"}
+        if not src.is_dir():
+            return {**empty, "message": "不是有效的文件夹"}
+
+        try:
+            cap = max(1, min(int(limit or 800), 5000))
+        except (TypeError, ValueError):
+            cap = 800
+
+        # 能双击直接跑起来的：和前端 isExecutablePath() 保持同一套规则
+        program_exts = {
+            ".exe", ".lnk", ".bat", ".cmd", ".msc", ".com", ".scr",
+            ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+            ".msi", ".cpl", ".appref-ms",
+        }
+        # 装好了运行环境就能跑 / 或者双击会用编辑器打开的
+        script_exts = {
+            ".py", ".pyw", ".jar", ".sh", ".rb", ".pl", ".php", ".lua",
+            ".ts", ".tsx", ".jsx", ".java", ".c", ".cpp", ".cs", ".go",
+            ".rs", ".html", ".htm", ".url",
+        }
+
+        items: list[dict] = []
+        total = 0
+        try:
+            with os.scandir(src) as it:
+                for entry in it:
+                    try:
+                        # 目录本身不列（目录走「整个目录」那条路，不在这里混）
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                    except OSError:
+                        continue
+                    total += 1
+                    if len(items) >= cap:
+                        continue
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        size = int(st.st_size)
+                    except OSError:
+                        size = 0
+                    ext = Path(entry.name).suffix.lower()
+                    if ext in program_exts:
+                        kind = "program"
+                        rank = 0
+                    elif ext in script_exts:
+                        kind = "script"
+                        rank = 1
+                    else:
+                        kind = "other"
+                        rank = 2
+                    items.append(
+                        {
+                            "name": Path(entry.name).stem or entry.name,
+                            "path": str(src / entry.name),
+                            "rel": entry.name,
+                            "kind": kind,
+                            "ext": ext,
+                            "bytes": size,
+                            "_rank": rank,
+                            "_lnk": str(src / entry.name) if ext == ".lnk" else "",
+                        }
+                    )
+        except OSError as exc:
+            log(f"[入口] 扫描目录失败：{exc}")
+            return {**empty, "message": f"扫描失败：{exc}"}
+
+        # 排序：能双击的在前，同类按名字排（大小写不敏感，避免大小写乱序）
+        items.sort(key=lambda x: (x["_rank"], x["name"].lower()))
+
+        # ⭐ 快捷方式补充真实信息（本次改动）：
+        # 列表里给 lnk 补上 linkTarget（真身路径）和 targetExists，
+        # 前端就能显示「xxx.lnk → D:\Games\yyy.exe」，用户不会再选错。
+        # 展开是纯 Python 解析（微秒级），只对 lnk 做，不影响普通文件。
+        for x in items:
+            lnk = x.pop("_lnk", "")
+            if lnk:
+                info = _shortcut_expand(Path(lnk))
+                x["linkTarget"] = info.get("target", "")
+                x["targetExists"] = bool(info.get("ok"))
+                if not info.get("ok") and info.get("message"):
+                    x["linkMessage"] = info["message"]
+            x.pop("_rank", None)
+
+        hidden = max(0, total - len(items))
+        log(f"[入口] 扫描 {src}：共 {total} 个文件，返回 {len(items)} 个候选")
+        return {
+            "ok": True,
+            "items": items,
+            "total": total,
+            "hidden": hidden,
+            "truncated": hidden > 0,
+            "message": "",
+        }
+
+    # ---- 复制进度（前端轮询）--------------------------------------------
+    def get_copy_progress(self) -> dict:
+        """读当前复制进度。前端每 500ms 轮询一次。
+
+        为什么单独一个方法：`copy_folder_to_library` 拷 20GB 要十几分钟，
+        这个调用本身要一直挂着不返回，前端拿不到中间状态。
+        所以进度放在全局变量里，靠这个方法独立取。
+
+        返回
+        ----
+        {"ok","active","label","doneBytes","totalBytes","doneFiles","totalFiles",
+         "percent","current","elapsed","speed","eta","error"}
+          percent : 0~100；totalBytes 为 0 时返回 -1（不确定进度，前端显示滚动条）
+          speed   : 字节/秒；elapsed 太短时为 0
+          eta     : 预计剩余秒数；算不出来时为 -1
+        """
+        with _COPY_PROGRESS_LOCK:
+            snap = dict(_COPY_PROGRESS)
+
+        done_b = int(snap.get("done_bytes") or 0)
+        total_b = int(snap.get("total_bytes") or 0)
+        started = float(snap.get("started_at") or 0.0)
+        # 从没复制过时 started_at 是 0，直接减会得到一个巨大的 elapsed（程序运行时长）
+        elapsed = max(0.0, time.monotonic() - started) if started > 0 else 0.0
+
+        percent = -1
+        if total_b > 0:
+            percent = min(100, int(done_b * 100 / total_b))
+
+        # 前 0.5 秒的瞬时速度抖动很大（第一秒可能只拷了几个小文件），直接给 0
+        speed = 0.0
+        if elapsed > 0.5 and done_b > 0:
+            speed = done_b / elapsed
+
+        eta = -1.0
+        if speed > 0 and total_b > done_b:
+            eta = (total_b - done_b) / speed
+
+        return {
+            "ok": True,
+            "active": bool(snap.get("active")),
+            "label": snap.get("label") or "",
+            "doneBytes": done_b,
+            "totalBytes": total_b,
+            "doneFiles": int(snap.get("done_files") or 0),
+            "totalFiles": int(snap.get("total_files") or 0),
+            "percent": percent,
+            "current": snap.get("current") or "",
+            "elapsed": round(elapsed, 1),
+            "speed": round(speed, 1),
+            "eta": round(eta, 1),
+            "error": snap.get("error") or "",
+        }
+
+    def batch_copy_folders(self, tasks: list) -> dict:
+        """批量复制多个目录进 library（「设置 → 批量」用）。
+
+        和逐个调 `copy_folder_to_library` 的区别
+        ----------------------------------------
+        1. **一项失败不中断**：拷 5 个游戏坏 1 个不该从头再来（用户明确选的策略）。
+           失败项在结果里标 ok=false + 原因，成功的照常返回。
+        2. **进度跨任务连续**：`_COPY_PROGRESS` 的 label 会带上「第 N/M 个」，
+           前端一个进度条就能看到整体进展，不用自己算。
+        3. **最后统一返回所有副本信息**：前端拿到后一次性建卡片、一次落盘，
+           避免边拷边写 JSON 把磁盘 IO 拖慢一倍。
+
+        参数
+        ----
+        tasks : [{"source": 源目录绝对路径, "entryRel": 入口相对路径或空串}]
+                可选 "label" 覆盖进度条上显示的名字
+
+        返回
+        ----
+        {"ok","items":[{"source","entryRel","ok","rel","containerRel","name",
+                        "entry","message"}],"done","failed","message"}
+        """
+        if not isinstance(tasks, list) or not tasks:
+            return {"ok": False, "items": [], "done": 0, "failed": 0,
+                    "message": "没有要复制的目录"}
+
+        # 一次最多这么多个：再多说明用户该分批了，而且中途出问题损失太大
+        cap = 100
+        raw_tasks = tasks[:cap]
+        total = len(raw_tasks)
+        results: list[dict] = []
+        done = 0
+        failed = 0
+
+        for idx, raw in enumerate(raw_tasks, start=1):
+            item = {
+                "source": "", "entryRel": "", "ok": False,
+                "rel": "", "containerRel": "", "name": "", "entry": None,
+                "message": "",
+            }
+            if not isinstance(raw, dict):
+                item["message"] = "任务格式不对"
+                results.append(item)
+                failed += 1
+                continue
+
+            source = raw.get("source")
+            entry_rel = raw.get("entryRel")
+            item["source"] = source if isinstance(source, str) else ""
+            item["entryRel"] = entry_rel if isinstance(entry_rel, str) else ""
+
+            label = raw.get("label")
+            if not isinstance(label, str) or not label.strip():
+                label = Path(item["source"]).name if item["source"] else f"第 {idx} 个"
+
+            log(f"[批量] ({idx}/{total}) 开始复制：{label}")
+            # 把「第几个 / 共几个」拼进 label 传给 copy_folder_to_library。
+            # ⚠️ 以前只在这里 _copy_progress_reset，紧接着 copy_folder_to_library
+            #    内部的 _copytree_with_progress 又把 label 覆盖成目录名，
+            #    前缀等于白拼。现在改成透传（label 参数一路传到进度字典）。
+            progress_label = f"[{idx}/{total}] {label}"
+
+            try:
+                r = self.copy_folder_to_library(
+                    item["source"], item["entryRel"],
+                    label=progress_label, keep_progress=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - 一项炸了不能带崩整批
+                log(f"[批量] ({idx}/{total}) 异常：{exc}")
+                r = {"ok": False, "message": f"复制异常：{exc}"}
+
+            item["ok"] = bool(r.get("ok"))
+            item["rel"] = r.get("rel") or ""
+            item["containerRel"] = r.get("containerRel") or r.get("rel") or ""
+            item["name"] = r.get("name") or ""
+            item["entry"] = r.get("entry")
+            item["message"] = r.get("message") or ""
+
+            if item["ok"]:
+                done += 1
+                log(f"[批量] ({idx}/{total}) 完成：{item['containerRel']}")
+            else:
+                failed += 1
+                # 失败也要把进度清掉，否则前端会一直显示上一条的 active
+                _copy_progress_finish(error=item["message"])
+                log(f"[批量] ({idx}/{total}) 失败（跳过继续）：{item['message']}")
+
+            results.append(item)
+
+        if len(tasks) > cap:
+            log(f"[批量] 一次最多复制 {cap} 个目录，其余已跳过")
+
+        _copy_progress_finish()
+        log(f"[批量] 全部结束：成功 {done}，失败 {failed}")
+        return {
+            "ok": done > 0,
+            "items": results,
+            "done": done,
+            "failed": failed,
+            "skipped": max(0, len(tasks) - cap),
+            "message": "" if failed == 0 else f"{failed} 个目录没复制成功",
+        }
+
+    def copy_folder_to_library(
+        self, source: str, entry_rel: str = "", label: str = "", keep_progress: bool = False
+    ) -> dict:
+        """把整个目录复制进 程序根/library/，并解析出「入口文件」在副本里的位置。
+
+        参数
+        ----
+        source    : 源目录绝对路径
+        entry_rel : 入口文件**相对源目录**的路径（`bin/game.exe` 或 `start.bat`）。
+                    留空 = 卡片指向整个目录（资源目录走这条）。
+
+        为什么入口是「传进来的」而不是「拷完扫出来的」
+        ------------------------------------------------
+        老做法是拷完之后扫副本里的 exe 让用户挑，问题有两个：
+          1. 用户必须**先等十几分钟复制完**才能选入口，体验极差；
+          2. 只认 .exe，`.bat` / `.py` / 源码文件这些入口选不到
+             （用户明确说过「全认，就算选了个 jpg 也认」）。
+        现在改成：先扫**源目录**（`list_entry_candidates`，纯读、几百毫秒）让用户选好，
+        复制时把选择带进来。复制和选择彻底解耦。
+
+        返回
+        ----
+        {"ok","dir","rel","containerRel","name","entry","exes","count","message"}
+          rel          : 副本目录相对程序根的路径（`library\\游戏名`）
+          containerRel : 同 rel，语义化命名 —— 卡片要靠它知道「副本根目录在哪」
+          entry        : 传了 entry_rel 且找到了 → {"name","path","rel"}；否则 None
+          exes         : 副本里扫到的 exe（**只为兼容老调用方保留**，
+                         新流程用 list_entry_candidates，不再依赖它）
+        """
+        empty = {"ok": False, "dir": "", "rel": "", "containerRel": "",
+                 "name": "", "entry": None, "exes": [], "count": 0, "message": ""}
+        try:
+            raw = source.strip() if isinstance(source, str) else ""
+            if not raw:
+                # Path("") 会被当成当前目录（"."），is_dir() 为真 —— 不拦住的话
+                # 会把整个工作目录（含 node_modules）当成"文件夹"复制进 library。
+                return {**empty, "message": "路径无效"}
+            src = Path(raw)
+        except (TypeError, ValueError):
+            return {**empty, "message": "路径无效"}
+        if not src.is_dir():
+            return {**empty, "message": "不是有效的文件夹"}
+
+        # 目标在源里面时必须拒绝：用户完全可能在「复制目录」里选中程序自己的目录，
+        # 那样 copytree 会一边复制一边把新生成的目录也枚举进来，磁盘被塞满前不会停。
+        try:
+            lib_root = _user_library_dir().resolve()
+            src_root = src.resolve()
+        except OSError as exc:
+            return {**empty, "message": f"读取路径失败：{exc}"}
+        if lib_root == src_root or _is_within(lib_root, src_root):
+            return {**empty, "message": "不能复制程序自己的目录（library 就在它里面），请选别的文件夹"}
+
+        dst = None
+        claimed = False
+        try:
+            # ⚠️ 用 _claim_dst 而不是 _unique_dest：后者是「先判断再返回名字」，
+            # 判断和真正创建之间有窗口期（中间还夹着 copytree 前的体积统计，
+            # 大目录几百毫秒）。并发时两个线程会拿到同一个名字，后到的 copytree
+            # 抛 WinError 183 → except 里 rmtree 删掉**先到者已拷完的成品**。
+            # _claim_dst 用 mkdir(exist_ok=False) 原子抢名字，抢不到自动换 (2)。
+            dst = _claim_dst(_user_library_dir(), _safe_file_name(src.name) or "folder")
+            if dst is None:
+                return {**empty, "message": "复制目录失败：无法在程序目录里创建文件夹（可能磁盘满了或没有写权限）"}
+            claimed = True
+            # _claim_dst 已经建好空目录，copytree 用 dirs_exist_ok=True 往里填。
+            # label 透传下去：批量复制时是 "[2/5] 游戏名"，让进度条能看到整体进度。
+            _copytree_with_progress(src, dst, dirs_exist_ok=True, label=label)
+        except (OSError, shutil.Error) as exc:
+            # 复制到一半失败：把残骸删掉，别在 library 里留半个目录。
+            # ⚠️ 只有 claimed 才允许删（claimed = 这个目录是我刚 mkdir 出来的，
+            #    里面只可能有我自己的半截数据）。并发场景下误删会删掉别人的成品。
+            if dst is not None and claimed:
+                shutil.rmtree(dst, ignore_errors=True)
+            log(f"[文件库] 复制目录失败：{exc}")
+            return {**empty, "message": f"复制目录失败：{exc}"}
+        finally:
+            # ⚠️ 批量复制时不能在这里清进度：
+            #    每拷完一项就 finish 会把 active 置 False，前端 Modal 上的
+            #    进度块整个消失（哪怕是下一项马上又置 True，中间也会闪一下）。
+            #    由 batch_copy_folders 在整批结束时统一 finish。
+            if not keep_progress:
+                _copy_progress_finish()
+
+        # ---- 解析入口文件在副本里的位置 ----
+        entry: dict | None = None
+        want = entry_rel.strip().replace("/", "\\") if isinstance(entry_rel, str) else ""
+        if want:
+            try:
+                # 只允许落在副本内部：用户传 `..\\..\\windows\\system32\\cmd.exe`
+                # 这种不能让它把卡片指到副本外面去
+                cand = (dst / want).resolve()
+                if _is_within(cand, dst.resolve()) and cand.is_file():
+                    entry = {
+                        "name": cand.stem or cand.name,
+                        "path": str(cand),
+                        "rel": _rel_to_app(cand),
+                    }
+                else:
+                    log(f"[文件库] 入口不在副本里或不是文件，已忽略：{want}")
+            except (OSError, ValueError) as exc:
+                log(f"[文件库] 解析入口失败（{want}）：{exc}")
+
+        # ---- 扫 exe（只为兼容旧调用方，新流程不依赖）----
+        exes: list[dict] = []
+        try:
+            # 只扫 4 层：游戏目录深到 8 层的情况很少，扫太深会明显变慢
+            for p in sorted(dst.rglob("*")):
+                if len(exes) >= 300:
+                    break
+                try:
+                    if p.is_file() and p.suffix.lower() == ".exe":
+                        rel = p.relative_to(dst)
+                        if len(rel.parts) > 5:
+                            continue
+                        exes.append(
+                            {
+                                "name": p.stem,
+                                "path": str(p),
+                                # 卡片存这个相对路径
+                                "rel": _rel_to_app(p),
+                            }
+                        )
+                except OSError:
+                    continue
+        except OSError as exc:
+            log(f"[文件库] 扫描 exe 失败：{exc}")
+
+        container_rel = _rel_to_app(dst)
+        log(
+            f"[文件库] 已复制目录 {src} -> {dst}"
+            f"（入口={entry['rel'] if entry else '整个目录'}，找到 {len(exes)} 个 exe）"
+        )
+        return {
+            "ok": True,
+            "dir": str(dst),
+            "rel": container_rel,
+            "containerRel": container_rel,
+            "name": dst.name,
+            "entry": entry,
+            "exes": exes,
+            "count": len(exes),
+            "message": "",
+        }
+
+    # ---- 删除 / 重定向的备份（可一键回滚）-------------------------------
+    def _backup_write_meta(self, dir_path: Path, meta: dict) -> None:
+        """把一份备份的说明写进它的目录（还原时前端要读这些信息）。"""
+        try:
+            (dir_path / "backup.json").write_text(
+                json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+        except OSError as exc:
+            log(f"[备份] 写 meta 失败：{exc}")
+
+    def backup_path(self, source: str, reason: str, label: str = "") -> dict:
+        """把 library 里的一个文件 / 目录备份走（删除、重定向之前调用）。
+
+        返回 {"ok","id","dir","name","bytes","message"}
+
+        为什么用 move 而不是 copy：backups/ 和 library/ 都在程序根目录下，
+        **同一个卷** → move 是重命名，2GB 的游戏目录也是毫秒级。
+        真拷一份 2GB 会让"删个卡片"变成等半分钟，用户肯定会以为程序卡死了。
+        """
+        try:
+            raw = source.strip() if isinstance(source, str) else ""
+            if not raw:
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "路径无效"}
+            src = _resolve_app_path(raw)
+            if src is None:
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "路径无效"}
+            if not src.exists():
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "源不存在"}
+            try:
+                lib = _user_library_dir().resolve()
+            except OSError as exc:
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": f"库目录不可用：{exc}"}
+            # 只备份 library 里的东西：备份用户电脑上别处的文件既不合理也没权限保证
+            if lib not in src.parents and src != lib:
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "只能备份程序目录里的副本"}
+            if src == lib:
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "不能备份整个 library"}
+
+            # 目录名 = 时间戳，用户可以一眼看出是什么时候的。
+            #
+            # ⚠️ 每份备份都是**一个目录**，内容放在里面：
+            #     backups/20261118_120000_tool.exe/tool.exe
+            #     backups/20261118_120000_tool.exe/backup.json
+            # 不能直接把文件挪成 backups/xxx.exe —— 那样它自己就是个文件，
+            # backup.json 没地方放，list_backups（只扫目录）也会把它漏掉（踩过）。
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            base_id = f"{stamp}_{_safe_file_name(src.name)}"
+            backup_root = _user_backup_dir()
+
+            # ⚠️ 取名字 + 占位**必须是原子的**，不能「先 exists() 预检再 mkdir()」。
+            #
+            # 为什么（实测过的真 Bug）：
+            #   exists() 和 mkdir() 之间夹着 `_path_size(src)`（递归 walk 整个目录），
+            #   拷一个几千文件的游戏目录就是几十~几百毫秒，窗口非常宽。
+            #   两个同名条目的 backup_path 并发跑时（前端删除多个条目用 Promise.all、
+            #   或者用户双击「删除」）：
+            #     A: exists(False) → _path_size(...) → mkdir 成功 → move 数据进 A
+            #     B: exists(False) → _path_size(...) → mkdir 抛 FileExistsError
+            #        → except 里 rmtree(dest_dir)  ← **删的是 A 的备份目录**
+            #   A 的数据此刻已经不在 library 了，于是磁盘上彻底消失，
+            #   而 A 的返回值还是 ok=True，前端照样提示「已备份」并把卡片删掉。
+            #   → 用户原始文件永久丢失。
+            #
+            # 修法：循环 mkdir(exist_ok=False)，谁 mkdir 成功谁就拥有这个名字。
+            # 失败就换 _2 / _3 重试。并且用 `claimed` 标记「这个目录确实是我建的」，
+            # 只有 claimed 为真才允许 rmtree —— 绝不能删别人的目录。
+            dest_dir = None
+            claimed = False
+            for i in range(1, 1000):
+                cand = backup_root / (base_id if i == 1 else f"{base_id}_{i}")
+                try:
+                    cand.mkdir(parents=True, exist_ok=False)
+                    dest_dir = cand
+                    claimed = True
+                    break
+                except FileExistsError:
+                    continue            # 别人占了，换下一个
+                except OSError as exc:
+                    # 盘满 / 权限：这时候还没建出目录，不能 rmtree 任何东西
+                    log(f"[备份] 无法创建备份目录 {cand}：{exc}")
+                    return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0,
+                            "message": f"备份失败：{exc}"}
+
+            if dest_dir is None or not claimed:
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0,
+                        "message": "备份失败：同名备份太多，请先清理 backups/"}
+
+            # 体积在**占位之后**再算：既不影响抢占名字，也不会白算一份
+            size = _path_size(src)
+            try:
+                # 内容统一落在备份目录里面（保留原名，还原时要用）
+                #
+                # ⚠️ 如果源文件**本身就叫 backup.json**（用户完全可能把任意文件
+                #    复制进库再改名叫这个），原名落点会和下面的元数据文件撞车：
+                #    先 move 成 backups/<id>/backup.json，紧接着 _backup_write_meta
+                #    把同一个路径覆盖成元数据 → 用户文件内容永久丢失，
+                #    还原时还会报「备份里没有内容」。
+                #    所以撞名时改存成 `content`（无扩展名，不会和元数据混淆），
+                #    元数据里记下原始文件名，还原时按它改回去。
+                inner_name = src.name
+                if inner_name.lower() == "backup.json":
+                    inner_name = "content"
+                inner = dest_dir / inner_name
+                # 极端情况：改名后仍撞（比如原来就叫 content）继续加后缀
+                n = 2
+                while inner.exists() and inner_name != src.name:
+                    inner_name = f"content_{n}"
+                    inner = dest_dir / inner_name
+                    n += 1
+                # ⚠️ 用 _move_with_progress 而不是 shutil.move：
+                #    library 被用户做成 junction 指向别的盘时（项目自己推荐的做法），
+                #    move 会退化成真实的 copytree，几十 GB 且无任何进度反馈。
+                _move_with_progress(src, inner, label=f"备份 {src.name}")
+            except (OSError, shutil.Error) as exc:
+                log(f"[备份] 备份失败 {src} -> {dest_dir}：{exc}")
+                # ⚠️ 只有 claimed 才能清理。claimed 为真 = 这个目录是我刚 mkdir
+                #    出来的，里面只可能有我自己的半截数据，删它安全。
+                #    （并发场景下如果这里误删，删的就是别人的完整备份 → 永久丢数据）
+                if claimed:
+                    shutil.rmtree(dest_dir, ignore_errors=True)
+                return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": f"备份失败：{exc}"}
+
+            self._backup_write_meta(
+                dest_dir,
+                {
+                    "id": dest_dir.name,
+                    "name": label or src.name,
+                    "originalName": src.name,
+                    "reason": reason,
+                    "createdAt": int(time.time() * 1000),
+                    "bytes": size,
+                    "kind": "dir" if inner.is_dir() else "file",
+                    # 还原时回到 library 下原来那一层
+                    "restoreRel": _rel_to_app(src),
+                },
+            )
+            log(f"[备份] 已备份 {src} -> {dest_dir}（{_human_bytes(size)}，原因：{reason}）")
+            return {
+                "ok": True,
+                "id": dest_dir.name,
+                "dir": str(dest_dir),
+                "name": label or src.name,
+                "bytes": size,
+                "message": "",
+            }
+        except Exception as exc:
+            log(f"[备份] 备份异常：{exc}")
+            return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": f"备份失败：{exc}"}
+
+    def list_backups(self) -> dict:
+        """列出所有备份（设置 → 高级 里的备份面板用），新的在前。"""
+        items: list[dict] = []
+        try:
+            root = _user_backup_dir()
+            for child in root.iterdir():
+                if not child.is_dir():
+                    continue
+                meta: dict = {}
+                meta_file = child / "backup.json"
+                if meta_file.is_file():
+                    try:
+                        loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+                        if isinstance(loaded, dict):
+                            meta = loaded
+                    except (OSError, ValueError, UnicodeDecodeError):
+                        meta = {}
+                # 没 meta 的（用户手动塞进来的）也列出来，不要让它们凭空消失
+                try:
+                    size = _path_size(child)
+                except OSError:
+                    size = 0
+                items.append(
+                    {
+                        "id": child.name,
+                        "dir": str(child),
+                        "name": str(meta.get("name") or child.name),
+                        "originalName": str(meta.get("originalName") or ""),
+                        "reason": str(meta.get("reason") or "未知"),
+                        "createdAt": int(meta.get("createdAt") or 0)
+                        or int(child.stat().st_mtime * 1000),
+                        "bytes": int(meta.get("bytes") or size),
+                        "kind": str(meta.get("kind") or ("dir" if child.is_dir() else "file")),
+                        "restoreRel": str(meta.get("restoreRel") or ""),
+                    }
+                )
+        except OSError as exc:
+            return {"ok": False, "items": [], "message": f"读取备份目录失败：{exc}"}
+        items.sort(key=lambda x: x.get("createdAt", 0), reverse=True)
+        return {"ok": True, "items": items, "message": ""}
+
+    def restore_backup(self, backup_id: str) -> dict:
+        """把一份备份放回 library（重定向 / 删除的反悔按钮）。
+
+        备份结构是 `backups/<id>/<原文件或目录>`，所以还原要把**里面那个内容**
+        挪回 library，而不是把整个备份目录挪进去（那样会套一层壳）。
+        目标名已存在时加 (2) 后缀，不覆盖现有文件。
+        """
+        try:
+            raw = backup_id.strip() if isinstance(backup_id, str) else ""
+            if not raw or "/" in raw or "\\" in raw or raw in (".", ".."):
+                return {"ok": False, "path": "", "message": "备份 id 无效"}
+            root = _user_backup_dir().resolve()
+            src_dir = (root / raw).resolve()
+            # 越界检查：只允许还原 backups/ 里面的东西。
+            # ⚠️ 必须显式比 `== root`：`Path.parents` 不含自身，所以 `..` / `.`
+            #    解析成 root 时 `root not in root.parents` 恰好为 True 挡住；
+            #    但一旦有人改成 3.9+ 的 `is_relative_to`（语义**包含**自身），
+            #    这一行就会对整个 backups 根目录放行 → rmtree 全部备份。
+            if src_dir == root or root not in src_dir.parents:
+                return {"ok": False, "path": "", "message": "备份 id 无效"}
+            if not src_dir.is_dir():
+                return {"ok": False, "path": "", "message": "备份不存在（可能已被删除）"}
+
+            # 读 meta（还原记录 + 原名）
+            meta: dict = {}
+            meta_file = src_dir / "backup.json"
+            if meta_file.is_file():
+                try:
+                    loaded = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        meta = loaded
+                except (OSError, ValueError, UnicodeDecodeError):
+                    meta = {}
+            restore_rel = str(meta.get("restoreRel") or "")
+            original_name = str(meta.get("originalName") or "")
+
+            # 备份目录里除了 backup.json 的那一项就是内容
+            content: Path | None = None
+            try:
+                for child in src_dir.iterdir():
+                    if child.name == "backup.json":
+                        continue
+                    content = child
+                    break
+            except OSError as exc:
+                return {"ok": False, "path": "", "message": f"读取备份失败：{exc}"}
+            if content is None:
+                return {"ok": False, "path": "", "message": "备份里没有内容（可能已损坏）"}
+
+            lib = _user_library_dir()
+            name = original_name or content.name
+
+            # ⚠️ 优先按 meta 里记下的 `restoreRel` 还原到**原位**。
+            #    「复制目录」进来的卡片存的是 `library\游戏\bin\game.exe` 这种
+            #    嵌套相对路径；如果只按文件名扔回库根（library\game.exe），
+            #    卡片原路径仍然不存在 → 界面继续描红失效，用户以为没还原成功
+            #    （接口还返回 ok，更容易被误解）。
+            #
+            #    安全约束：restoreRel 必须是 library 内的相对路径，
+            #    且不能有 `..` 之类的穿越，否则退回"放库根"。
+            dest: Path | None = None
+            if restore_rel:
+                try:
+                    rel_norm = restore_rel.replace("/", "\\").strip().lstrip("\\")
+                    lib_name = lib.name + "\\"
+                    if rel_norm.lower().startswith(lib_name.lower()):
+                        rel_norm = rel_norm[len(lib_name):]
+                    parts = [p for p in rel_norm.split("\\") if p and p != "."]
+                    if parts and ".." not in parts:
+                        target = lib.joinpath(*parts)
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        if not target.exists():
+                            dest = target
+                        else:
+                            # 原位已有同名文件：加 (2) 后缀，不覆盖现有数据
+                            dest = _unique_dest(target.parent, _safe_file_name(target.name))
+                except (OSError, ValueError) as exc:
+                    log(f"[备份] 还原路径解析失败，退回库根：{exc}")
+
+            if dest is None:
+                dest = _unique_dest(lib, _safe_file_name(name))
+
+            try:
+                _move_with_progress(content, dest, label=f"还原 {name}")
+            except (OSError, shutil.Error) as exc:
+                log(f"[备份] 还原失败 {content} -> {dest}：{exc}")
+                return {"ok": False, "path": "", "message": f"还原失败：{exc}"}
+
+            # 内容已经拿出来了，把空壳备份目录清掉（留着只会变成"空文件"的坏备份）
+            #
+            # ⚠️ 只有在目录**真的空了**（只剩已删掉的 backup.json）时才 rmdir。
+            #    以前 rmdir 失败就 shutil.rmtree(ignore_errors=True) ——
+            #    用户手动往备份目录里多放了一份文件时，那份会被静默删掉。
+            try:
+                meta_file.unlink(missing_ok=True)
+                src_dir.rmdir()
+            except OSError:
+                # 还有别的条目留在里面：保留目录，并明确告诉用户
+                try:
+                    leftover = [p.name for p in src_dir.iterdir()]
+                except OSError:
+                    leftover = []
+                if leftover:
+                    log(f"[备份] {raw} 里还有未还原的条目，已保留：{leftover[:5]}")
+                    return {
+                        "ok": True,
+                        "path": str(dest),
+                        "rel": _rel_to_app(dest),
+                        "restoreRel": restore_rel,
+                        "message": f"已还原主体，备份目录里还有 {len(leftover)} 个条目未还原，已保留在 {src_dir}",
+                    }
+
+            log(f"[备份] 已还原 {raw} -> {dest}")
+            return {
+                "ok": True,
+                "path": str(dest),
+                "rel": _rel_to_app(dest),
+                "restoreRel": restore_rel,
+                "message": "",
+            }
+        except Exception as exc:
+            log(f"[备份] 还原异常：{exc}")
+            return {"ok": False, "path": "", "message": f"还原失败：{exc}"}
+
+    def delete_backups(self, backup_ids=None) -> dict:
+        """删掉一份或多份备份（**不可恢复**，所以前端必须有二次确认）。"""
+        if isinstance(backup_ids, str):
+            backup_ids = [backup_ids]
+        if not isinstance(backup_ids, list):
+            return {"ok": False, "removed": [], "failed": [], "message": "参数必须是 id 数组"}
+
+        try:
+            root = _user_backup_dir().resolve()
+        except OSError as exc:
+            return {"ok": False, "removed": [], "failed": [], "message": f"备份目录不可用：{exc}"}
+
+        removed: list[str] = []
+        failed: list[dict] = []
+        for raw in backup_ids:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            try:
+                target = (root / raw.strip()).resolve()
+            except OSError:
+                failed.append({"id": raw, "message": "路径无效"})
+                continue
+            # 越界检查同上：显式排除 root 自身
+            if target == root or root not in target.parents:
+                failed.append({"id": raw, "message": "越界"})
+                continue
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    target.unlink()
+                removed.append(raw)
+            except OSError as exc:
+                failed.append({"id": raw, "message": str(exc)})
+        if removed:
+            log(f"[备份] 已删除 {len(removed)} 份备份")
+        return {
+            "ok": not failed,
+            "removed": removed,
+            "failed": failed,
+            "message": f"{len(failed)} 份没删掉" if failed else "",
+        }
+
+    def check_disk_space(self, target_dir: str, need_bytes: int) -> dict:
+        """复制前检查磁盘够不够（用户明确要求：拷 2GB 游戏前先看空间）。
+
+        返回 {"ok","enough","free","need","message"}
+        ok=False 表示检查本身失败（比如路径读不到），此时**不阻止**复制 ——
+        宁可让复制自己报错，也不要因为检查不了就拦住用户。
+        """
+        try:
+            raw = target_dir.strip() if isinstance(target_dir, str) else ""
+            target = Path(raw) if raw else _user_library_dir()
+            if not target.is_absolute():
+                target = APP_DIR / target
+            # 取最近的、真实存在的父目录（目标可能还没建）
+            probe = target
+            for _ in range(40):
+                if probe.exists():
+                    break
+                parent = probe.parent
+                if parent == probe:
+                    break
+                probe = parent
+            free = _free_bytes(probe)
+            need = int(need_bytes) if isinstance(need_bytes, (int, float)) else 0
+            if free < 0:
+                return {
+                    "ok": False,
+                    "enough": True,
+                    "free": -1,
+                    "need": need,
+                    "message": "无法读取磁盘剩余空间（不影响复制，继续即可）",
+                }
+            enough = free >= need
+            return {
+                "ok": True,
+                "enough": enough,
+                "free": free,
+                "need": need,
+                "message": ""
+                if enough
+                else f"磁盘空间不足：需要 {_human_bytes(need)}，{probe.anchor or '目标盘'} 只剩 {_human_bytes(free)}",
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "enough": True,
+                "free": -1,
+                "need": 0,
+                "message": f"检查磁盘失败：{exc}",
+            }
+
+    def path_info(self, path: str) -> dict:
+        """探测一个路径的信息（重定向弹窗里要显示「新路径是什么、多大」）。
+
+        ⚠️ 目录体积**必须有时间上限**，否则选个大目录会把这次 IPC 拖死
+        （详见 _path_size / _path_size_partial 的说明）。
+        超出上限时返回已经数到的下限值，并用 partial=True 告诉前端
+        「这个数字只是下限」，由界面显示成「≥ X GB」而不是当成精确值。
+
+        ⭐ 快捷方式（本次改动）：入参是 .lnk 时，返回的是**它指向的目标**的信息
+        （大小、是否目录、是否在库里），并额外带 shortcut / target / linkMessage。
+        为什么要这样：重定向弹窗拿 lnk 自身的信息毫无意义 —— lnk 永远只有 1KB、
+        永远"存在"，用户看到的是「1 KB」而真正那个 8 GB 的程序一个字都没提。
+        """
+        try:
+            p = _resolve_app_path(path)
+            if p is None:
+                return {"ok": False, "exists": False, "isDir": False, "bytes": 0, "partial": False, "name": "", "inLibrary": False, "message": "路径无效"}
+
+            shortcut_info = None
+            link_message = ""
+            if p.suffix.lower() == ".lnk":
+                shortcut_info = _shortcut_expand(p)
+                link_message = str(shortcut_info.get("message") or "")
+                if shortcut_info.get("ok"):
+                    try:
+                        p = Path(shortcut_info["target"])
+                    except (KeyError, TypeError, ValueError):
+                        pass
+
+            exists = p.exists()
+            is_dir = p.is_dir() if exists else False
+            if not exists:
+                size, partial = 0, False
+            elif is_dir:
+                # 目录：最多数 2 秒。大目录本身就在几十万文件量级，
+                # 用户要的是「大概多大」，不是精确到字节。
+                size, partial = _path_size_partial(p, timeout=2.0)
+            else:
+                try:
+                    size, partial = p.stat().st_size, False
+                except OSError:
+                    size, partial = 0, False
+            in_lib = False
+            try:
+                lib = _user_library_dir().resolve()
+                in_lib = p == lib or lib in p.parents
+            except OSError:
+                in_lib = False
+            return {
+                "ok": True,
+                "exists": exists,
+                "isDir": is_dir,
+                "bytes": size,
+                "partial": partial,
+                "name": p.name,
+                "inLibrary": in_lib,
+                "path": str(p),
+                # 是快捷方式时：让界面能显示「这个 lnk 指向 xxx」
+                "shortcut": bool(shortcut_info and shortcut_info.get("is_shortcut")),
+                "target": str(p) if shortcut_info else "",
+                "linkMessage": link_message,
+                "message": "" if exists else "路径不存在",
+            }
+        except Exception as exc:
+            return {"ok": False, "exists": False, "isDir": False, "bytes": 0, "partial": False, "name": "", "inLibrary": False, "message": str(exc)}
+
+    def paths_exist(self, paths=None) -> dict:
+        """批量检查卡片路径还在不在（首页「失效卡片描红」+「全量体检」用）。
+
+        相对路径按程序目录解析（library 副本换机器也能正确判断）。
+        返回 {"ok","missing":[原始路径...],"checked":N,"message"}
+
+        ⭐ 快捷方式（本次改动）：判的是**它指向的目标**还在不在。
+        不展开的话 lnk 卡片永远不会失效 —— lnk 文件自己总是在的，
+        用户看到一张完好的卡，点下去才报「目标不存在」，而且描红逻辑永远不触发。
+        """
+        if not isinstance(paths, list):
+            return {"ok": False, "missing": [], "checked": 0, "message": "参数必须是路径数组"}
+        missing: list[str] = []
+        checked = 0
+        for raw in paths:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            checked += 1
+            p = _resolve_app_path(raw)
+            if p is None:
+                missing.append(raw)
+                continue
+            if p.suffix.lower() == ".lnk":
+                info = _shortcut_expand(p)
+                # 展开成功 → 判目标；展开失败（目标没了/不是普通路径）→ 也算失效，
+                # 这样用户至少能看到「这张卡红了」，而不是点下去才发现。
+                if not info.get("ok"):
+                    missing.append(raw)
+                    continue
+                try:
+                    if not Path(info["target"]).exists():
+                        missing.append(raw)
+                        continue
+                except (KeyError, TypeError, ValueError, OSError):
+                    missing.append(raw)
+                    continue
+                continue
+            if not p.exists():
+                missing.append(raw)
+        return {"ok": True, "missing": missing, "checked": checked, "message": ""}
+
+    def library_url(self, path: str) -> dict:
+        """把 library 内的绝对路径换成能直接给 <img src> 用的 URL。
+
+        只有 library 里的文件能转 —— 这是有意的限制：允许任意路径就等于
+        给页面开了个「读全盘文件」的洞。不在库里的文件由前端提示改用系统打开。
+        """
+        from urllib.parse import quote
+
+        p = _resolve_app_path(path)
+        if p is None:
+            return {"ok": False, "url": "", "message": "路径无效"}
+        try:
+            base = _user_library_dir().resolve()
+        except OSError:
+            return {"ok": False, "url": "", "message": "路径无效"}
+
+        if p != base and base not in p.parents:
+            return {
+                "ok": False,
+                "url": "",
+                "message": "这个文件不在程序目录里，内置查看器打不开",
+            }
+        if not p.is_file():
+            # 文件被删/被移走时必须说清楚。以前这里照样返回一个 URL，
+            # 查看器就挂一张永远加载不出来的图，界面上既没图也没提示。
+            return {
+                "ok": False,
+                "url": "",
+                "message": "文件不存在，可能已被移动或删除（copy 进 library 的副本也可能被清掉）",
+            }
+        try:
+            rel = p.relative_to(base).as_posix()
+        except ValueError:
+            return {"ok": False, "url": "", "message": "路径无效"}
+        return {"ok": True, "url": f"/user-library/{quote(rel)}", "message": ""}
+
+    def delete_library_paths(self, paths=None) -> dict:
+        """删除 library 里的副本（删除分页时连带清理）。
+
+        安全约束：只允许删 library 目录**里面**的东西；越界路径一律跳过，
+        绝不因为前端传了个奇怪字符串就把用户别处的文件删了。
+        单个路径失败不影响其它路径，结果里分开报告。
+        """
+        if isinstance(paths, str):
+            paths = [paths]
+        if not isinstance(paths, list):
+            return {"ok": False, "removed": [], "failed": [], "skipped": [], "message": "参数必须是路径数组"}
+
+        try:
+            base = _user_library_dir().resolve()
+        except OSError as exc:
+            return {"ok": False, "removed": [], "failed": [], "skipped": [], "message": f"库目录不可用：{exc}"}
+
+        removed: list[str] = []
+        failed: list[dict] = []
+        skipped: list[str] = []
+
+        for raw in paths:
+            if not isinstance(raw, str) or not raw.strip():
+                skipped.append(str(raw))
+                continue
+            p = _resolve_app_path(raw)
+            if p is None:
+                skipped.append(raw)
+                continue
+            try:
+                target = p.resolve()
+            except OSError:
+                skipped.append(raw)
+                continue
+            # 越界（library 之外）或就是 library 本身：不删
+            if target == base or base not in target.parents:
+                log(f"[文件库] 拒绝删除库外路径：{target}")
+                skipped.append(raw)
+                continue
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                elif target.exists():
+                    target.unlink()
+                else:
+                    skipped.append(raw)
+                    continue
+                removed.append(raw)
+            except OSError as exc:
+                log(f"[文件库] 删除副本失败 {target}：{exc}")
+                failed.append({"path": raw, "message": str(exc)})
+
+        if removed:
+            log(f"[文件库] 已删除 {len(removed)} 个副本")
+        return {
+            "ok": not failed,
+            "removed": removed,
+            "failed": failed,
+            "skipped": skipped,
+            "message": f"{len(failed)} 个没删掉" if failed else "",
+        }
+
+    # ---- 缩略图（卡片图标：图片预览 / 视频首帧 / 系统文件图标）--------
+    # 实现在 thumbnails.py，这里只做薄封装。
+    # 为什么拆出去：Win32 COM + Pillow 的细节和「窗口/文件库」这些业务逻辑
+    # 没有关系，混在一起会让 main.py 更难读（已经 2300 行了）。
+    def make_thumbnail(self, path: str, size: int = 96, force_icon: bool = False) -> dict:
+        """给一张卡片生成缩略图。
+
+        返回 {"ok","url","path","width","height","message"}，
+        url 形如 /user-thumbs/xxx.png（由静态服务路由发出去）。
+        失败不是故障：前端会退化成首字母色块或内置图标。
+
+        ⚠️ path 可能是 `library/xx.exe` 这种相对路径（卡片存副本时就是相对路径）。
+        必须先 `_resolve_app_path` 解析，否则会按**进程当前目录**找，
+        从别的目录启动程序时永远找不到文件（而 paths_exist / path_info
+        等接口都做了这个解析，不做就不一致）。
+
+        ⭐ 快捷方式（本次改动）：先展开再取图。lnk 自己走 Shell 缩略图拿到的
+        是「lnk 文件类型图标」（一张白纸带箭头），所有 lnk 长得一模一样。
+        """
+        try:
+            import thumbnails
+
+            p = _resolve_app_path(path) if isinstance(path, str) else None
+            if p is None:
+                return {
+                    "ok": False, "url": "", "path": "", "width": 0, "height": 0,
+                    "message": "路径无效",
+                }
+            if p.suffix.lower() == ".lnk":
+                real = _unwrap_shortcut(p, want="file")
+                if real is not None and Path(real) != p:
+                    p = Path(real)
+            return thumbnails.make_thumbnail(str(p), size=size, force_icon=force_icon)
+        except Exception as exc:
+            log(f"[缩略图] 生成失败：{exc}")
+            return {
+                "ok": False, "url": "", "path": "", "width": 0, "height": 0,
+                "message": f"缩略图生成失败：{exc}",
+            }
+
+    def make_thumbnails_batch(
+        self, paths=None, size: int = 96, force_icon_exts=None
+    ) -> dict:
+        """批量生成缩略图：一次 IPC 处理一批，避免前端几百次往返调用。
+
+        ⚠️ 返回值 items 的 **key 必须是调用方传进来的原路径**
+        （可能是相对路径），调用方是拿自己的路径去查表的。
+        所以内部解析成绝对路径去生成，回填时再用原名。
+
+        ⭐ 快捷方式（本次改动）：同 make_thumbnail，先展开成真身再取图。
+        批量接口尤其重要 —— 一屏几十个 lnk 卡片如果都取「lnk 文件类型图标」，
+        卡片就全是一模一样的白纸，用户根本认不出哪个是哪个。
+        """
+        try:
+            import thumbnails
+
+            raw_list = [p for p in (paths or []) if isinstance(p, str) and p.strip()]
+            resolved: list[str] = []
+            key_map: dict[str, str] = {}  # 绝对路径 -> 原始路径
+            for raw in raw_list:
+                p = _resolve_app_path(raw)
+                if p is None:
+                    continue
+                if p.suffix.lower() == ".lnk":
+                    real = _unwrap_shortcut(p, want="file")
+                    if real is not None:
+                        p = Path(real)
+                abs_s = str(p)
+                resolved.append(abs_s)
+                key_map[abs_s] = raw
+
+            r = thumbnails.make_thumbnails_batch(
+                resolved, size=size, force_icon_for=list(force_icon_exts or [])
+            )
+            # 把结果 key 换回调用方传进来的原路径
+            items = {}
+            for abs_s, info in (r.get("items") or {}).items():
+                items[key_map.get(abs_s, abs_s)] = info
+            return {**r, "items": items}
+        except Exception as exc:
+            log(f"[缩略图] 批量生成失败：{exc}")
+            return {"ok": False, "items": {}, "count": 0, "message": str(exc)}
+
+    def thumbnail_cache_info(self) -> dict:
+        """缩略图缓存占用（设置页展示 / 一键清理用）。"""
+        try:
+            import thumbnails
+
+            return thumbnails.cache_info()
+        except Exception:
+            return {"dir": "", "count": 0, "bytes": 0}
+
+    def clear_thumbnail_cache(self, older_than_days=None) -> dict:
+        """清理缩略图缓存。传天数就只清那么久以前的，不传就全清。"""
+        try:
+            import thumbnails
+
+            days = None
+            if older_than_days is not None:
+                try:
+                    days = int(older_than_days)
+                except (TypeError, ValueError):
+                    days = None
+            return thumbnails.clear_cache(older_than_days=days)
+        except Exception as exc:
+            log(f"[缩略图] 清理缓存失败：{exc}")
+            return {"ok": False, "removed": 0, "freed": 0, "message": str(exc)}
+
+    # ---- 目录扫描 / 刷新对比（导入向导 + 分页刷新用）--------------------
+    # 实现在 reflect.py。这里同样只做薄封装，把 Python 的 dict 直接返回给前端。
+    def scan_dir(self, path: str, include_descendants: bool = True) -> dict:
+        """扫一个目录，返回直接子项 + 递归统计（算「全展开要几张卡」）。"""
+        try:
+            import reflect
+
+            return reflect.scan_dir(path, include_descendants=include_descendants)
+        except Exception as exc:
+            log(f"[目录] 扫描失败：{exc}")
+            return {
+                "ok": False, "path": "", "name": "", "entries": [],
+                "fileCount": 0, "dirCount": 0, "totalFiles": 0, "totalDirs": 0,
+                "totalCards": 0, "truncated": False, "message": f"扫描失败：{exc}",
+            }
+
+    def diff_dir(self, path: str, existing=None, depth: int = 1) -> dict:
+        """对比目录现状与卡片列表，返回要新增 / 要移除的条目（刷新用）。
+
+        depth: 1=只看直接子项，2=看一层子目录，**0=无限递归**。
+        """
+        try:
+            import reflect
+
+            # ⚠️ 不能用 `depth or 1`：depth=0 是合法值（表示无限递归），
+            # 而 `0 or 1` 会得到 1 —— 结果就是「递归全展开」实际只展开了一层，
+            # 用户选「全部都铺成卡片」却只加到第一层的文件（实测踩过）。
+            d = 0 if depth == 0 else int(depth or 1)
+
+            # ⚠️ 必须和 paths_exist / path_stats / make_thumbnails_batch 一样解析
+            # library 相对路径，否则「复制进库」的分页一刷新就会全删全加：
+            #   现有自动卡存的是 `library\xxx`（相对），而源目录里的文件是绝对路径，
+            #   两边对不上 → 所有卡判成「目录里没了」→ 删掉；同时绝对路径的文件
+            #   判成「目录里多了」→ 加回来。用户看到的是卡片全被重建
+            #   （收藏、改名、图标全丢）。
+            # 实测：绝对路径 added=0 removed=0；相对路径 added=2 removed=2。
+            resolved_path = str(_resolve_app_path(path) or path)
+            # existing 里的相对路径也要一起解析成绝对，否则和扫描出来的绝对路径
+            # 永远对不上（reflect.diff_dir 内部只做字形归一化，不认识 library 前缀）。
+            resolved_existing: list[str] = []
+            for e in (existing or []):
+                if not isinstance(e, str) or not e.strip():
+                    continue
+                rp = _resolve_app_path(e)
+                resolved_existing.append(str(rp) if rp is not None else e)
+            return reflect.diff_dir(resolved_path, resolved_existing, depth=d)
+        except Exception as exc:
+            log(f"[目录] 对比失败：{exc}")
+            return {"ok": False, "added": [], "removed": [], "unchanged": 0,
+                    "truncated": False, "message": f"对比失败：{exc}"}
+
+    def path_stats(self, paths=None) -> dict:
+        """批量查路径是否存在 / 体积多大（补 size 字段、发现失效卡片）。
+
+        ⚠️ 和 paths_exist / path_info 一样必须解析 library 相对路径，
+        否则卡片的体积永远刷不出来（显示为 0，按大小排序也错）。
+        返回的 items key 保持调用方传进来的原路径。
+
+        ⭐ 快捷方式（本次改动）：查的是**目标**的存在性与体积。
+        不展开的话 lnk 卡永远「存在、1 KB」，按大小排序永远排在最后，
+        目标被删了界面也不会变红。
+
+        ⚠️ 映射必须**逐条**做（raw → abs 的一对一列表），不能只建
+        `abs → raw` 的字典：两个 lnk 指向同一个程序时（桌面常见：同一个 exe
+        拖两次快捷方式），abs 相同 → 字典互相覆盖 → 有一张卡查不到体积，
+        表现是「其中一张永久显示 0 字节」。
+        """
+        try:
+            import reflect
+
+            raw_list = [p for p in (paths or []) if isinstance(p, str) and p.strip()]
+            pairs: list[tuple[str, str]] = []  # (原始路径, 解析后绝对路径)
+            for raw in raw_list:
+                p = _resolve_app_path(raw)
+                if p is None:
+                    continue
+                if p.suffix.lower() == ".lnk":
+                    real = _unwrap_shortcut(p, want="any")
+                    if real is not None:
+                        p = Path(real)
+                pairs.append((raw, str(p)))
+
+            resolved = [abs_s for _, abs_s in pairs]
+            r = reflect.path_stats(resolved)
+            by_abs = r.get("items") or {}
+            items = {}
+            for raw, abs_s in pairs:
+                info = by_abs.get(abs_s)
+                items[raw] = info if info is not None else {
+                    "exists": False, "isDir": False, "size": 0, "mtime": 0
+                }
+            # 解析不了的路径也要回一条"不存在"，否则前端 map 里查不到会误判
+            for raw in raw_list:
+                if raw not in items:
+                    items[raw] = {"exists": False, "isDir": False, "size": 0, "mtime": 0}
+            return {**r, "items": items, "count": len(items)}
+        except Exception as exc:
+            log(f"[目录] 查询路径状态失败：{exc}")
+            return {"ok": False, "items": {}, "count": 0, "message": str(exc)}
+
+    # ---- 权限 / 提权 --------------------------------------------------
+    def is_admin(self) -> bool:
+        """当前进程是否以管理员身份运行。"""
+        try:
+            return bool(ctypes.windll.shell32.IsUserAnAdmin())
+        except Exception:
+            return False
+
+    def restart_as_admin(self) -> dict:
+        """以管理员身份重新启动本程序（会弹出 UAC 确认框）。
+
+        做法：用 ShellExecuteW 的 "runas" 谓词启动一个新的提权实例，
+        成功后关闭当前窗口，避免出现两个进程。
+        """
+        if os.name != "nt":
+            return {"ok": False, "message": "仅支持 Windows"}
+
+        try:
+            if self.is_admin():
+                return {"ok": True, "already": True, "message": "当前已经是管理员权限"}
+        except Exception:
+            pass
+
+        try:
+            # 用当前 Python 解释器 + 原脚本路径重启，保证换了电脑也能用
+            python_exe = sys.executable
+            script = APP_DIR / "main.py"
+            if not script.exists():
+                return {"ok": False, "message": f"找不到入口脚本：{script}"}
+
+            params = f'"{script}"'
+            # 透传开发/调试参数，保持重启后行为一致
+            for flag in ("--dev", "--debug"):
+                if flag in sys.argv:
+                    params += f" {flag}"
+
+            # ShellExecuteW 返回 > 32 表示成功；5 表示用户拒绝了 UAC
+            ret = ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",          # 触发 UAC 提权
+                python_exe,
+                params,
+                str(APP_DIR),     # 工作目录
+                1,                # SW_SHOWNORMAL
+            )
+
+            if ret <= 32:
+                if ret == 5:
+                    msg = "已取消提权（UAC 被拒绝）"
+                else:
+                    msg = f"提权失败（ShellExecute 返回 {ret}）"
+                log(f"[提权] {msg}")
+                return {"ok": False, "message": msg}
+
+            log("[提权] 已启动管理员实例，准备关闭当前窗口")
+            # 稍等让新窗口起来，再关掉自己，避免"闪一下没了"
+            threading.Timer(1.2, self.destroy).start()
+            return {"ok": True, "message": "已以管理员身份重新启动"}
+
+        except Exception as exc:
+            log(f"[提权] 异常：{exc}")
+            return {"ok": False, "message": f"提权失败：{exc}"}
+
+    # ---- 前端日志通道 ---------------------------------------------------
+    def log_client(self, event: str, detail: str = "") -> dict:
+        """把前端的关键操作记进 main.log（前缀 `[前端]`），方便复盘。
+
+        为什么需要它
+        ------------
+        前端跑在 WebView 里，`console.log` 用户看不到、也没法发出来。
+        用户点了「+ 添加」→ 选目录 → 选入口 → 建卡片 这一整条链路，
+        出问题时**唯一能定位的依据**就是每一步实际传了什么参数。
+
+        所以前端在关键节点调这个方法，后端统一落到 `%LOCALAPPDATA%\\ZerayUI\\main.log`，
+        和已有的 `[文件库]` / `[启动器]` 日志混在一起按时间排序 ——
+        一个文件就能看到「前端说要干什么 → 后端收到什么 → 后端返回什么」。
+
+        参数
+        ----
+        event  : 事件名（`add:pick`、`entry:pick`、`batch:start` 这类）
+        detail : 附带的 JSON 字符串（前端 `JSON.stringify` 好再传，别传对象）
+
+        永不抛异常：日志写失败绝不能影响用户操作。
+        """
+        try:
+            ev = str(event or "").strip()[:80] or "(空事件)"
+            body = str(detail or "")
+            # 单条日志别太长，否则 main.log 会被一个巨大的 JSON 撑爆
+            if len(body) > 4000:
+                body = body[:4000] + f"…（截断，原长 {len(body)}）"
+            log(f"[前端] {ev} {body}".rstrip())
+            return {"ok": True, "message": ""}
+        except Exception as exc:  # noqa: BLE001 - 日志通道本身绝不能炸
+            return {"ok": False, "message": str(exc)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="ZerayUI 桌面壳")
+    parser.add_argument("--dev", action="store_true", help="加载 Vite 开发服务器")
+    parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
+    parser.add_argument("--width", type=int, default=1280, help="窗口宽度")
+    parser.add_argument("--height", type=int, default=820, help="窗口高度")
+    args = parser.parse_args()
+
+    try:
+        import webview  # type: ignore
+    except ImportError:
+        log("[错误] 未安装 pywebview。请先执行：pip install pywebview")
+        return 1
+
+    httpd = None
+    if args.dev:
+        url = DEV_URL
+        log(f"[信息] 开发模式，加载 {url}")
+        log("[提示] 请确认已在另一个窗口运行：pnpm dev")
+    else:
+        index = DIST_DIR / "index.html"
+        if not index.exists():
+            log("[错误] 找不到 dist/index.html")
+            log("       请先构建前端：pnpm install && pnpm build")
+            return 1
+        port = pick_free_port(FIXED_PORT)
+        httpd = start_static_server(DIST_DIR, port)
+        # 必须用根路径 "/" 而不是 "/index.html"：
+        # 前端用 location.pathname === "/" 判断首页，写成 /index.html 会让首页被隐藏（整页空白）。
+        # SimpleHTTPRequestHandler 对目录请求会自动返回 index.html。
+        url = f"http://127.0.0.1:{port}/"
+        log(f"[信息] 本地服务已启动：{url}")
+        if port != FIXED_PORT:
+            # 端口被占用（例如同时开了两个实例）时会退回随机端口，
+            # 此时 origin 变了，localStorage 里的设置读不到，必须提示用户。
+            # 说明怎么恢复：关掉占着端口的那个实例再启动，origin 回到 5200，
+            # 之前存的设置就又读得到了（localStorage 是按 origin 存的，没被删）。
+            log(
+                f"[警告] 固定端口 {FIXED_PORT} 被占用，已改用 {port}；"
+                "本次启动将读不到之前保存的设置（主题/壁纸/问候语等）。"
+            )
+            log(
+                f"[提示] 关掉另一个 ZerayUI 实例后重新启动，会回到固定端口，"
+                "之前的设置会重新生效（数据没丢，只是换了 origin）。"
+            )
+
+    api = Api()
+    window = webview.create_window(
+        APP_TITLE,
+        url,
+        width=args.width,
+        height=args.height,
+        min_size=(1024, 680),
+        background_color="#0b0d12",
+        text_select=False,
+        confirm_close=False,
+        js_api=api,
+    )
+    # 回填窗口引用，供 Api 使用
+    api._window = window
+
+    try:
+        webview.start(
+            debug=args.debug,
+            # private_mode 默认 True 会把 UserDataFolder 放临时目录，
+            # 退出即丢，localStorage（设置/会话）无法持久化。
+            private_mode=False,
+            storage_path=webview_storage_path(),
+        )
+    finally:
+        if httpd is not None:
+            httpd.shutdown()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

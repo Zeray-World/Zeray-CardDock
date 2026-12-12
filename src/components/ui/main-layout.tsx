@@ -1,0 +1,538 @@
+"use client";
+
+import { Box, useColorModeValue } from "@chakra-ui/react";
+import { ReactNode, useEffect, useLayoutEffect, useRef, useState, useMemo, useCallback } from "react";
+import { useLocation } from "react-router-dom";
+import { Sidebar } from "./sidebar";
+import { TitleBar } from "./title-bar";
+import { MRBackground } from "./MRBackground";
+import { FloatingScrollbar } from "./floating-scrollbar";
+import { useBackground } from "@/contexts/background-context";
+import { useThemeColor } from "@/contexts/theme-color-context";
+import { backgroundAssetUrl } from "@/lib/native-bridge";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { store } from "@/lib/store";
+import { deriveSplashColors } from "@/lib/color-utils";
+import { useEscBack } from "@/hooks/use-esc-back";
+
+export function useNavPosition() {
+  const [navPosition, setNavPosition] = useState<"left" | "top">("left");
+
+  useEffect(() => {
+    (async () => {
+      let nv = await store.get<string>("nexbox_nav_position");
+      if (nv === "top" || nv === "left") {
+        setNavPosition(nv);
+      } else {
+        setNavPosition(localStorage.getItem("nexbox_nav_position") === "top" ? "top" : "left");
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    const handler = (e: CustomEvent) => {
+      setNavPosition(e.detail === "top" ? "top" : "left");
+    };
+    window.addEventListener("nav-position-changed", handler as EventListener);
+    return () => {
+      window.removeEventListener("nav-position-changed", handler as EventListener);
+    };
+  }, []);
+
+  return navPosition;
+}
+
+interface MainLayoutProps {
+  children: ReactNode;
+}
+
+export function MainLayout({ children }: MainLayoutProps) {
+  const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
+  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled, mrColorMode, mrCustomColor } = useBackground();
+  const { config } = useThemeColor();
+  const navPosition = useNavPosition();
+  useEscBack();
+  const location = useLocation();
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const [videoReady, setVideoReady] = useState(false);
+  const idCounter = useRef(0);
+
+  // 切换页面时把主滚动容器复位到顶部。
+  // MainLayout 在路由切换时不重新挂载，滚动容器是同一个 DOM，
+  // 不复位的话「上一页滑到底 → 进新页面」会直接停在新页面底部。
+  useLayoutEffect(() => {
+    const el = document.getElementById("app-main-scroll");
+    if (el) {
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [location.pathname]);
+
+  // MR 背景配色：适配主题色（config.primaryColor）或自定义颜色，派生三通道霓虹色
+  const mrColors = useMemo(() => {
+    const baseColor = mrColorMode === "theme" ? config.primaryColor : mrCustomColor;
+    return deriveSplashColors(baseColor);
+  }, [mrColorMode, mrCustomColor, config.primaryColor]);
+
+  const activeImage = customBgImages[activeBgIndex];
+  const activePreset = presetBackgrounds[activePresetIndex];
+  // 背景图存的可能是「本地绝对路径」（新版复制方案）或「base64 dataURL」（旧数据），
+  // backgroundAssetUrl 会把两种情况都转成浏览器能加载的 URL。
+  const activeImageUrl = useMemo(() => backgroundAssetUrl(activeImage), [activeImage]);
+  const showImageBg = backgroundMode === "image" && !!activeImageUrl;
+  const showDynamicBg = backgroundMode === "dynamic" && dynamicBgVideo;
+  const showPresetBg = backgroundMode === "preset" && activePreset;
+  const showMrBg = backgroundMode === "mr";
+  const videoSrc = useMemo(() => {
+    if (!dynamicBgVideo) return null;
+    // 同样走 /user-backgrounds/* 路由（视频在项目根目录的 backgrounds/ 下）
+    return backgroundAssetUrl(dynamicBgVideo);
+  }, [dynamicBgVideo]);
+
+  /**
+   * 视频背景「卡住自愈」。
+   *
+   * 触发场景（用户实测遇到过其中至少一种）：
+   * - 视频播到某个位置解码卡住（stalled）
+   * - WebView2 主动挂起后台媒体（suspend）
+   * - 窗口恢复后浏览器把 video 置为 paused，但没人再调 play()
+   * - 大文件流式加载时服务器响应慢，触发暂停
+   *
+   * 处理方式：只要「当前应该显示动态背景 + 窗口可见 + 确实处于暂停」就重新 play()。
+   * 用 250ms 防抖避免事件风暴（suspend/stalled 可能连续触发）。
+   */
+  /**
+   * 「当前是否应该显示动态背景」的最新值。
+   *
+   * 为什么用 ref：`resumeBackgroundVideo` 是在事件回调里跑的（onPause/onStalled），
+   * 用闭包里的 showDynamicBg 会拿到旧值。而 `<video>` 元素现在是**常驻 DOM** 的
+   * （不随壁纸切换卸载），所以这个 ref 不会因为「元素重建」而错位，可以安全使用。
+   *
+   * ⚠️ 必须检查它：切到别的壁纸时 effect 会 pause()，pause 又触发 onPause，
+   * 若自愈逻辑不判断就直接 play()，视频会在后台持续解码 —— 白烧 CPU。
+   */
+  const showDynamicBgRef = useRef(showDynamicBg);
+  useEffect(() => {
+    showDynamicBgRef.current = showDynamicBg;
+  }, [showDynamicBg]);
+
+  const resumeTimerRef = useRef<number | null>(null);
+  const resumeBackgroundVideo = useCallback(() => {
+    if (resumeTimerRef.current !== null) {
+      window.clearTimeout(resumeTimerRef.current);
+    }
+    resumeTimerRef.current = window.setTimeout(() => {
+      resumeTimerRef.current = null;
+      const video = videoRef.current;
+      if (!video) return;
+
+      // 当前不该显示动态背景（用户切到预设/图片壁纸）→ 不要拉起播放
+      if (!showDynamicBgRef.current) return;
+      // 窗口不可见（最小化/托盘）→ 也别播
+      if (document.hidden) return;
+      // 已经在播就不用管（paused=false 且没 ended）
+      if (!video.paused && !video.ended) return;
+
+      // 播到末尾（loop 生效前的一瞬间）也拉一下
+      if (video.ended && video.loop) {
+        video.currentTime = 0;
+      }
+      const p = video.play();
+      if (p && typeof p.catch === "function") {
+        p.catch((err) => {
+          console.warn("[背景视频] 自愈重播失败：", err?.name, err?.message);
+        });
+      }
+    }, 250);
+  }, []);
+
+  // 组件卸载时清掉自愈定时器，避免对着已卸载的 video 调 play()
+  useEffect(() => {
+    return () => {
+      if (resumeTimerRef.current !== null) {
+        window.clearTimeout(resumeTimerRef.current);
+        resumeTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  // 背景交叉淡化
+  interface BgLayer {
+    url: string;
+    id: number;
+    fading: boolean;
+  }
+  const [bgLayers, setBgLayers] = useState<BgLayer[]>([]);
+
+  useEffect(() => {
+    const src = showPresetBg
+      ? activePreset?.path ?? null
+      : showImageBg
+        ? activeImageUrl
+        : null;
+
+    if (!src) {
+      setBgLayers([]);
+      return;
+    }
+
+    const newId = ++idCounter.current;
+
+    setBgLayers((prev) => [
+      ...prev.map((l) => ({ ...l, fading: true })),
+      { url: src, id: newId, fading: false },
+    ]);
+
+    // 动画完成后移除旧的图层
+    const timer = setTimeout(() => {
+      setBgLayers((prev) => prev.filter((l) => l.id === newId));
+    }, 600);
+
+    return () => clearTimeout(timer);
+  }, [showPresetBg, activePresetIndex, showImageBg, activeBgIndex, activeImageUrl, activePreset]);
+
+  /**
+   * 视频播放调度：显示时播放、隐藏时暂停。
+   *
+   * ⚠️ `<video>` 元素**不随壁纸切换卸载**（见 JSX 里的说明），所以这里
+   * 不需要「重新加载」，只要在显示/隐藏之间切换 play/pause 即可。
+   * 这样切回动态背景时是**接着上次的播放进度继续**，不用重新缓冲 87MB 视频，
+   * 也就不会卡在 readyState=2 的冻帧状态。
+   */
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+
+    if (!showDynamicBg) {
+      // 切到别的壁纸：暂停省 CPU，但元素留在 DOM 里保住已缓冲的数据
+      v.pause();
+      return;
+    }
+
+    // 切回动态背景（或首次显示）：确保在播
+    if (!document.hidden && v.paused) {
+      v.play().catch((err) => {
+        console.warn("[背景视频] 播放被拒：", err?.name);
+      });
+    }
+
+    // 兜底：如果元素停在不完整的状态（readyState < 3 且解码帧不动），
+    // 主动催一次——只改播放位置不动 src，避免重新下载。
+    let tries = 0;
+    const timer = window.setInterval(() => {
+      const el = videoRef.current;
+      if (!el || !showDynamicBg) {
+        window.clearInterval(timer);
+        return;
+      }
+      // readyState >= 3 表示有足够的后续数据，正常播放中
+      if (el.readyState >= 3) {
+        setVideoReady(true);
+        if (el.paused && !document.hidden) {
+          el.play().catch(() => {});
+        }
+        window.clearInterval(timer);
+        return;
+      }
+      // 卡住了：轻推一下播放位置，促使浏览器继续拉流（不重新 load）
+      if (tries % 6 === 0) {
+        try {
+          el.currentTime = el.currentTime + 0.01;
+        } catch {
+          /* 忽略 */
+        }
+        if (el.paused && !document.hidden) el.play().catch(() => {});
+      }
+      if (++tries > 30) window.clearInterval(timer);
+    }, 500);
+
+    return () => window.clearInterval(timer);
+  }, [showDynamicBg, videoSrc]);
+
+  useEffect(() => {
+    let bgColorToUse = bgColor;
+
+    if (showImageBg || showPresetBg || showDynamicBg || showMrBg) {
+      bgColorToUse = "transparent";
+    }
+
+    document.body.style.backgroundColor = bgColorToUse;
+
+    return () => {
+      document.body.style.backgroundColor = "";
+    };
+  }, [showImageBg, showDynamicBg, showPresetBg, showMrBg, bgColor]);
+
+  // 说明：这里原来还有一个「只要 dynamicBgVideo 存在就 play()」的 effect。
+  // 它和新写的播放调度 effect 冲突 —— 用户切到预设壁纸时，
+  // 调度 effect 刚 pause() 完，这个 effect 又把视频播起来，
+  // 结果是「壁纸已经换掉了，视频还在后台解码」白白烧 CPU（实测帧增量 93）。
+  // 播放/暂停现在统一由下面那个 [showDynamicBg, videoSrc] 的 effect 负责，已删除。
+
+  // 窗口最小化 / 隐藏到托盘时自动暂停动态背景视频，减少 CPU 占用；
+  // 恢复显示后自动继续播放。双保险：
+  //   1) 标准 Web API visibilitychange（覆盖最小化场景）
+  //   2) Rust 端 window-visibility-changed 事件（覆盖隐藏到托盘等 visibilitychange 不可靠的场景）
+  useEffect(() => {
+    /**
+     * 窗口可见性变化：隐藏时暂停视频、恢复时继续播放。
+     *
+     * ⚠️ 三个坑（都会让视频「卡住不动」）：
+     * 1. **不能给 body 设 `content-visibility: hidden`**。它会让浏览器跳过整个
+     *    body 的渲染（含 <video>），恢复成 "" 后视频解码器已进入惰性状态，
+     *    有的 WebView2 版本不会自动恢复解码，画面就永久冻住。
+     *    省 GPU 的做法改成就暂停视频本身即可，成本更低、副作用更小。
+     * 2. **恢复播放必须真的调 play() 并处理 Promise**。play() 会因为
+     *    「页面不可见 / 自动播放策略」被拒绝，静默 catch 掉就永远不播了。
+     * 3. 恢复时不能因为 `showDynamicBgRef.current` 为假就 return ——
+     *    那样「先暂停 → 切走 → 切回」的路径永远恢复不了视频。
+     */
+    const applyVisibility = (visible: boolean) => {
+      const video = videoRef.current;
+      if (!video) return;
+
+      if (!visible) {
+        video.pause();
+        return;
+      }
+
+      // 恢复：只有当前确实该显示动态背景才播放。
+      // 元素现在是常驻 DOM 的，所以必须查 ref 判断「用户是不是切到别的壁纸了」，
+      // 否则窗口最小化再恢复会强行播起来一个本该隐藏的视频。
+      if (!showDynamicBgRef.current) return;
+
+      const tryPlay = (retriesLeft: number) => {
+        // document.hidden 为真时浏览器会拒绝 play()，等可见了再试
+        if (document.hidden) {
+          if (retriesLeft > 0) {
+            window.setTimeout(() => tryPlay(retriesLeft - 1), 200);
+          }
+          return;
+        }
+        const p = video.play();
+        if (p && typeof p.catch === "function") {
+          p.catch((err) => {
+            // NotAllowedError / AbortError：稍后重试几次，别一次失败就永久卡住
+            console.warn("[背景视频] play() 失败：", err?.name, err?.message);
+            if (retriesLeft > 0) {
+              window.setTimeout(() => tryPlay(retriesLeft - 1), 300);
+            }
+          });
+        }
+      };
+      tryPlay(3);
+    };
+
+    const onVisibilityChange = () => applyVisibility(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    let unlisten: UnlistenFn | undefined;
+    let disposed = false;
+    listen<boolean>("window-visibility-changed", (e) => {
+      applyVisibility(e.payload);
+    }).then((fn) => {
+      if (disposed) fn();
+      else unlisten = fn;
+    });
+
+    return () => {
+      disposed = true;
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      unlisten?.();
+    };
+  }, []);
+
+  // 顶部导航栏模式下，body 不滚动，内容区域自行管理滚动
+  useEffect(() => {
+    if (navPosition === "top") {
+      document.body.style.overflow = "hidden";
+    } else {
+      document.body.style.overflow = "";
+    }
+    return () => {
+      document.body.style.overflow = "";
+    };
+  }, [navPosition]);
+
+  // 果冻弹跳效果开关：在 body 上添加/移除 class，供全局 CSS 使用
+  useEffect(() => {
+    if (jellyBounceEnabled) {
+      document.body.classList.add("jelly-bounce-enabled");
+    } else {
+      document.body.classList.remove("jelly-bounce-enabled");
+      document.body.classList.remove("jelly-bounce-active");
+    }
+    return () => {
+      document.body.classList.remove("jelly-bounce-enabled");
+      document.body.classList.remove("jelly-bounce-active");
+    };
+  }, [jellyBounceEnabled]);
+
+  // 路由切换时触发果冻弹跳动画：在 body 添加 .jelly-bounce-active，
+  // 所有带 jelly-bounce-* className 的元素会播放动画。动画时长后移除 class。
+  // 这样异步加载的内容（如三角洲改枪码列表）不会在挂载时触发动画，避免布局跳动。
+  useEffect(() => {
+    if (!jellyBounceEnabled) return;
+    // 移除再添加以重新触发 CSS animation
+    document.body.classList.remove("jelly-bounce-active");
+    void document.body.offsetWidth; // 强制 reflow
+    document.body.classList.add("jelly-bounce-active");
+    const timer = setTimeout(() => {
+      document.body.classList.remove("jelly-bounce-active");
+    }, 700);
+    return () => {
+      clearTimeout(timer);
+      document.body.classList.remove("jelly-bounce-active");
+    };
+  }, [location.pathname, jellyBounceEnabled]);
+
+  const isNavTop = navPosition === "top";
+
+  return (
+    <Box
+      position="relative"
+      minHeight="100vh"
+      bg="transparent"
+    >
+      {/* 背景交叉淡化层：用 <img> 而非 CSS background-image，
+          原因：CSS value 有约 2MB 上限，大图 data URL 会被截断导致黑色 */}
+      <Box sx={{
+        "@keyframes bgFadeIn": {
+          from: { opacity: 0 },
+          to: { opacity: 1 },
+        },
+      }}>
+        {bgLayers.map((layer) => (
+          <Box
+            key={layer.id}
+            position="fixed"
+            top={0}
+            left={0}
+            right={0}
+            bottom={0}
+            zIndex={0}
+            opacity={layer.fading ? 0 : 1}
+            overflow="hidden"
+            transition={layer.fading ? "opacity 0.5s ease-in-out" : undefined}
+            animation={!layer.fading ? "bgFadeIn 0.5s ease-in-out" : undefined}
+          >
+            <img
+              src={layer.url}
+              alt=""
+              style={{
+                width: "100%",
+                height: "100%",
+                objectFit: "cover",
+                display: "block",
+                filter: backgroundBlur > 0 ? `blur(${backgroundBlur}px)` : undefined,
+                willChange: backgroundBlur > 0 ? "filter" : undefined,
+              }}
+            />
+          </Box>
+        ))}
+      </Box>
+      {/*
+        ⚠️ 条件必须是 `dynamicBgVideo`（有没有视频文件），**不能是 `showDynamicBg`**（当前是否显示）。
+        用 showDynamicBg 会导致：切到预设壁纸 → <video> 被卸载 → 切回动态背景时
+        重新挂载并重新缓冲 87MB 视频 → 卡在 readyState=2（只有第一帧，解码帧不再增长）
+        → 用户看到「切回动态背景后壁纸停住」（实测复现过）。
+
+        现在改成：有视频就常驻 DOM，切走时只是 opacity:0 + visibility:hidden + pause()。
+        切回来时直接 play() 就能接着放，不用重新加载。
+      */}
+      {dynamicBgVideo && (
+        <Box
+          position="fixed"
+          top={0}
+          left={0}
+          right={0}
+          bottom={0}
+          zIndex={0}
+          overflow="hidden"
+          opacity={showDynamicBg && videoReady ? 1 : 0}
+          // visibility 而非 display：display:none 会让部分 WebView2 版本
+          // 把视频降级为惰性解码，切回来时同样卡住；visibility 不触发这种降级。
+          visibility={showDynamicBg ? "visible" : "hidden"}
+          pointerEvents="none"
+          transition="opacity 0.6s ease-in"
+        >
+          <video
+            ref={videoRef}
+            // key 只跟 src 绑定：换视频才重建，其余情况保持同一个元素（不重新加载）
+            key={videoSrc ?? "no-video"}
+            src={videoSrc!}
+            autoPlay
+            muted
+            loop
+            playsInline
+            preload="auto"
+            // 多个事件都标记「可显示」：只靠 onLoadedData 一个事件太脆，
+            // 某些情况下（seek / 快速切页 / 已缓存）它不会再触发，
+            // 视频就永远停在 opacity:0 看不见。
+            onLoadedData={() => setVideoReady(true)}
+            onCanPlay={() => setVideoReady(true)}
+            onPlaying={() => setVideoReady(true)}
+            // 卡住自愈：stalled（网络/解码卡住）、suspend（浏览器主动挂起）、
+            // pause（被意外暂停）这几种情况，只要当前该播就再拉起来。
+            // 不加这个的话，一次卡顿就可能永久停在那一帧（用户实测踩过）。
+            onStalled={resumeBackgroundVideo}
+            onSuspend={resumeBackgroundVideo}
+            onPause={resumeBackgroundVideo}
+            onError={(e) => console.error("视频加载失败:", e)}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              filter: backgroundBlur > 0 ? `blur(${backgroundBlur}px)` : undefined,
+            }}
+          />
+        </Box>
+      )}
+      {showMrBg && <MRBackground blur={backgroundBlur} colors={mrColors} />}
+      <TitleBar />
+      <Sidebar />
+      <Box 
+        id="app-main-scroll"
+        tabIndex={-1}
+        outline="none"
+        position="relative"
+        zIndex={1}
+        ml={isNavTop ? 0 : "96px"}
+        pt={isNavTop ? "120px" : "56px"}
+        pb={8}
+        transition="margin 0.4s cubic-bezier(0.4, 0, 0.2, 1), padding 0.4s cubic-bezier(0.4, 0, 0.2, 1)"
+        px={8} 
+        pr="40px" 
+        overflowY="auto"
+        overflowX="hidden"
+        h="calc(100vh)"
+        sx={{
+          scrollbarGutter: "stable",
+          "&::-webkit-scrollbar": {
+            width: "6px",
+            height: "6px",
+          },
+          "&::-webkit-scrollbar-track": {
+            background: "transparent",
+            margin: "10px 0",
+          },
+          "&::-webkit-scrollbar-thumb": {
+            background: config.primaryColor,
+            borderRadius: "3px",
+            minHeight: "40px",
+          },
+          "&::-webkit-scrollbar-thumb:hover": {
+            background: config.primaryColor,
+            opacity: 0.8,
+            filter: "brightness(0.9)",
+          },
+        }}
+      >
+        <Box position="relative" minHeight="100%">
+          {children}
+        </Box>
+      </Box>
+      <FloatingScrollbar targetId="app-main-scroll" />
+    </Box>
+  );
+}

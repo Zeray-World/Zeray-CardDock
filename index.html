@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <!-- 固定基址：打包产物里的资源是相对路径（vite base: "./"），
+         浏览器会按「当前目录」解析。落在 /p/<大分页 id> 这种两段路径上时，
+         "./assets/x.js" 会变成 "/p/assets/x.js" → 404 → 整页白屏（实测过）。
+         这里把基址钉成根目录，任何深层路由都能正确取到 /assets/*。
+         ⚠️ 只影响相对 URL 的解析；应用内部所有地址都是绝对路径，行为不变。 -->
+    <base href="/" />
+    <!-- 内联 favicon（data URI）：不依赖 public/ 下的任何文件，
+         避免浏览器自动请求 /favicon.ico 产生一条 404。 -->
+    <link
+      rel="icon"
+      href="data:image/svg+xml;utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f172a'/%3E%3Ctext x='16' y='23' text-anchor='middle' fill='%237DD3FC' font-size='17' font-weight='800' font-family='Arial,sans-serif'%3EZ%3C/text%3E%3C/svg%3E"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ZerayUI</title>
+    <style>
+      * {
+        -webkit-user-select: none;
+        -moz-user-select: none;
+        -ms-user-select: none;
+        user-select: none;
+      }
+      
+      html, body {
+        margin: 0;
+        padding: 0;
+        overflow: hidden;
+      }
+      
+      img {
+        -webkit-user-drag: none;
+        -khtml-user-drag: none;
+        -moz-user-drag: none;
+        -o-user-drag: none;
+        user-drag: none;
+        pointer-events: none;
+      }
+
+      /* 桌面灵动岛窗口（/dynamic-island）：必须在首帧之前整窗透明，
+         否则 :root 与 Chakra 的不透明底色会在屏幕顶部中央闪出一块深灰矩形，
+         并且 WebView2 背景不透明会让鼠标穿透完全失效。 */
+      html.nexbox-island-window,
+      html.nexbox-island-window body,
+      html.nexbox-island-window #root {
+        background: transparent !important;
+        background-color: transparent !important;
+      }
+    </style>
+    <script>
+      // 首帧之前打上岛窗标记，让上面的透明规则从第一帧就生效
+      if (location.pathname === '/dynamic-island') {
+        document.documentElement.classList.add('nexbox-island-window');
+      }
+    </script>
+    <script>
+      document.addEventListener('DOMContentLoaded', function() {
+        document.addEventListener('contextmenu', function(e) {
+          e.preventDefault();
+          return false;
+        });
+        
+        document.addEventListener('selectstart', function(e) {
+          e.preventDefault();
+          return false;
+        });
+        
+        document.addEventListener('dragstart', function(e) {
+          // 卡片 / 分页标签的拖拽排序是程序功能，不能一起禁掉。
+          // 只有带 data-drag-allowed 标记的元素放行，其它地方（图片、文字）仍然不能拖。
+          var t = e.target;
+          if (t && t.closest && t.closest('[data-drag-allowed]')) return;
+          e.preventDefault();
+          return false;
+        });
+        
+        document.addEventListener('keydown', function(e) {
+          if (e.key === 'F5' || (e.ctrlKey && e.key === 'r')) {
+            e.preventDefault();
+            return false;
+          }
+          
+          if (e.key === 'F12') {
+            e.preventDefault();
+            return false;
+          }
+          
+          if (e.ctrlKey && e.shiftKey && (e.key === 'I' || e.key === 'i' || e.key === 'J' || e.key === 'j' || e.key === 'C' || e.key === 'c')) {
+            e.preventDefault();
+            return false;
+          }
+          
+          if (e.ctrlKey && (e.key === 'U' || e.key === 'u')) {
+            e.preventDefault();
+            return false;
+          }
+        });
+      });
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

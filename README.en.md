@@ -1,0 +1,185 @@
+# ZerayUI
+
+A Windows desktop **app launcher**: organize your frequently used programs, images, videos and documents into paged card grids, and open them with a single click.
+
+**语言 / Language**: [简体中文](README.md) | **English**
+
+## Origin & Licensing (Important)
+
+- **UI & animations**: taken directly from the open-source project [NexBox](https://github.com/MuLiuSaMa/NexBox) (GPL-3.0). Pages unrelated to "launcher" were removed entirely, keeping only a **Home + Settings** skeleton.
+- **Program logic**: the page/card data model, file copy & backup, directory scanning & refresh, exit behavior, autostart, etc. are **all implemented in this project**. The backend was rewritten from Rust/Tauri to **Python + pywebview**.
+- Since the UI originates from a GPL-3.0 project, **this project is also released under GPL-3.0** (see [LICENSE](./LICENSE)). If you redistribute or publish a modified version, keep the same license and attribution.
+
+- Full user guide → [`使用说明.en.md`](./使用说明.en.md) (English) / [`使用说明.md`](./使用说明.md) (Chinese)
+- Dev notes & pitfalls → [`维护文档.md`](./维护文档.md) (Chinese)
+
+---
+
+## Features
+
+### Home
+
+- **Greeting**: large text at top-left; auto changes by time of day, or manually edited; supports multiple greetings with rotation (home page only)
+- **One-click elevation**: when not running as admin, click to relaunch as administrator via UAC
+- **Two kinds of pages**
+  - **Big pages** → left sidebar, siblings of "Home / Settings" (e.g. "Tools", "Games")
+  - **Small pages** → the tab strip inside a big page
+  - New big pages are inserted between Home and Settings; empty names auto-become "New page 1 / 2…"
+- **Glass cards**: large icon on the left + small badge at top-right, name, path
+  - Large icon = the program's own icon (auto-extracted from exe) or a custom image; badge = built-in icon library; the two never override each other
+  - Click icon / name → open (programs launch directly; images & videos follow the configured open mode)
+  - Click the path row → folder cards open that directory; file/program cards reveal the file in Explorer
+  - Top-right checkboxes → multi-select / select all / delete selected
+  - Hover pencil / trash → edit / delete a single card
+- **Minimal mode** (third row toggle, affects non-home pages only): cards become squares with icon + name only;
+  clicking a card launches it directly and right-click opens the full menu; path row / checkboxes / badges / ⋮ / dragging are all hidden.
+  The home page is never affected. The toggle state persists across restarts.
+- **Top-right buttons**
+  - Row 1: `Add`, `Add page` (big/small), `Delete page`
+  - Row 2: `Search`, `Health check`
+  - Row 3: `Minimal mode` / `Exit minimal` (disabled on the home page)
+  - Every option in the `Add` panel has **Reference** / **Copy** buttons:
+    - **Reference** = card points at the original location; can auto-sync with the folder
+    - **Copy** = a copy goes into `library/`; the original can be deleted afterwards; fully independent (no more syncing)
+
+> Deleting a page also removes the copies it placed in `library/` (the confirmation dialog spells out the count and consequences);
+> Home and Settings cannot be deleted, and copies still referenced by other pages are kept.
+
+### Copying a folder in: pick an entry, then decide when to copy
+
+Click `Add → A whole folder → Copy`: after choosing the folder the app **scans it and lists every file** so you pick the entry
+(no extension filtering — `.exe` / `.bat` / `.py` / images can all be entries), then you choose:
+
+| Button | Behavior |
+| --- | --- |
+| **Copy now** | Copies the folder into `library/` immediately, with a progress bar |
+| **Add to queue** | Register it only; batch several and copy them all at once in `Settings → Batch` |
+
+After the card is created:
+
+- **Click the card body** → launches the chosen entry
+- **Click the path row** → opens the **root of the copy** (`containerPath`, not the subfolder of the entry)
+- Don't want an entry? Click **"Whole directory"** to create a folder card that opens the directory in Explorer
+
+### Settings
+
+| Tab | Contents |
+| --- | --- |
+| General | Greetings (multiple / rotation / sequential or random), autostart, splash logo, close-button behavior, default start page, nav position, sidebar labels |
+| Appearance | Theme color, wallpapers (image / video), fonts, liquid glass / frosted glass |
+| Advanced | How non-program files open, whether adding copies to the app folder, always-on-top, memory saving (experimental) |
+| Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
+| About | App name & origin info |
+
+### Copy once, use anywhere
+
+Cards created by copying store **relative paths** — move the whole program folder to any PC or drive and it still works;
+deleting the original file doesn't matter. Shortcuts (`.lnk`) are expanded to their real target before being copied.
+
+**Want to convert an existing reference card into a copy?** Card ⋮ menu → **"Copy into app folder"**.
+Afterwards `path` points to the copy, `copied: true`, `originalPath` is kept for reference,
+icon / name / favorite / badge are all preserved, and the original file can be deleted.
+
+> **Copy means fully independent**: the copy has no further relation to the source folder, and refresh never touches it.
+> That's why copy-mode cards don't bind a `source` — otherwise refresh would compare the source directory against
+> library paths, mismatch them, and wrongly delete all the copied cards.
+
+> Card data lives in `程序列表.json` (pages & cards); theme / wallpaper / greetings / nav order live in `设置.json`.
+> Both are at the project root and travel with the folder (`localStorage` is only a first-paint cache, not the authority).
+
+> **About "old data shows up on first launch"**: WebView localStorage is stored in the fixed system folder
+> `%LOCALAPPDATA%\ZerayUI\EBWebView`, which is **shared by every copy of the app on the same machine**.
+> If you ran another ZerayUI before, stale theme / recents may be read back on first launch. Fresh machines don't have this issue.
+> To experience this copy from scratch on your own machine: close all ZerayUI windows, delete `%LOCALAPPDATA%\ZerayUI`, then relaunch
+> (note: this also resets the other instance's settings).
+
+---
+
+## Getting started
+
+```bat
+:: First time (once each)
+pnpm install
+pip install pywebview
+
+:: Afterwards
+python 启动.py
+```
+
+`启动.py` checks dependencies, rebuilds automatically when sources are newer than `dist/` (~20 s), then opens the native window.
+
+| Argument | Effect |
+| --- | --- |
+| (none) | Smart start; auto-rebuilds when needed |
+| `--rebuild` | Force a rebuild |
+| `--dev` | Dev mode, connects to Vite HMR (run `pnpm dev` first) |
+| `--debug` | Open the F12 devtools |
+
+> If you have multiple Python installations: the interpreter that runs `启动.py` must be the one
+> `pip install pywebview` installed into, otherwise you get `ModuleNotFoundError: No module named 'webview'`.
+
+---
+
+## Project layout (key parts)
+
+```
+ZerayUI/
+├─ main.py                    ← pywebview window + js_api + local static server (SPA fallback, file routes)
+├─ 启动.py                    ← smart launcher (dependency check / on-demand build / open window)
+├─ 安装依赖.py                ← one-click install of pywebview / Pillow (auto-picks a mirror)
+├─ shortcuts.py               ← .lnk shortcut parsing (MS-SHLLINK)
+├─ reflect.py                 ← directory scanning / diff / refresh
+├─ thumbnails.py              ← thumbnails (image / video first frame / shell icons)
+├─ src/
+│  ├─ App.tsx                 ← routes: home is persistent + /settings
+│  ├─ pages/HomePage.tsx      ← greeting + elevation + page tabs + card grid + buttons
+│  ├─ pages/SettingsPage.tsx  ← settings shell (General / Appearance / Advanced / Batch / About)
+│  ├─ pages/AdvancedPage.tsx  ← advanced tab (launcher options / always-on-top / memory saving)
+│  ├─ pages/BatchPage.tsx     ← batch copy queue
+│  ├─ components/home/        ← cards, icon library, dialogs, built-in viewer
+│  ├─ lib/launchers.ts        ← page & card data model + persistence (程序列表.json)
+│  └─ lib/native-bridge.ts    ← unified wrappers for every window.pywebview.api call
+├─ public/                    ← preset wallpapers / fonts / logo (bundled into dist)
+├─ 程序列表.json               ← pages & cards (generated on first save; plain-text editable)
+├─ 设置.json                   ← theme / wallpaper / greetings etc. (generated on first save)
+├─ 窗口设置.json               ← close behavior
+├─ library/                   ← programs / folders / files copied in
+└─ icons/                     ← card icons (custom or extracted from exe)
+```
+
+---
+
+## Differences from NexBox
+
+These features were **removed from the code** (not hidden), because a launcher doesn't need them:
+
+| Removed | Why |
+| --- | --- |
+| AI Agent (front & back) | This app is a launcher only |
+| Hardware info page (CPU / RAM / disk / GPU) | Only the splash summary ever used `agent/hardware.py` |
+| Network speed test page | Same |
+| PawnIO driver install | No page needs temperature / fan data anymore |
+| Cache clearing / data reset | No session or cache directories left to clear |
+| Music player, game tools, i18n | Unrelated to launching |
+
+---
+
+## Common commands
+
+```bat
+:: Type check
+.\node_modules\.bin\tsc -p tsconfig.json --noEmit
+
+:: Python syntax check
+python -m py_compile main.py 启动.py
+
+:: Production build (required after editing sources, or the UI won't change)
+.\node_modules\.bin\vite build
+```
+
+---
+
+## License
+
+Released under **GPL-3.0**, see [LICENSE](./LICENSE).
+The UI is derived from [NexBox](https://github.com/MuLiuSaMa/NexBox) (also GPL-3.0).

@@ -1,0 +1,37 @@
+# ── 依赖与构建产物 ──────────────────────────────
+node_modules/
+dist/
+*.tsbuildinfo
+
+# ── Python ──────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+
+# ── 运行时生成的用户数据目录 ─────────────────────
+# 程序会在首次运行时自动创建这些目录，不需要进仓库。
+# 用 .gitkeep 保留空目录占位，避免 clone 后目录不存在。
+library/*
+!library/.gitkeep
+icons/*
+!icons/.gitkeep
+thumbnails/*
+!thumbnails/.gitkeep
+backgrounds/*
+!backgrounds/.gitkeep
+backups/
+
+# ── 系统 / 编辑器 ────────────────────────────────
+desktop.ini
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
+*.log
+
+# ── 调试 / 测试现场 ──────────────────────────────
+gui_artifacts/
+*.tmp
+*.bak
