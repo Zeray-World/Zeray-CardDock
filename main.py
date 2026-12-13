@@ -165,7 +165,6 @@ WINDOW_PREFS_FILE = APP_DIR / "窗口设置.json"
 
 def _user_backgrounds_dir() -> Path:
     """用户上传的背景图 / 视频存放目录：**项目根下的 backgrounds/**。
-
     为什么放这里而不是 %LOCALAPPDATA%：
     - 这些是大文件（实测 87MB 视频），用户需要自己看得见、能管理、
       能直接删、能拷到别的机器。
@@ -182,6 +181,27 @@ def _user_backgrounds_dir() -> Path:
     except OSError:
         pass
     _migrate_old_backgrounds(d)
+    return d
+
+
+def _backgrounds_backup_dir() -> Path:
+    """背景资产的**隐藏备份目录**：项目根 backups/backgrounds_backup/。
+
+    为什么需要：实测发现 backgrounds/ 下的视频会被**程序之外的进程反复删除**
+    （排除了应用自身全部读写路径、回收站、已装杀软；删除者身份未定，
+    疑似桌面同步/清理工具）。为不让用户辛苦上传的背景「凭空消失」，
+    复制背景时在这里留一份同名副本 —— 文件名本身带内容哈希（见
+    copy_background_asset 的命名规则），同一文件永远只备份一次，不占双倍空间。
+
+    放在 backups/ 子目录而不是独立目录：backups/ 已经是用户认知里的
+    「程序自己的备份区」，被外部清理波及的概率和 backgrounds/ 不同。
+    还原由 resolve_background_assets 在启动校验时自动完成，用户无感。
+    """
+    d = APP_DIR / "backups" / "backgrounds_backup"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     return d
 
 
@@ -1910,6 +1930,18 @@ class Api:
             # 用 _copy_atomic 覆盖它（原子替换，中途失败不会破坏已有文件）。
             _copy_atomic(src, dst)
 
+            # ── 隐藏备份：防外部删除的兜底 ─────────────────────────────
+            # 实测 backgrounds/ 下的文件会被程序之外的进程反复删除（删除者身份
+            # 未定，应用自身代码已全面排除）。这里在 backups/backgrounds_backup/
+            # 留一份同名副本。备份失败绝不影响主流程（它只是保险）。
+            try:
+                bak = _backgrounds_backup_dir() / dst.name
+                if not bak.exists() or bak.stat().st_size != dst.stat().st_size:
+                    _copy_atomic(dst, bak)
+                    log(f"[背景] 已留备份副本 {bak}")
+            except OSError as exc:
+                log(f"[背景] 备份副本失败（不影响使用）：{exc}")
+
             size = dst.stat().st_size if dst.exists() else 0
             log(f"[背景] 已复制 {src.name} -> {dst}（{size} 字节）")
             return {"ok": True, "path": str(dst), "name": dst.name, "size": size, "message": ""}
@@ -1967,15 +1999,18 @@ class Api:
           · 本地路径存在 → exists=True，path=原路径
           · 本地路径不存在 → 拿 basename 到项目根 backgrounds/ 里找**同名文件**
             （自愈）：找到返回新绝对路径（healed=True，前端应把新路径写回设置）
-          · 找不到 → exists=False，前端清掉该项；动态背景丢失时回退预设壁纸
+          · backgrounds/ 里也没有 → **从 backups/backgrounds_backup/ 的隐藏副本
+            自动还原**（防外部删除的兜底，还原成功同样算 healed）
+          · 彻底找不到 → exists=False，前端清掉该项；动态背景丢失时回退预设壁纸
 
-        安全：basename 查找严格限定在 _user_backgrounds_dir() 内，绝不返回目录
-        之外的路径；这里只读不写，不会动用户的任何文件。
+        安全：basename 查找严格限定在 _user_backgrounds_dir() 与备份目录内，
+        还原也只写到 backgrounds/ 里，绝不触碰其它路径。
         """
         if not isinstance(stored_list, list):
             stored_list = []
 
         bg_files: dict[str, Path] = {}
+        bg_dir: Path | None = None
         try:
             bg_dir = _user_backgrounds_dir().resolve()
             if bg_dir.is_dir():
@@ -1984,7 +2019,19 @@ class Api:
                         # setdefault：同名多文件时保留第一个（Windows 不区分大小写，统一小写比较）
                         bg_files.setdefault(f.name.lower(), f)
         except OSError as exc:
+            bg_dir = None
             log(f"[背景] backgrounds 目录不可用，跳过自愈：{exc}")
+
+        # 隐藏备份清单（防外部删除的还原源）
+        bak_files: dict[str, Path] = {}
+        try:
+            bak_dir = _backgrounds_backup_dir().resolve()
+            if bak_dir.is_dir():
+                for f in bak_dir.iterdir():
+                    if f.is_file():
+                        bak_files.setdefault(f.name.lower(), f)
+        except OSError:
+            pass
 
         results: list[dict] = []
         for raw in stored_list:
@@ -2008,14 +2055,29 @@ class Api:
             # 路径悬空：尝试用项目 backgrounds/ 里的同名文件自愈
             # （basename 直接对字符串切，与 Path(s).name 等价，且不怕 Path 构造失败）
             name = s.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] if s else ""
-            hit = bg_files.get(name.lower()) if name else None
+            key = name.lower() if name else ""
+            hit = bg_files.get(key) if key else None
             if hit is not None:
                 item["exists"] = True
                 item["healed"] = True
                 item["path"] = str(hit)
                 log(f"[背景] 悬空路径已自愈：{s} -> {hit}")
-            else:
-                log(f"[背景] 背景文件已丢失（将回退）：{s}")
+                continue
+            # backgrounds/ 里也没有：从隐藏备份自动还原（防外部删除的兜底）
+            bak = bak_files.get(key) if key else None
+            if bak is not None and bg_dir is not None:
+                try:
+                    restored = bg_dir / name
+                    _copy_atomic(bak, restored)
+                    item["exists"] = True
+                    item["healed"] = True
+                    item["path"] = str(restored)
+                    bg_files[key] = restored
+                    log(f"[背景] 背景文件丢失，已从备份自动还原：{restored}")
+                    continue
+                except OSError as exc:
+                    log(f"[背景] 从备份还原失败：{exc}")
+            log(f"[背景] 背景文件已丢失且无备份（将回退）：{s}")
         return {"ok": True, "results": results}
 
     # ---- 基础窗口操作 -------------------------------------------------

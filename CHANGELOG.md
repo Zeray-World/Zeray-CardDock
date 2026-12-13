@@ -17,6 +17,9 @@
 
 ### 优化（便携版）
 
+- **背景资源防丢失**：复制背景图/视频时自动在 `backups/backgrounds_backup/` 留一份
+  隐藏副本（文件名含内容哈希，同一文件只备一次）；启动校验发现
+  `backgrounds/` 里的文件被外部程序删除时，**自动从备份还原**，背景不再需要重新上传。
 - **所有数据全部收敛到程序根目录**，整个文件夹拷到哪里，数据就带到哪里：
   - WebView2 数据（localStorage / 会话）从 `%LOCALAPPDATA%\ZerayUI` 迁移到程序根 `.webview_data\`；
   - 后端日志从 `%LOCALAPPDATA%\ZerayUI\main.log` 改为程序根 `main.log`；
