@@ -146,7 +146,10 @@ def _migrate_webview_data(new_dir: Path) -> None:
     base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
     if not base:
         return
-    old_dir = Path(base) / "ZerayUI" / "EBWebView"
+    # ⚠️ 用 os.path.join 构造，理由同 _migrate_old_backgrounds：
+    #    打包器注入的 sitecustomize 会重写 pathlib.__truediv__，把不存在的
+    #    拼接路径静默改写成 exe 根目录的路径，绝不能让迁移目标被改写。
+    old_dir = Path(os.path.join(base, "ZerayUI", "EBWebView"))
     if not old_dir.is_dir():
         return
     target = new_dir / "EBWebView"
@@ -888,7 +891,27 @@ def _migrate_old_backgrounds(new_dir: Path) -> None:
         base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
         if not base:
             return
-        old_dir = Path(base) / "ZerayUI" / "backgrounds"
+        # ⚠️⚠️ 必须用 os.path.join 构造，绝对不能用 Path(base) / "ZerayUI" / "backgrounds"！
+        #
+        # 「启动-需PY.exe」（PY脚本打包器·模式5）会给 Python 注入 sitecustomize，
+        # 它重写了 pathlib.PurePath.__truediv__：当拼接出的路径**不存在**、
+        # 而 exe 根目录（PYPACKER_ROOT）存在同名路径时，会**静默改写**成 exe 根目录的路径。
+        #
+        # %LOCALAPPDATA%\ZerayUI\backgrounds 通常不存在，而 exe 根目录的
+        # backgrounds/（用户正在用的目录）存在 → old_dir 被重定向成**用户自己的
+        # backgrounds/** → 下面的迁移循环把用户刚上传的背景全部当成
+        # 「旧目录的重复项」unlink 掉，再把空目录 rmdir —— 表现为：
+        #   用 exe 启动必删背景，用 启动.py 直启完全正常（无 sitecustomize）。
+        # （2026-12-13 实测抓包确认：patch 后 Path(LOCALAPPDATA)/'ZerayUI'/'backgrounds'
+        #   直接解析为项目根 backgrounds，文件全灭 + 目录被删。）
+        # os.path.join 不走 pathlib，不受该补丁影响。
+        old_dir = Path(os.path.join(base, "ZerayUI", "backgrounds"))
+        # 双保险：旧目录绝不允许就是当前正在使用的目录（哪怕未来出现新的路径改写）
+        try:
+            if old_dir.resolve() == Path(new_dir).resolve():
+                return
+        except OSError:
+            return
         if not old_dir.is_dir():
             return
         moved = 0
@@ -2064,9 +2087,12 @@ class Api:
                 log(f"[背景] 悬空路径已自愈：{s} -> {hit}")
                 continue
             # backgrounds/ 里也没有：从隐藏备份自动还原（防外部删除的兜底）
+            # ⚠️ 先确保目录存在：极端情况下 backgrounds/ 整个目录被外部删掉时，
+            #    不 mkdir 的话 copy 会报 WinError 3（找不到路径）。
             bak = bak_files.get(key) if key else None
             if bak is not None and bg_dir is not None:
                 try:
+                    bg_dir.mkdir(parents=True, exist_ok=True)
                     restored = bg_dir / name
                     _copy_atomic(bak, restored)
                     item["exists"] = True

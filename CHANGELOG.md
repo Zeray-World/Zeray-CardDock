@@ -4,6 +4,20 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.2] - 2026-12-13
+
+### 修复
+
+- **用 exe（启动-需PY.exe）启动必删背景的问题（真凶落网）**：
+  打包器给 Python 注入的 `sitecustomize` 会重写 `pathlib.PurePath.__truediv__`，
+  把「不存在的拼接路径」静默改写成 exe 根目录的路径。
+  旧版数据迁移代码用 `Path(LOCALAPPDATA) / "ZerayUI" / "backgrounds"` 构造旧目录，
+  该路径通常不存在 → 被补丁重定向成**用户正在使用的项目根 backgrounds/ 自己** →
+  迁移循环把用户刚上传的背景全部当成「旧目录的重复项」删除，再把空目录 rmdir。
+  表现为：exe 启动背景必丢、`启动.py` 直启完全正常。
+  现已改为 `os.path.join` 构造（不受补丁影响）+「旧目录绝不允许等于当前目录」双保险；
+  `_migrate_webview_data` 的同款写法一并加固。
+
 ## [1.1.0] - 2026-12-13
 
 ### 修复
