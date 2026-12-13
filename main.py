@@ -4521,6 +4521,13 @@ class Api:
         exe = sys.executable or ""
         if not exe:
             return {"ok": False, "message": "拿不到当前 Python 解释器路径，无法自动安装。"}
+        # 打包成 exe 时 sys.executable 是程序自己：拿它跑 `-m pip` 只会再启动一个
+        # 本程序（还会卡住等待），绝不能这么干。
+        if getattr(sys, "frozen", False):
+            return {
+                "ok": False,
+                "message": "当前是打包版，无法自动安装 Python 库。请手动安装 7-Zip 或 Bandizip，程序会自动识别它们。",
+            }
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
         try:
             log("[备份] 开始安装 py7zr（7z 压缩后端）")
