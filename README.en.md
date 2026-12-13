@@ -65,7 +65,7 @@ After the card is created:
 
 | Tab | Contents |
 | --- | --- |
-| General | Greetings (multiple / rotation / sequential or random), autostart, splash logo, close-button behavior, default start page, nav position, sidebar labels |
+| General | Greetings (multiple / rotation / sequential or random), autostart, close-button behavior, default start page, nav position, sidebar labels |
 | Appearance | Theme color, wallpapers (image / video), fonts, liquid glass / frosted glass |
 | Advanced | How non-program files open, whether adding copies to the app folder, always-on-top, memory saving (experimental) |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
