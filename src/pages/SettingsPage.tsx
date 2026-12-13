@@ -71,7 +71,6 @@ function GeneralSettings() {
   const toast = useDynamicIsland("settings");
   const { config } = useThemeColor();
 
-  const [splashLogo, setSplashLogo] = useState<string | null>(null);
   const [closeBehavior, setCloseBehavior] = useState<string>(() => {
     return localStorage.getItem("nexbox_close_behavior") || "ask";
   });
@@ -101,9 +100,6 @@ function GeneralSettings() {
   const titleColor = useColorModeValue("gray.800", "#ffffff");
   const labelColor = useColorModeValue("gray.700", "#ffffff");
   const subLabelColor = useColorModeValue("gray.500", "#ffffff");
-  // 启动 Logo 上传框用到的两处配色（其余样式变量随已删除的控件一并清理了）
-  const cardBorder = useColorModeValue("gray.200", "#333333");
-  const splashLogoHoverBorder = useColorModeValue("blue.400", "blue.300");
   // 问候语列表用到（输入框 + 列表项底色）
   const inputBg = useColorModeValue("white", "#1a1a1a");
   const inputBorder = useColorModeValue("gray.200", "#333333");
@@ -138,15 +134,6 @@ function GeneralSettings() {
         setCloseBehavior(cb);
         // 启动时同步给 Python 端，保证主窗口关闭按钮一上来就是用户设定的行为
         void win.setCloseBehavior(cb as "ask" | "close" | "minimize");
-      }
-
-      // 启动 Logo
-      let logo = await store.get<string>("nexbox_splash_logo");
-      if (logo) {
-        setSplashLogo(logo);
-      } else {
-        const ls = localStorage.getItem("nexbox_splash_logo");
-        if (ls) setSplashLogo(ls);
       }
     })();
     // undefined = 后端没有这个能力（浏览器/UI 演示环境），不等于「功能已关闭」。
@@ -187,53 +174,6 @@ function GeneralSettings() {
 
     return () => {};
   }, []);
-
-  // 标题用户名：留空时使用系统用户名
-  const handleSplashLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      // 先拦体积：dataURL 会膨胀约 1.33 倍，太大的图存不进 localStorage，
-      // 之前会静默丢图且只有控制台报错
-      if (file.size > 512 * 1024) {
-        toast({
-          title: "图片太大",
-          description: "启动 Logo 请控制在 512 KB 以内，否则无法保存",
-          status: "warning",
-          duration: 4000,
-          isClosable: true,
-        });
-        e.target.value = "";
-        return;
-      }
-
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        const result = reader.result as string;
-        setSplashLogo(result);
-        // 先写 store（不受 localStorage 配额限制），再尽力写 localStorage 缓存。
-        // 之前顺序反了，localStorage 抛错会中断函数，store.set 根本不会执行。
-        void store
-          .set("nexbox_splash_logo", result)
-          .then(() => store.save())
-          .catch(() => {
-            /* 忽略 */
-          });
-        try {
-          localStorage.setItem("nexbox_splash_logo", result);
-        } catch {
-          console.warn("[Logo] localStorage 空间不足，已只保存到 store");
-        }
-      };
-      reader.readAsDataURL(file);
-    }
-    e.target.value = "";
-  };
-
-  const handleSplashLogoReset = () => {
-    setSplashLogo(null);
-    localStorage.removeItem("nexbox_splash_logo");
-    store.delete("nexbox_splash_logo").then(() => store.save());
-  };
 
   const handleCloseBehaviorChange = (value: string) => {
     setCloseBehavior(value);
@@ -700,76 +640,6 @@ function GeneralSettings() {
               </>
             )}
           </VStack>
-        </LiquidGlassCard>
-      </Box>
-
-      <Box mb={6}>
-        <Text
-          fontSize="xs"
-          fontWeight="semibold"
-          color={subLabelColor}
-          mb={3}
-          textTransform="uppercase"
-          letterSpacing="0.05em"
-        >
-          {t("settings.generalSettings.splash")}
-        </Text>
-        <LiquidGlassCard px={4} py={3} boxShadow="sm">
-          <VStack spacing={0} align="stretch">
-            <HStack justify="space-between" align="center" py={2}>
-              <Box flex={1}>
-                <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                  {t("settings.generalSettings.splashLogoLabel")}
-                </Text>
-                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-                  {t("settings.generalSettings.splashLogoDesc")}
-                </Text>
-                {splashLogo && (
-                  <Button
-                    size="xs"
-                    variant="ghost"
-                    mt={1.5}
-                    onClick={handleSplashLogoReset}
-                    leftIcon={<LuX size={12} />}
-                    color={subLabelColor}
-                    _hover={{ color: "red.400" }}
-                  >
-                    {t("settings.generalSettings.splashLogoReset")}
-                  </Button>
-                )}
-              </Box>
-              <Box
-                w="48px"
-                h="48px"
-                borderRadius="md"
-                overflow="hidden"
-                border="1px solid"
-                borderColor={cardBorder}
-                cursor="pointer"
-                onClick={() => {
-                  const input = document.getElementById("splash-logo-upload") as HTMLInputElement;
-                  input?.click();
-                }}
-                _hover={{ borderColor: splashLogoHoverBorder }}
-                transition="all 0.2s"
-                flexShrink={0}
-              >
-                <img
-                  src={splashLogo || "/logo/Chinesew.webp"}
-                  alt="Splash Logo"
-                  style={{ width: "100%", height: "100%", objectFit: "contain" }}
-                />
-              </Box>
-            </HStack>
-            <Divider />
-          </VStack>
-          <input
-            id="splash-logo-upload"
-            type="file"
-            accept="image/*"
-            style={{ display: "none" }}
-            onChange={handleSplashLogoUpload}
-          />
         </LiquidGlassCard>
       </Box>
 
