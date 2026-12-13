@@ -961,13 +961,19 @@ export interface MappedDirEntry {
  */
 export async function mapDirsToLibrary(
   base: string,
-  dirs: string[]
+  dirs: string[],
+  /**
+   * 可选：所选文件夹**副本**在 library 里的相对路径（如 `library\\游戏 (2)`）。
+   * folders 复制模式同名时副本会带 (2) 后缀，映射必须按这个真实落点来，
+   * 否则第二次导入的目录卡会指到第一次的副本上。
+   */
+  destFolder = ""
 ): Promise<{ ok: boolean; items: Record<string, MappedDirEntry>; message: string }> {
   const r = await native.call<{
     ok: boolean;
     items: Record<string, MappedDirEntry>;
     message: string;
-  }>("map_dirs_to_library", base, dirs);
+  }>("map_dirs_to_library", base, dirs, destFolder);
   return r ?? { ok: false, items: {}, message: "当前不在桌面环境" };
 }
 

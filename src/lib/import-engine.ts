@@ -383,6 +383,11 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
     // folders 模式没有文件批拷，先把整个目录拷一次：
     // 让每个子目录在 `library\<目录名>\` 下就位；否则下面的映射查不到，
     // 会退回 copyFolderToLibrary(sub) → `library\<sub>`，顶层名字又丢了。
+    //
+    // ⚠️ rootCopy.rel 必须留给下面的映射用：同名二次导入时副本会变成
+    //    `library\<目录名> (2)`，而映射默认按 `library\<目录名>` 查表，
+    //    会把第二次导入的目录卡指到第一次的副本上（内容串台、副本变孤儿）。
+    let foldersRootRel = "";
     if (mode === "folders" && dirItems.length > 0) {
       onProgress?.({
         done: 0,
@@ -398,6 +403,7 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
           message: rootCopy.message || "复制文件夹到程序目录失败",
         };
       }
+      foldersRootRel = rootCopy.rel;
     }
 
     if (fileItems.length > 0) {
@@ -475,7 +481,7 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
     //    文件批拷），映射失败时**才退回真的复制**，行为不变。
     const dirPaths = dirItems.map((d) => d.path);
     const mapped = dirPaths.length
-      ? await mapDirsToLibrary(copyBase, dirPaths)
+      ? await mapDirsToLibrary(copyBase, dirPaths, foldersRootRel)
       : { ok: false, items: {}, message: "" };
 
     for (const card of dirItems) {

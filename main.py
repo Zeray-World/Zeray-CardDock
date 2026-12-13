@@ -3442,7 +3442,7 @@ class Api:
             "message": "" if failed == 0 else f"{failed} 个文件没复制成功",
         }
 
-    def map_dirs_to_library(self, base: str, dirs: list) -> dict:
+    def map_dirs_to_library(self, base: str, dirs: list, dest_folder: str = "") -> dict:
         """把一批源目录映射成 library 里**已经存在**的对应目录（纯查表，不复制）。
 
         为什么需要它
@@ -3467,6 +3467,10 @@ class Api:
         ----
         base : 源根目录（和传给 copy_files_to_library 的是同一个）
         dirs : 源目录绝对路径列表
+        dest_folder : 可选。**所选文件夹副本**在 library 里的相对路径
+                      （如 `library\\游戏 (2)`）。folders 复制模式会先把整个目录
+                      拷一次，同名时副本会带 `(2)` 后缀；这时必须按这个真实落点
+                      映射，否则第二次导入的目录卡会指到第一次的副本上。
 
         返回
         ----
@@ -3477,6 +3481,20 @@ class Api:
         result: dict = {"ok": True, "items": {}, "message": ""}
         if not isinstance(dirs, list):
             return {"ok": False, "items": {}, "message": "参数必须是目录数组"}
+
+        # dest_folder：所选文件夹副本的真实相对路径（必须是 library 内、无穿越）
+        dest_literal: Path | None = None
+        if isinstance(dest_folder, str) and dest_folder.strip():
+            rel_raw = dest_folder.strip().replace("/", "\\").strip("\\")
+            parts = [p for p in rel_raw.split("\\") if p]
+            if (
+                len(parts) < 2
+                or parts[0].lower() != "library"
+                or ".." in parts
+                or ":" in parts[0]
+            ):
+                return {"ok": False, "items": {}, "message": "目标目录无效"}
+            dest_literal = APP_DIR.joinpath(*parts)
 
         try:
             lib_root = _user_library_dir().resolve()
@@ -3536,6 +3554,20 @@ class Api:
                 continue
 
             target = lib_literal / rel_parent
+            if dest_literal is not None:
+                # dest_literal 对应「所选文件夹」的副本（可能带 (2) 后缀），
+                # rel_parent 的第一段就是它的名字 → 去掉这一段再拼，
+                # 否则同名二次导入会把目录卡指到第一次的副本上。
+                parts_rel = list(rel_parent.parts)
+                if not parts_rel:
+                    entry["message"] = "不在源根目录里"
+                    result["items"][raw] = entry
+                    continue
+                target = (
+                    dest_literal.joinpath(*parts_rel[1:])
+                    if len(parts_rel) > 1
+                    else dest_literal
+                )
             try:
                 if not target.is_dir():
                     entry["message"] = "库里的对应目录不存在（文件可能没铺过来）"
