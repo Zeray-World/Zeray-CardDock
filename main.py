@@ -1,7 +1,7 @@
 """
-ZerayUI 桌面壳
+Zeray-CardDock 桌面壳
 ==============
-基于 NexBox 的纯 UI / 动画外壳，用 pywebview 套一层原生窗口。
+Zeray-CardDock 桌面壳：卡片式分类管理启动器，pywebview 套原生窗口（界面源自 NexBox，GPL-3.0）。
 
 窗口行为全部交给 pywebview 处理：
   - 拖动窗口：由系统标题栏 / pywebview 自带能力负责
@@ -50,7 +50,7 @@ try:
 except Exception:
     pass
 
-APP_TITLE = "ZerayUI"
+APP_TITLE = "Zeray-CardDock"
 APP_DIR = Path(__file__).resolve().parent
 DIST_DIR = APP_DIR / "dist"
 DEV_URL = "http://127.0.0.1:5199/"

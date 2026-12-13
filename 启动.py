@@ -1,7 +1,7 @@
 """
-ZerayUI 启动器
+Zeray-CardDock 启动器
 ==============
-双击本文件即可启动 ZerayUI（原生桌面窗口）。
+双击本文件即可启动 Zeray-CardDock（原生桌面窗口）。
 
 它做三件事：
   1. 检查 Node 依赖与前端构建产物是否齐全
@@ -162,14 +162,14 @@ def need_build() -> tuple[bool, str]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ZerayUI 启动器", add_help=True)
+    parser = argparse.ArgumentParser(description="Zeray-CardDock 启动器", add_help=True)
     parser.add_argument("--rebuild", action="store_true", help="强制重新构建后再启动")
     parser.add_argument("--dev", action="store_true", help="开发模式（连 Vite 开发服务器）")
     parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
     args = parser.parse_args()
 
     log("=" * 52)
-    log("  ZerayUI  ·  纯 UI / 动画演示版")
+    log("  Zeray-CardDock  ·  分类管理启动器")
     log("=" * 52)
 
     # 1) 依赖检查

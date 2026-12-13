@@ -2073,7 +2073,7 @@ function AboutSettings() {
   const inputBg = useColorModeValue("white", "whiteAlpha.200");
 
   // 应用名称（与标题栏共用同一个存储键）
-  const [appName, setAppName] = useState("ZerayUI");
+  const [appName, setAppName] = useState("Zeray-CardDock");
   const [isEditingName, setIsEditingName] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
 
@@ -2127,7 +2127,7 @@ function AboutSettings() {
   }, []);
 
   const saveName = async () => {
-    const value = nameDraft.trim() || "ZerayUI";
+    const value = nameDraft.trim() || "Zeray-CardDock";
     setAppName(value);
     setIsEditingName(false);
     try {
@@ -2313,16 +2313,19 @@ function AboutSettings() {
         </LiquidGlassCard>
       </Box>
 
-      {/* 界面来源：正中间（同样套玻璃卡片保证可读） */}
+      {/* 关于本程序：正中间（同样套玻璃卡片保证可读） */}
       <LiquidGlassCard py={6} px={4} textAlign="center" boxShadow="sm">
         <Text fontSize="2xs" color={subLabelColor} textTransform="uppercase" letterSpacing="0.08em" mb={1}>
-          界面来源
+          关于本程序
         </Text>
         <Text fontSize="2xl" fontWeight="bold" color={getActiveColor()} letterSpacing="0.02em">
-          NexBox
+          Zeray-CardDock
         </Text>
         <Text fontSize="2xs" color={subLabelColor} mt={1}>
-          GPL-3.0 · 纯 UI 外壳版
+          卡片式分类管理启动器 · GPL-3.0
+        </Text>
+        <Text fontSize="2xs" color={subLabelColor} mt={1}>
+          界面基于 NexBox（GPL-3.0）移植
         </Text>
       </LiquidGlassCard>
     </Box>

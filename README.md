@@ -1,4 +1,4 @@
-# ZerayUI
+# Zeray-CardDock
 
 一个 Windows 桌面「程序启动器」：把常用的程序、图片、视频收进自己的分页卡片里，点一下就打开。
 

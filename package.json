@@ -1,10 +1,10 @@
 {
-  "name": "zerayui-nexbox",
+  "name": "zeray-carddock",
   "version": "1.0.0",
   "private": true,
   "type": "module",
   "license": "GPL-3.0",
-  "description": "ZerayUI - NexBox UI/animation shell (pure UI, no backend logic)",
+  "description": "Zeray-CardDock - 卡片式分类管理启动器（Windows 桌面，便携）",
   "scripts": {
     "dev": "vite",
     "build": "vite build",

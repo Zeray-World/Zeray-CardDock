@@ -109,7 +109,7 @@ export function OpenFailureDialog({
 
   /** 复制出去的内容：把上下文也带上，方便别人一眼看懂 */
   const fullText = [
-    "【ZerayUI 打开失败】",
+    "【Zeray-CardDock 打开失败】",
     `卡片名称：${item.name}`,
     `文件路径：${item.path}`,
     `打开方式：${failure.via}`,
