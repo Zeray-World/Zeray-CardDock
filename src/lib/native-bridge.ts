@@ -400,6 +400,24 @@ export async function extractProgramIcon(
   return r ?? { ok: false, url: "", message: "当前不在桌面环境" };
 }
 
+/**
+ * 删除 icons/ 里不再被任何卡片引用的图标文件。
+ *
+ * 从 exe 抽出来的图标会缓存成 `icons/exe_<hash>.png`；卡片删掉后没人引用，
+ * 但文件会永远留在 icons/ 里。调用方负责先算出「删除后确实没人用」的那些 URL。
+ */
+export async function deleteIconAssets(
+  urls: string[]
+): Promise<{ ok: boolean; removed: string[]; failed: Array<{ url: string; message: string }>; message: string }> {
+  const r = await native.call<{
+    ok: boolean;
+    removed: string[];
+    failed: Array<{ url: string; message: string }>;
+    message: string;
+  }>("delete_icon_assets", urls);
+  return r ?? { ok: false, removed: [], failed: [], message: "当前不在桌面环境" };
+}
+
 /** 启动程序（走 ShellExecute，.lnk / 带空格路径 / 需要 UAC 的 exe 都能起） */
 export async function launchProgram(
   path: string,

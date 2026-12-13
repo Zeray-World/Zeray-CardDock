@@ -4871,6 +4871,67 @@ class Api:
             "message": f"{len(failed)} 个没删掉" if failed else "",
         }
 
+    def delete_icon_assets(self, urls=None) -> dict:
+        """删除 icons/ 下的图标文件（删卡片后清理不再被引用的图标）。
+
+        为什么需要：从 exe 抽出来的图标会缓存成 `icons/exe_<hash>.png`，
+        卡片删掉后这个文件就没人引用了 —— 但它会永远留在 icons/ 里，
+        一张卡一个文件，用久了目录里全是"孤儿图标"。
+
+        安全约束：只允许删 `/user-icons/<纯文件名>`，不许带目录、不许穿越；
+        越界或非法条目记进 failed，不影响其它条目。
+        """
+        if isinstance(urls, str):
+            urls = [urls]
+        if not isinstance(urls, list):
+            return {"ok": False, "removed": [], "failed": [], "message": "参数必须是 URL 数组"}
+
+        try:
+            base = _user_icons_dir().resolve()
+        except OSError as exc:
+            return {"ok": False, "removed": [], "failed": [], "message": f"图标目录不可用：{exc}"}
+
+        removed: list[str] = []
+        failed: list[dict] = []
+        for raw in urls:
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            url = raw.strip()
+            name = url[len("/user-icons/"):] if url.startswith("/user-icons/") else url
+            # 只接受纯文件名：图标缓存命名是 ASCII（exe_<hash>.png / <stem>_<hash>.png）
+            if (
+                not name
+                or "/" in name
+                or "\\" in name
+                or ".." in name
+                or ":" in name
+            ):
+                failed.append({"url": url, "message": "路径无效"})
+                continue
+            try:
+                target = (base / name).resolve()
+            except OSError:
+                failed.append({"url": url, "message": "路径无效"})
+                continue
+            if base not in target.parents:
+                failed.append({"url": url, "message": "越界"})
+                continue
+            try:
+                if target.is_file():
+                    target.unlink()
+                    removed.append(url)
+            except OSError as exc:
+                failed.append({"url": url, "message": str(exc)})
+
+        if removed:
+            log(f"[启动器] 已清理 {len(removed)} 个不再使用的图标")
+        return {
+            "ok": not failed,
+            "removed": removed,
+            "failed": failed,
+            "message": f"{len(failed)} 个没删掉" if failed else "",
+        }
+
     # ---- 缩略图（卡片图标：图片预览 / 视频首帧 / 系统文件图标）--------
     # 实现在 thumbnails.py，这里只做薄封装。
     # 为什么拆出去：Win32 COM + Pillow 的细节和「窗口/文件库」这些业务逻辑

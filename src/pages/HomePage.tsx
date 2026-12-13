@@ -51,6 +51,7 @@ import {
   revealInFolder,
   backupPath,
   checkPathsExist,
+  deleteIconAssets,
   type EntryCandidate,
 } from "@/lib/native-bridge";
 import {
@@ -330,6 +331,55 @@ function planLibraryRemoval(data: LauncherData, item: LauncherItem): string | nu
 /** 当前设置下备份该用的压缩格式（没开压缩 = none，直接移动） */
 function backupArchiveOf(prefs: LauncherPrefs): "none" | "zip" | "7z" {
   return prefs.backupCompress ? prefs.backupFormat : "none";
+}
+
+/**
+ * 从「删除前」到「删除后」失去引用的 /user-icons 图标 URL。
+ *
+ * 为什么需要：从 exe 抽出来的图标会缓存成 `icons/exe_<hash>.png`，
+ * 卡片删掉后文件不会自己消失，icons/ 里会越堆越多"孤儿图标"。
+ *
+ * 判定「失去引用」必须看新数据里还有谁在用：
+ *   - 别的卡片（icon / badge）、分页/小分页图标；
+ *   - 设置里的「图标管理」（按后缀绑定的图标可能正好引用同一张图）。
+ * 任何一处还在用就保留 —— 图标是多个卡片/规则共享的缓存，不能按卡删。
+ */
+function orphanIconsBetween(
+  prev: LauncherData,
+  next: LauncherData,
+  prefs: LauncherPrefs
+): string[] {
+  const used = new Set<string>();
+  const add = (v?: string) => {
+    if (v && v.startsWith("/user-icons/")) used.add(v);
+  };
+  for (const p of next.pages) {
+    add(p.icon);
+    for (const t of p.tabs) {
+      add(t.icon);
+      for (const it of t.items) {
+        add(it.icon);
+        add(it.badge);
+      }
+    }
+  }
+  for (const r of prefs.iconRules) add(r.icon);
+
+  const out = new Set<string>();
+  const consider = (v?: string) => {
+    if (v && v.startsWith("/user-icons/") && !used.has(v)) out.add(v);
+  };
+  for (const p of prev.pages) {
+    consider(p.icon);
+    for (const t of p.tabs) {
+      consider(t.icon);
+      for (const it of t.items) {
+        consider(it.icon);
+        consider(it.badge);
+      }
+    }
+  }
+  return [...out];
 }
 
 /**
@@ -1909,6 +1959,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         return;
       }
 
+      // 批量删除后同样清理失去引用的 /user-icons 图标
+      const orphanIcons = orphanIconsBetween(data, next, prefs);
+      if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+
       let backedUp = 0;
       let removedCopies = 0;
       let kept = 0;
@@ -3018,6 +3072,11 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       return;
     }
 
+    // 卡片里从 exe 抽出来的图标（/user-icons/exe_*.png）不会自己消失，
+    // 删卡后按「新数据 + 图标规则」求差集，把没人再用的清掉。
+    const orphanIcons = orphanIconsBetween(data, nextWithMemory, prefs);
+    if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+
     // ── 2) 列表已经落盘，这才处理磁盘上的副本 ──
     let backupNote = "";
     if (isLibraryPath(item.path)) {
@@ -3816,6 +3875,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         });
         return;
       }
+      // 体检清理后同样清理失去引用的 /user-icons 图标
+      const orphanIcons = orphanIconsBetween(data, next, prefs);
+      if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+
       // 用**删除后**的数据判断引用关系（和批量删除同一个口径）
       void (async () => {
         const handled: string[] = [];
@@ -4142,6 +4205,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       });
       return;
     }
+
+    // 分页/小分页连同卡片一起消失后，清理失去引用的 /user-icons 图标
+    const orphanIcons = orphanIconsBetween(data, nextData, prefs);
+    if (orphanIcons.length) void deleteIconAssets(orphanIcons);
 
     // 3) 再处理磁盘上的副本
     //
