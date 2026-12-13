@@ -275,8 +275,16 @@ export default function AdvancedPage() {
   const [backupsLoading, setBackupsLoading] = useState(false);
   const [backupsOpen, setBackupsOpen] = useState(false);
   const [backupBusyId, setBackupBusyId] = useState("");
-  /** 全删的二次确认 */
-  const [wipeConfirm, setWipeConfirm] = useState<string[] | null>(null);
+  /**
+   * 删除备份的二次确认。
+   *
+   * 删除备份**不可恢复**，所以「删除选中」和「全部删除」都必须先确认。
+   * scope 只影响文案（选中 N 份 / 全部 N 份），执行的是同一套删除逻辑。
+   */
+  const [deleteConfirm, setDeleteConfirm] = useState<{
+    ids: string[];
+    scope: "selected" | "all";
+  } | null>(null);
 
   const reloadBackups = async () => {
     setBackupsLoading(true);
@@ -1359,14 +1367,14 @@ export default function AdvancedPage() {
           });
         }}
         onRestore={(item) => void handleRestoreBackup(item)}
-        onDelete={(ids) => void handleDeleteBackups(ids)}
-        onDeleteAll={(ids) => setWipeConfirm(ids)}
+        onDelete={(ids) => setDeleteConfirm({ ids, scope: "selected" })}
+        onDeleteAll={(ids) => setDeleteConfirm({ ids, scope: "all" })}
       />
 
-      {/* 全删备份的二次确认（用户明确要求「可以一键把备份全删干净」，但这是不可逆的） */}
+      {/* 删备份的二次确认：删除不可逆，「删除选中」也必须先确认 */}
       <Modal
-        isOpen={wipeConfirm !== null}
-        onClose={() => setWipeConfirm(null)}
+        isOpen={deleteConfirm !== null}
+        onClose={() => setDeleteConfirm(null)}
         isCentered
         size="sm"
       >
@@ -1378,7 +1386,11 @@ export default function AdvancedPage() {
           color="#F3F6FF"
           mx={4}
         >
-          <ModalHeader fontSize="15px">把 {wipeConfirm?.length ?? 0} 份备份全删掉？</ModalHeader>
+          <ModalHeader fontSize="15px">
+            {deleteConfirm?.scope === "all"
+              ? `把 ${deleteConfirm?.ids.length ?? 0} 份备份全删掉？`
+              : `删除选中的 ${deleteConfirm?.ids.length ?? 0} 份备份？`}
+          </ModalHeader>
           <ModalCloseButton color="rgba(214,226,245,0.6)" borderRadius="full" />
           <ModalBody pb={2}>
             <Text fontSize="12.5px" color="rgba(214,226,245,0.72)" lineHeight="tall">
@@ -1396,7 +1408,7 @@ export default function AdvancedPage() {
               mr={2}
               color="rgba(214,226,245,0.64)"
               _hover={{ bg: "rgba(255,255,255,0.10)", color: "#F3F6FF" }}
-              onClick={() => setWipeConfirm(null)}
+              onClick={() => setDeleteConfirm(null)}
             >
               取消
             </Button>
@@ -1408,12 +1420,12 @@ export default function AdvancedPage() {
               color="#fff"
               _hover={{ filter: "brightness(1.08)" }}
               onClick={() => {
-                const ids = wipeConfirm ?? [];
-                setWipeConfirm(null);
+                const ids = deleteConfirm?.ids ?? [];
+                setDeleteConfirm(null);
                 void handleDeleteBackups(ids);
               }}
             >
-              全部删除
+              {deleteConfirm?.scope === "all" ? "全部删除" : "删除选中"}
             </Button>
           </ModalFooter>
         </ModalContent>

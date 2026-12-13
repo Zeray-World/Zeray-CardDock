@@ -785,6 +785,37 @@ export function BackupsPanel({
             mr={2}
             color={TEXT_SUB}
             _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            isDisabled={items.length === 0 || !!busyId}
+            onClick={() => setSelected(new Set(items.map((i) => i.id)))}
+          >
+            全选
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            mr={2}
+            color={TEXT_SUB}
+            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            isDisabled={items.length === 0 || !!busyId}
+            onClick={() =>
+              setSelected((prev) => {
+                // 反选 = 已勾的取消、没勾的勾上（按当前列表算，删掉的不会残留）
+                const next = new Set<string>();
+                for (const it of items) {
+                  if (!prev.has(it.id)) next.add(it.id);
+                }
+                return next;
+              })
+            }
+          >
+            反选
+          </Button>
+          <Button
+            size="sm"
+            variant="ghost"
+            mr={2}
+            color={TEXT_SUB}
+            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
             onClick={onClose}
           >
             关闭

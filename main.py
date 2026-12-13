@@ -189,6 +189,12 @@ def _user_backgrounds_dir() -> Path:
     return d
 
 
+# backups/ 下属于**程序自己**用的子目录：不能出现在用户备份面板里，
+# 也不能被「全部删除 / 删除选中」当成用户备份删掉。
+# （backgrounds_backup 是背景资产的防丢副本，删了背景就再也自动还原不回来）
+_INTERNAL_BACKUP_DIRS = ("backgrounds_backup",)
+
+
 def _backgrounds_backup_dir() -> Path:
     """背景资产的**隐藏备份目录**：项目根 backups/backgrounds_backup/。
 
@@ -4234,6 +4240,10 @@ class Api:
             for child in root.iterdir():
                 if not child.is_dir():
                     continue
+                # 程序内部的隐藏备份（如背景防丢副本）不是用户备份：
+                # 列出来只会让用户误删，删了背景就没有最后的还原源了。
+                if child.name in _INTERNAL_BACKUP_DIRS:
+                    continue
                 meta: dict = {}
                 meta_file = child / "backup.json"
                 if meta_file.is_file():
@@ -4283,6 +4293,14 @@ class Api:
             raw = backup_id.strip() if isinstance(backup_id, str) else ""
             if not raw or "/" in raw or "\\" in raw or raw in (".", ".."):
                 return {"ok": False, "path": "", "message": "备份 id 无效"}
+            # 背景防丢副本不是「可还原到 library 的备份」，从面板里还原它
+            # 会把 png 挪进 library 并删掉空目录 —— 等于毁掉背景的还原源。
+            if raw.lower() in {d.lower() for d in _INTERNAL_BACKUP_DIRS}:
+                return {
+                    "ok": False,
+                    "path": "",
+                    "message": "这是程序内部的背景备份，不能在备份面板里还原",
+                }
             root = _user_backup_dir().resolve()
             src_dir = (root / raw).resolve()
             # 越界检查：只允许还原 backups/ 里面的东西。
@@ -4442,6 +4460,13 @@ class Api:
         failed: list[dict] = []
         for raw in backup_ids:
             if not isinstance(raw, str) or not raw.strip():
+                continue
+            # 程序内部的隐藏备份（背景防丢副本）绝不允许从这里删：
+            # 它不出现在面板里，但旧版本 / 手改数据仍可能把 id 传进来。
+            if raw.strip().lower() in {d.lower() for d in _INTERNAL_BACKUP_DIRS}:
+                failed.append(
+                    {"id": raw, "message": "这是程序内部的背景备份，不能在备份面板里删除"}
+                )
                 continue
             try:
                 target = (root / raw.strip()).resolve()

@@ -32,6 +32,28 @@ import { scanDir, makeThumbnailsBatch, copyFilesToLibrary, copyFolderToLibrary, 
 /** 每批处理多少个条目（太大会卡帧，太小会让 IPC 次数变多） */
 const BATCH_SIZE = 200;
 
+/**
+ * 取一个 Windows 路径的父目录（字符串处理，不依赖 path 模块）。
+ *
+ * 为什么要它：「文件夹里的东西 → 复制」以前把**所选目录本身**当 base，
+ * 复制到 library 时顶层文件夹名被吃掉（`A\bin\x.exe` → `library\bin\x.exe`）。
+ * 两个不同目录只要都有 `bin` 就会合并进同一个 `library\bin`，
+ * 目录卡也指向同一份合并后的目录 —— 用户删/整理一边会连带另一边。
+ * 用父目录当 base，副本就变成 `library\A\bin\x.exe`，顶层名字保住了。
+ *
+ * 边界：盘符根（`C:\`）和 UNC 根没有可用的父目录，原样返回（行为不变）。
+ */
+function parentDirOf(p: string): string {
+  const raw = (p || "").trim();
+  if (!raw) return raw;
+  const norm = raw.replace(/[\\/]+$/, "");
+  const idx = Math.max(norm.lastIndexOf("\\"), norm.lastIndexOf("/"));
+  if (idx <= 0) return raw;
+  const parent = norm.slice(0, idx);
+  // `C:` 这种盘符根要补回反斜杠，否则 Path("C:") 会变成"当前目录"
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
 export interface ImportProgress {
   /** 已处理 / 总数 */
   done: number;
@@ -351,10 +373,37 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
     const fileItems = items.filter((it) => !it.isDir);
     const dirItems = items.filter((it) => it.isDir);
 
+    // ⚠️ base 必须是**所选目录的父目录**，不能是所选目录本身。
+    //    用目录本身当 base，副本会变成 `library\bin\x.exe`，顶层文件夹名被吃掉：
+    //    两次导入不同目录时，同名的 `bin` / `asset` 会合并进同一份副本，
+    //    目录卡指向同一处，删一边影响另一边（实测过的数据混杂）。
+    //    改成父目录后，副本是 `library\<目录名>\bin\x.exe`，各导入互不干扰。
+    const copyBase = parentDirOf(folderPath);
+
+    // folders 模式没有文件批拷，先把整个目录拷一次：
+    // 让每个子目录在 `library\<目录名>\` 下就位；否则下面的映射查不到，
+    // 会退回 copyFolderToLibrary(sub) → `library\<sub>`，顶层名字又丢了。
+    if (mode === "folders" && dirItems.length > 0) {
+      onProgress?.({
+        done: 0,
+        total: dirItems.length,
+        stage: "正在复制文件夹到程序目录…",
+      });
+      const rootCopy = await copyFolderToLibrary(folderPath);
+      if (!rootCopy.ok || !rootCopy.rel) {
+        return {
+          ...base,
+          ok: false,
+          cancelled,
+          message: rootCopy.message || "复制文件夹到程序目录失败",
+        };
+      }
+    }
+
     if (fileItems.length > 0) {
       const r = await copyFilesToLibrary(
         fileItems.map((it) => it.path),
-        folderPath
+        copyBase
       );
 
       // ⚠️ 超过 MAX_COPY_FILES（5000）时后端会**静默截断**：只复制前 5000 个，
@@ -426,7 +475,7 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
     //    文件批拷），映射失败时**才退回真的复制**，行为不变。
     const dirPaths = dirItems.map((d) => d.path);
     const mapped = dirPaths.length
-      ? await mapDirsToLibrary(folderPath, dirPaths)
+      ? await mapDirsToLibrary(copyBase, dirPaths)
       : { ok: false, items: {}, message: "" };
 
     for (const card of dirItems) {
