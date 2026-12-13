@@ -3,6 +3,7 @@
 import { createContext, useContext, useState, ReactNode, useEffect, useRef, useCallback, useMemo } from "react";
 import { useColorMode } from "@chakra-ui/react";
 import { store } from "@/lib/store";
+import { native } from "@/lib/native-bridge";
 
 type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "mr";
 
@@ -188,6 +189,85 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           persistDelete("liquid-glass-enhanced");
         }
 
+        // ── 背景资源存在性校验（自愈 + 回退）────────────────────────────
+        // dynamic-bg-video / custom-bg-images 存的是「复制进项目根 backgrounds/
+        // 时的**绝对路径**」。项目文件夹改名 / 搬动 / 从旧项目继承设置后，这些
+        // 绝对路径会悬空 —— 前端只拿文件名走 /user-backgrounds/* 路由，文件不在
+        // 当前项目的 backgrounds/ 里就 404，表现为「背景无声消失」。
+        // （2026-12-13 实测：设置里留着已删除的旧项目 NexBox 的视频路径，
+        //   无论 exe 还是 启动.py 启动背景都是黑的，用户只能删掉重新上传。）
+        //
+        // 这里把所有资源一次性交给后端校验（resolve_background_assets）：
+        //   · backgrounds/ 里还有同名文件 → 自愈：写回新路径（项目改名后自动接上）
+        //   · 彻底丢了 → 清掉该设置；动态/图片背景丢失时回退预设壁纸，
+        //     绝不再无声黑屏。写盘走统一的 persist（250ms 合并），只在校验结果
+        //     有变化时才落盘，避免每次启动都写 设置.json。
+        let effectiveVideo = typeof savedDynamicVideo === "string" && savedDynamicVideo ? savedDynamicVideo : null;
+        let effectiveImages: string[] | null = null;
+        let videoMissing = false;
+        const storedToCheck: string[] = [];
+        if (effectiveVideo) storedToCheck.push(effectiveVideo);
+        if (savedImages && Array.isArray(savedImages)) {
+          for (const img of savedImages) {
+            if (typeof img === "string" && img) storedToCheck.push(img);
+          }
+        }
+        if (storedToCheck.length > 0) {
+          try {
+            const r = await native.call<{
+              ok: boolean;
+              results: Array<{ stored: string; exists: boolean; path: string | null; healed: boolean }>;
+            }>("resolve_background_assets", storedToCheck);
+            if (r?.ok && Array.isArray(r.results)) {
+              const byStored = new Map(r.results.map((it) => [it.stored, it]));
+
+              // 视频：丢了清设置；同名自愈则写回新路径
+              if (effectiveVideo) {
+                const res = byStored.get(effectiveVideo);
+                if (!res || !res.exists) {
+                  effectiveVideo = null;
+                  videoMissing = true;
+                  persistDelete("dynamic-bg-video");
+                } else if (res.healed && res.path) {
+                  effectiveVideo = res.path;
+                  persist("dynamic-bg-video", res.path);
+                }
+              }
+
+              // 图片列表：过滤丢失项、替换自愈项；列表有变化才写盘
+              if (savedImages && Array.isArray(savedImages)) {
+                const next: string[] = [];
+                let changed = false;
+                for (const img of savedImages) {
+                  if (typeof img !== "string" || !img) {
+                    changed = true; // 脏数据直接剔除
+                    continue;
+                  }
+                  const res = byStored.get(img);
+                  if (res && !res.exists) {
+                    changed = true;
+                    continue;
+                  }
+                  const finalImg = res?.healed && res.path ? res.path : img;
+                  next.push(finalImg);
+                  if (finalImg !== img) changed = true;
+                }
+                effectiveImages = next;
+                if (changed) {
+                  if (next.length > 0) persist("custom-bg-images", next);
+                  else persistDelete("custom-bg-images");
+                }
+              }
+            }
+          } catch (e) {
+            // 校验失败（无后端/接口异常）就按原值继续，绝不因为校验挡住启动
+            console.warn("[背景] 资源存在性校验失败（按原值继续）：", e);
+          }
+        }
+        // 图片模式但图片全丢了：同样回退预设壁纸
+        const imagesMissing =
+          Array.isArray(savedImages) && savedImages.length > 0 && !!effectiveImages && effectiveImages.length === 0;
+
         // 检测是否首次启动
         if (!hasLaunched) {
           // 首次启动默认启用预设背景和自动轮播，并直接持久化
@@ -205,7 +285,14 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         } else {
           // 非首次启动，加载保存的设置
           if (savedMode && ["none", "preset", "image", "dynamic", "mr"].includes(savedMode)) {
-            setBackgroundMode(savedMode as BackgroundMode);
+            if ((savedMode === "dynamic" && videoMissing) || (savedMode === "image" && imagesMissing)) {
+              // 动态视频 / 自定义图片已全部丢失：回退预设壁纸，而不是无声黑屏。
+              // 回退要写盘 —— 不然下次启动又会走一遍「加载悬空模式 → 回退」的循环。
+              setBackgroundMode("preset");
+              persist("background-mode", "preset");
+            } else {
+              setBackgroundMode(savedMode as BackgroundMode);
+            }
           }
           if (savedActivePreset !== null && savedActivePreset !== undefined) {
             setActivePresetIndex(savedActivePreset);
@@ -215,14 +302,27 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           }
         }
 
-        if (savedImages && Array.isArray(savedImages)) {
-          setCustomBgImages(savedImages);
+        if (effectiveImages) {
+          // 用校验/自愈后的图片列表（丢失项已剔除、悬空路径已改写）
+          setCustomBgImages(effectiveImages);
+          // 选中索引越界（丢失项被过滤后列表变短）就收敛到最后一张，并写回
+          if (
+            savedActiveIndex !== null &&
+            savedActiveIndex !== undefined &&
+            savedActiveIndex >= effectiveImages.length
+          ) {
+            const clamped = Math.max(0, effectiveImages.length - 1);
+            setActiveBgIndex(clamped);
+            persist("active-bg-index", clamped);
+          }
+        } else {
+          setCustomBgImages([]);
         }
-        if (savedActiveIndex !== null && savedActiveIndex !== undefined) {
+        if (savedActiveIndex !== null && savedActiveIndex !== undefined && !effectiveImages) {
           setActiveBgIndex(savedActiveIndex);
         }
-        if (savedDynamicVideo) {
-          setDynamicBgVideo(savedDynamicVideo);
+        if (effectiveVideo) {
+          setDynamicBgVideo(effectiveVideo);
         }
         // 玻璃质感：优先读新的 glass-style；旧版只有 liquid-glass-enabled 布尔值，做一次迁移
         if (savedGlassStyle === "off" || savedGlassStyle === "liquid" || savedGlassStyle === "frost") {

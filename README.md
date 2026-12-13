@@ -2,16 +2,8 @@
 
 一个 Windows 桌面「程序启动器」：把常用的程序、图片、视频收进自己的分页卡片里，点一下就打开。
 
-**语言 / Language**：**简体中文** | [English](README.en.md)
-
-## 来源说明（重要）
-
-- **界面与动画**：直接取自开源项目 [NexBox](https://github.com/MuLiuSaMa/NexBox)（GPL-3.0），
-  在其基础上把与「启动器」无关的功能页面整体删除，只保留并改造成 **主页 + 设置** 的骨架。
-- **程序逻辑**：分页/卡片的数据模型、文件复制与备份、目录扫描与刷新、退出行为、开机自启等
-  **均为本项目自行实现**；后端由原版的 Rust/Tauri 换成了 **Python + pywebview**。
-- 因为界面部分源自 GPL-3.0 项目，**本项目同样以 GPL-3.0 发布**（见 [LICENSE](./LICENSE)）。
-  再次分发或修改后发布时，请保留同样的开源协议与来源声明。
+界面与动画移植自开源项目 [NexBox](https://github.com/MuLiuSaMa/NexBox)（GPL-3.0），
+后端从 Rust/Tauri 换成了 **Python + pywebview**，并裁剪成 **主页 + 设置** 两个分页。
 
 - 完整使用方式 → [`使用说明.md`](./使用说明.md)
 - 改代码前必读的坑 → [`维护文档.md`](./维护文档.md)
@@ -76,8 +68,8 @@
 
 ### 随拷随用
 
-复制进 `library/` 的条目存**相对路径**，整个程序文件夹搬到哪台电脑、哪个盘都能打开；
-原文件删掉也不影响。快捷方式（`.lnk`）复制时会先展开成它真正指向的文件再复制。
+复制进 `library/` 的条目存**相对路径**，整个 `ZerayUI-NexBox` 文件夹搬到哪台电脑、哪个盘都能打开；
+原文件删掉也不影响。快捷方式（`.lnk`）不复制 —— 它指向绝对目标，复制走位就废了。
 
 **已经建好的引用卡想改成副本？** 卡片 ⋮ 菜单 → **「复制进程序目录」**。
 转换后 `path` 指向副本、`copied: true`、`originalPath` 留档，
@@ -88,13 +80,7 @@
 > 两套路径对不上，会把副本卡全判成"目录里没了"然后删掉。
 
 > 卡片数据在 `程序列表.json`，主题/壁纸/问候语/导航顺序等设置在 `设置.json`，两者都在项目根、
-> 都跟着文件夹走（`localStorage` 只做首帧缓存，不是权威）。
-
-> **关于「打开后看到旧数据」**：WebView 的 localStorage 固定在系统目录
-> `%LOCALAPPDATA%\ZerayUI\EBWebView`，**同一台电脑上的多个副本会共用它**。
-> 如果你之前运行过同名的 ZerayUI，这里会残留旧主题 / 最近使用，首次打开本包可能被读回来。
-> 全新电脑不会有这个问题。想在本机从零体验，先关掉所有 ZerayUI 窗口，
-> 删除 `%LOCALAPPDATA%\ZerayUI` 目录再启动即可（注意：这会清掉那个旧实例的设置）。
+> 都跟着文件夹走（`localStorage` 只做首帧缓存，不是权威）。见 [`维护文档.md`](./维护文档.md) 的「设置存哪」一节。
 
 ---
 
@@ -126,26 +112,18 @@ python 启动.py
 ## 目录结构（关键部分）
 
 ```
-ZerayUI/
-├─ main.py                    ← pywebview 窗口 + js_api + 本地静态服务（含 SPA 回退、文件路由）
+ZerayUI-NexBox/
+├─ main.py                    ← pywebview 窗口 + js_api + 本地静态服务（含 SPA 回退、三个文件路由）
 ├─ 启动.py                    ← 智能启动器（依赖检查 / 按需构建 / 开窗口）
-├─ 安装依赖.py                ← 一键装 pywebview / Pillow（自动选国内镜像）
-├─ shortcuts.py               ← .lnk 快捷方式解析（MS-SHLLINK）
-├─ reflect.py                 ← 目录扫描 / 差异对比 / 刷新
-├─ thumbnails.py              ← 缩略图生成（图片 / 视频首帧 / 系统图标）
 ├─ src/
 │  ├─ App.tsx                 ← 路由：首页常驻 + /settings
-│  ├─ pages/HomePage.tsx      ← 签名 + 提权 + 分页标签 + 卡片网格 + 按钮
-│  ├─ pages/SettingsPage.tsx  ← 设置外壳（通用 / 外观 / 高级 / 批量 / 关于）
+│  ├─ pages/HomePage.tsx      ← 签名 + 提权 + 分页标签 + 卡片网格 + 四个按钮
+│  ├─ pages/SettingsPage.tsx  ← 设置外壳（通用 / 外观 / 高级 / 关于）
 │  ├─ pages/AdvancedPage.tsx  ← 高级分页（启动器选项 / 置顶 / 节约内存）
-│  ├─ pages/BatchPage.tsx     ← 批量复制队列
 │  ├─ components/home/        ← 卡片、图标库、各种弹窗、内置查看器
 │  ├─ lib/launchers.ts        ← 分页与卡片的数据模型 + 读写（落盘到 程序列表.json）
 │  └─ lib/native-bridge.ts    ← 所有 window.pywebview.api 调用的统一封装
-├─ public/                    ← 预设壁纸 / 字体 / Logo（随构建进 dist）
 ├─ 程序列表.json               ← 分页和卡片（首次保存后生成，记事本可读写）
-├─ 设置.json                   ← 主题 / 壁纸 / 问候语等（首次保存后生成）
-├─ 窗口设置.json               ← 关闭行为
 ├─ library/                   ← 复制进来的程序 / 目录 / 文件
 └─ icons/                     ← 卡片图标（自定义的、从 exe 抽出来的）
 ```
@@ -154,7 +132,7 @@ ZerayUI/
 
 ## 和原版 NexBox 的区别
 
-下面是已经**从代码里删除**的功能（不是隐藏），因为与「启动器」无关：
+下面这些都是**代码已删除**，不是藏起来了：
 
 | 已删除 | 原因 |
 | --- | --- |
@@ -184,5 +162,4 @@ python -m py_compile main.py 启动.py
 
 ## 许可证
 
-本项目以 **GPL-3.0** 发布，见 [LICENSE](./LICENSE)。
-界面部分源自 [NexBox](https://github.com/MuLiuSaMa/NexBox)（同样 GPL-3.0）。
+见 [LICENSE](./LICENSE)。

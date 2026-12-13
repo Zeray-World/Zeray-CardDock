@@ -501,9 +501,8 @@ def main() -> int:
     title("全部完成")
     say("  下一步：双击 `启动.py` 打开 ZerayUI。")
     say("")
-    say("  如果启动时报错，日志在：")
-    log_dir = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "ZerayUI"
-    say(f"      {log_dir / 'main.log'}")
+    say("  如果启动时报错，日志在（便携版：就在程序根目录）：")
+    say(f"      {Path(__file__).resolve().parent / 'main.log'}")
     return 0
 
 

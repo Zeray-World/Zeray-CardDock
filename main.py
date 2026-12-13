@@ -91,24 +91,74 @@ _COPY_PROGRESS_LOCK = threading.Lock()
 def webview_storage_path() -> str:
     """本程序专属的 WebView2 数据目录（localStorage / 会话就存这里）。
 
-    为什么必须显式指定：
+    ⭐ 便携版规则：**永远放在项目根 `.webview_data/`** —— 整个文件夹拷到哪里，
+    设置就带到哪里，同一台电脑上放两份程序也互不串数据。
+
+    以前放在 %LOCALAPPDATA%\\ZerayUI，有两个问题：
+      · 不便携：换电脑 / 换目录 / 重新解压后，只存 localStorage 的设置
+        （导航顺序、侧栏标签、启动页、语言缓存等）全部重置；
+      · 会串数据：同一台电脑放两份程序（如旧的 NexBox 和新的分类管理），
+        两份共用同一个 LOCALAPPDATA 目录，localStorage 互相覆盖。
+
+    为什么必须显式指定（private_mode=False + 固定目录）：
     pywebview 的 private_mode 默认是 True（见 webview/_state），此时
     winforms.init_storage() 会把 UserDataFolder 设成一个**临时目录**
     （tempfile.TemporaryDirectory），程序一退出就没了。前端把主题、语言、
     关闭行为等设置全存在 localStorage，于是每次重启
     全部丢失——表现为「设置点了保存，重启又变回默认」。
-    所以这里显式 private_mode=False + 固定的专属目录。
+
+    老版本数据的迁移见 _migrate_webview_data()（只搬一次，失败不影响主流程）。
     """
-    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
-    if base:
-        path = Path(base) / "ZerayUI"
-    else:  # 极端环境下取不到标准目录，退回程序目录下的隐藏目录
-        path = APP_DIR / ".webview_data"
     try:
+        path = APP_DIR / ".webview_data"
         path.mkdir(parents=True, exist_ok=True)
     except OSError:
-        pass
+        # 极端环境（程序目录只读 / 权限不足）才退回用户目录：便携性让位于可用性
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
+        path = (Path(base) / "ZerayUI") if base else (APP_DIR / ".webview_data_fallback")
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return str(path)
+    _migrate_webview_data(path)
     return str(path)
+
+
+def _migrate_webview_data(new_dir: Path) -> None:
+    """把老版本放在 %LOCALAPPDATA%\\ZerayUI 的 WebView2 数据搬到项目根（只搬一次）。
+
+    为什么搬：localStorage 里除了设置镜像（权威在 设置.json），还存着导航顺序、
+    侧栏标签、启动页、闪屏 Logo 等只写 localStorage 的项，不搬的话升级后这些全重置。
+
+    安全性：
+      · 只在「根目录还没有 EBWebView」时搬，绝不覆盖根目录已有的数据；
+      · 只复制不删除 —— 旧目录原样保留，用户想删自己删；
+      · 任何失败只记日志，绝不影响主流程（localStorage 本来就只是镜像）。
+    """
+    marker = new_dir / ".migrated_from_localappdata"
+    if marker.exists():
+        return
+    try:
+        marker.touch()
+    except OSError:
+        pass
+    base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA") or ""
+    if not base:
+        return
+    old_dir = Path(base) / "ZerayUI" / "EBWebView"
+    if not old_dir.is_dir():
+        return
+    target = new_dir / "EBWebView"
+    if target.exists():
+        # 根目录已经有自己的数据：不覆盖，保持现状
+        return
+    try:
+        shutil.copytree(old_dir, target, dirs_exist_ok=True)
+        log(f"[数据] 已把旧 WebView2 数据迁移到 {target}（localStorage 设置随项目走）")
+    except OSError as exc:
+        # 迁移失败不影响主流程：localStorage 只是镜像，权威在项目根 设置.json
+        log(f"[数据] WebView2 数据迁移失败（不影响 设置.json，可忽略）：{exc}")
 # 前端把「关闭行为」写到这里，Python 端启动时读一次
 WINDOW_PREFS_FILE = APP_DIR / "窗口设置.json"
 
@@ -865,8 +915,15 @@ mimetypes.add_type("application/javascript", ".js")
 mimetypes.add_type("text/css", ".css")
 
 
+# 后端日志固定放项目根：便携版的一部分（整个文件夹拷走，日志也跟着走）。
+# 以前放 %LOCALAPPDATA%\ZerayUI\main.log，用户既难找到也不便携；
+# ⚠️ 故意不依赖 webview_storage_path()：迁移/取存储目录的过程中也要能记日志，
+#    耦合在一起会在启动早期互相递归。
+LOG_FILE = APP_DIR / "main.log"
+
+
 def log(msg: str) -> None:
-    """打印日志，同时追加到 %LOCALAPPDATA%\\ZerayUI\\main.log。
+    """打印日志，同时追加到项目根 main.log。
 
     为什么要落文件：窗口启动后 stdout 就看不到了（双击启动时连控制台都没有），
     用户报「点了没反应」这类问题时，唯一能定位的依据就是后端有没有收到调用。
@@ -874,14 +931,11 @@ def log(msg: str) -> None:
     """
     print(msg, flush=True)
     try:
-        log_dir = Path(webview_storage_path())
-        log_dir.mkdir(parents=True, exist_ok=True)
-        log_file = log_dir / "main.log"
         # 简单滚动：超过 1MB 就只保留最近的部分
-        if log_file.exists() and log_file.stat().st_size > 1024 * 1024:
-            tail = log_file.read_text(encoding="utf-8", errors="replace")[-200_000:]
-            log_file.write_text(tail, encoding="utf-8")
-        with log_file.open("a", encoding="utf-8") as f:
+        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1024 * 1024:
+            tail = LOG_FILE.read_text(encoding="utf-8", errors="replace")[-200_000:]
+            LOG_FILE.write_text(tail, encoding="utf-8")
+        with LOG_FILE.open("a", encoding="utf-8") as f:
             f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg + "\n")
     except Exception:
         # 写日志失败绝不能影响主流程
@@ -1380,7 +1434,7 @@ class Api:
 
     # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
     # 为什么要放在根目录：
-    #   localStorage 存在 WebView2 的数据目录里（%LOCALAPPDATA%\ZerayUI\EBWebView\...），
+    #   localStorage 存在 WebView2 的数据目录里（项目根 .webview_data\EBWebView\...），
     #   那是个多层嵌套的 leveldb 二进制文件，用户既看不见也搬不走；
     #   而「设置」和「我的程序」是用户最想自己掌控的数据 —— 放在项目根目录就能
     #   直接看、直接备份、直接拷到另一台机器。
@@ -1895,6 +1949,74 @@ class Api:
         except OSError as exc:
             log(f"[背景] 删除失败：{exc}")
             return {"ok": False, "message": f"删除失败：{exc}"}
+
+    def resolve_background_assets(self, stored_list=None) -> dict:
+        """批量校验背景资源（图片/视频）是否真实存在，悬空路径尽力自愈。
+
+        背景：dynamic-bg-video / custom-bg-images 存的是「复制进项目根 backgrounds/
+        时的**绝对路径**」。项目文件夹改名 / 搬动 / 从旧项目继承设置之后，这些绝对
+        路径会悬空 —— 前端只拿文件名走 /user-backgrounds/* 路由，文件不在当前项目
+        的 backgrounds/ 里就 404，表现为「背景无声消失」。
+        （2026-12-13 实测：设置.json 里留着已删除的
+         ZerayUI-NexBox\\backgrounds\\Win11Pro_*.mp4，不管 exe 还是 启动.py
+         启动背景都是黑的，用户只能删掉重新上传。）
+
+        返回 {"ok", "results": [{stored, exists, path, healed}]}：
+          · data:URL / http(s)/blob/file: / /backgrounds/presetN.webp → 天然有效
+            （builtin=True，前端不用转换也不用写回）
+          · 本地路径存在 → exists=True，path=原路径
+          · 本地路径不存在 → 拿 basename 到项目根 backgrounds/ 里找**同名文件**
+            （自愈）：找到返回新绝对路径（healed=True，前端应把新路径写回设置）
+          · 找不到 → exists=False，前端清掉该项；动态背景丢失时回退预设壁纸
+
+        安全：basename 查找严格限定在 _user_backgrounds_dir() 内，绝不返回目录
+        之外的路径；这里只读不写，不会动用户的任何文件。
+        """
+        if not isinstance(stored_list, list):
+            stored_list = []
+
+        bg_files: dict[str, Path] = {}
+        try:
+            bg_dir = _user_backgrounds_dir().resolve()
+            if bg_dir.is_dir():
+                for f in bg_dir.iterdir():
+                    if f.is_file():
+                        # setdefault：同名多文件时保留第一个（Windows 不区分大小写，统一小写比较）
+                        bg_files.setdefault(f.name.lower(), f)
+        except OSError as exc:
+            log(f"[背景] backgrounds 目录不可用，跳过自愈：{exc}")
+
+        results: list[dict] = []
+        for raw in stored_list:
+            item: dict = {"stored": raw, "exists": False, "path": None, "healed": False, "builtin": False}
+            results.append(item)
+            if not isinstance(raw, str) or not raw.strip():
+                continue
+            s = raw.strip()
+            if s.startswith(("data:", "http://", "https://", "blob:", "file:", "/backgrounds/")):
+                item["exists"] = True
+                item["builtin"] = True
+                continue
+            try:
+                p = Path(s)
+                if p.exists():
+                    item["exists"] = True
+                    item["path"] = str(p)
+                    continue
+            except (OSError, ValueError):
+                p = None  # 解析失败就当纯文本处理，下面用 basename 兜底
+            # 路径悬空：尝试用项目 backgrounds/ 里的同名文件自愈
+            # （basename 直接对字符串切，与 Path(s).name 等价，且不怕 Path 构造失败）
+            name = s.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] if s else ""
+            hit = bg_files.get(name.lower()) if name else None
+            if hit is not None:
+                item["exists"] = True
+                item["healed"] = True
+                item["path"] = str(hit)
+                log(f"[背景] 悬空路径已自愈：{s} -> {hit}")
+            else:
+                log(f"[背景] 背景文件已丢失（将回退）：{s}")
+        return {"ok": True, "results": results}
 
     # ---- 基础窗口操作 -------------------------------------------------
     def minimize(self) -> bool:
@@ -4424,7 +4546,7 @@ class Api:
         用户点了「+ 添加」→ 选目录 → 选入口 → 建卡片 这一整条链路，
         出问题时**唯一能定位的依据**就是每一步实际传了什么参数。
 
-        所以前端在关键节点调这个方法，后端统一落到 `%LOCALAPPDATA%\\ZerayUI\\main.log`，
+        所以前端在关键节点调这个方法，后端统一落到项目根 `main.log`，
         和已有的 `[文件库]` / `[启动器]` 日志混在一起按时间排序 ——
         一个文件就能看到「前端说要干什么 → 后端收到什么 → 后端返回什么」。
 

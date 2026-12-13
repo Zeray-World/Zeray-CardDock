@@ -23,6 +23,15 @@ backgrounds/*
 !backgrounds/.gitkeep
 backups/
 
+# ── 便携版运行时数据（v1.1.0 起）────────────────
+# WebView2 数据（localStorage）在根 .webview_data/，日志在根 main.log，
+# 都随程序目录走，不进仓库。
+.webview_data/
+启动-需PY.exe
+源码备份_*/
+*.bad_*
+*.prev_*.json
+
 # ── 系统 / 编辑器 ────────────────────────────────
 desktop.ini
 Thumbs.db
