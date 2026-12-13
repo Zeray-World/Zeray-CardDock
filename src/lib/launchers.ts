@@ -801,6 +801,14 @@ export const REFRESH_INTERVAL_OPTIONS: Array<{ value: number; label: string }> =
   { value: 180, label: "每 3 小时" },
 ];
 
+/** 备份压缩格式（和 native-bridge 的 BackupArchiveFormat 保持同一套取值） */
+export type BackupFormat = "zip" | "7z";
+
+/** 收起非法的格式值：只认 zip / 7z，其它一律回落到 zip */
+export function normalizeBackupFormat(v: unknown): BackupFormat {
+  return v === "7z" ? "7z" : "zip";
+}
+
 export interface LauncherPrefs {
   /** system = 交给系统默认程序；internal = 用程序内置查看器 */
   fileOpenMode: FileOpenMode;
@@ -812,6 +820,15 @@ export interface LauncherPrefs {
   compactThreshold: number;
   /** 删除 / 重定向时自动留一份备份（可在 设置→高级 里一键回滚） */
   autoBackup: boolean;
+  /**
+   * 备份压缩：开启后每次备份先用压缩工具打包成 zip / 7z，压缩成功才删源文件。
+   *
+   * 为什么默认关：压缩几 GB 的游戏目录要几十秒甚至几分钟，
+   * 而原来的「移动到 backups/」是同卷重命名、毫秒级。让需要省空间的人自己开。
+   */
+  backupCompress: boolean;
+  /** 备份压缩格式（只在 backupCompress 开启时生效） */
+  backupFormat: BackupFormat;
   /**
    * 自动刷新间隔（分钟）。默认 5 分钟；0 = 从不自动刷新，只让用户点手动按钮。
    *
@@ -849,6 +866,9 @@ export const DEFAULT_PREFS: LauncherPrefs = {
   // 100 张是个经验值：再少就动不动整页变紧凑，再多就早该切了
   compactThreshold: 100,
   autoBackup: true,
+  // 默认不压缩：同卷移动是毫秒级，压缩要牺牲时间换空间，交给用户自己选
+  backupCompress: false,
+  backupFormat: "zip",
   // 用户明确要求：默认 5 分钟刷新一次
   refreshIntervalMin: 5,
   bigDirWarnThreshold: 200,
@@ -862,6 +882,8 @@ const COPY_ON_ADD_STORE = "launcher_copy_on_add";
 const AUTO_COMPACT_STORE = "launcher_auto_compact";
 const COMPACT_THRESHOLD_STORE = "launcher_compact_threshold";
 const AUTO_BACKUP_STORE = "launcher_auto_backup";
+const BACKUP_COMPRESS_STORE = "launcher_backup_compress";
+const BACKUP_FORMAT_STORE = "launcher_backup_format";
 const REFRESH_INTERVAL_STORE = "launcher_refresh_interval";
 const BIG_DIR_WARN_STORE = "launcher_big_dir_warn";
 const BIG_DIR_HARD_STORE = "launcher_big_dir_hard";
@@ -939,6 +961,8 @@ export function readPrefsSync(): LauncherPrefs {
       autoCompact: o.autoCompact === true,
       compactThreshold: normalizeCompactThreshold(o.compactThreshold),
       autoBackup: o.autoBackup === true,
+      backupCompress: o.backupCompress === true,
+      backupFormat: normalizeBackupFormat(o.backupFormat),
       refreshIntervalMin: normalizeRefreshInterval(o.refreshIntervalMin),
       bigDirWarnThreshold:
         typeof o.bigDirWarnThreshold === "number"
@@ -965,6 +989,8 @@ export async function loadPrefs(): Promise<LauncherPrefs> {
     const autoCompact = await store.get<boolean>(AUTO_COMPACT_STORE);
     const threshold = await store.get<number>(COMPACT_THRESHOLD_STORE);
     const autoBackup = await store.get<boolean>(AUTO_BACKUP_STORE);
+    const backupCompress = await store.get<boolean>(BACKUP_COMPRESS_STORE);
+    const backupFormat = await store.get<string>(BACKUP_FORMAT_STORE);
     const refreshInterval = await store.get<number>(REFRESH_INTERVAL_STORE);
     const bigWarn = await store.get<number>(BIG_DIR_WARN_STORE);
     const bigHard = await store.get<number>(BIG_DIR_HARD_STORE);
@@ -980,6 +1006,12 @@ export async function loadPrefs(): Promise<LauncherPrefs> {
           ? normalizeCompactThreshold(threshold)
           : mirror.compactThreshold,
       autoBackup: typeof autoBackup === "boolean" ? autoBackup : mirror.autoBackup,
+      backupCompress:
+        typeof backupCompress === "boolean" ? backupCompress : mirror.backupCompress,
+      backupFormat:
+        backupFormat === "zip" || backupFormat === "7z"
+          ? backupFormat
+          : mirror.backupFormat,
       refreshIntervalMin:
         typeof refreshInterval === "number"
           ? normalizeRefreshInterval(refreshInterval)
@@ -1009,6 +1041,7 @@ export async function savePrefs(prefs: LauncherPrefs): Promise<void> {
     compactThreshold: normalizeCompactThreshold(prefs.compactThreshold),
     refreshIntervalMin: normalizeRefreshInterval(prefs.refreshIntervalMin),
     iconRules: normalizeIconRules(prefs.iconRules),
+    backupFormat: normalizeBackupFormat(prefs.backupFormat),
   };
   try {
     await store.set(FILE_OPEN_MODE_STORE, safe.fileOpenMode);
@@ -1016,6 +1049,8 @@ export async function savePrefs(prefs: LauncherPrefs): Promise<void> {
     await store.set(AUTO_COMPACT_STORE, safe.autoCompact);
     await store.set(COMPACT_THRESHOLD_STORE, safe.compactThreshold);
     await store.set(AUTO_BACKUP_STORE, safe.autoBackup);
+    await store.set(BACKUP_COMPRESS_STORE, safe.backupCompress);
+    await store.set(BACKUP_FORMAT_STORE, safe.backupFormat);
     await store.set(REFRESH_INTERVAL_STORE, safe.refreshIntervalMin);
     await store.set(BIG_DIR_WARN_STORE, safe.bigDirWarnThreshold);
     await store.set(BIG_DIR_HARD_STORE, safe.bigDirHardThreshold);

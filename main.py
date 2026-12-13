@@ -29,6 +29,7 @@ import argparse
 import ctypes
 import functools
 import http.server
+import importlib.util
 import json
 import mimetypes
 import os
@@ -39,6 +40,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 # Windows 控制台默认 GBK，中文提示会乱码，强制切到 UTF-8
@@ -461,6 +463,256 @@ def _move_with_progress(src: Path, dst: Path, label: str = "") -> None:
         except OSError:
             pass
         raise
+
+
+# ---- 备份压缩（zip / 7z）---------------------------------------------------
+#
+# 设计原则：
+#   1. **先找系统里的压缩工具**（7-Zip / Bandizip），找不到才退回第三方库 py7zr；
+#      zip 用 Python 标准库就够，不需要装任何东西。
+#   2. 找不到就**明确告诉用户**（设置页给出安装按钮），绝不静默把备份降级成
+#      不压缩 —— 用户以为开了压缩、实际没有，是最难排查的那种"功能没生效"。
+#   3. 压缩完成之后才删源文件。压缩失败时源文件必须原封不动（宁可备份失败，
+#      也不能把用户的东西弄丢）。
+
+
+def _env_file(var: str, *parts: str) -> Path | None:
+    """拼一个环境变量目录下的文件路径；环境变量不存在时返回 None。"""
+    base = os.environ.get(var) or ""
+    if not base:
+        return None
+    try:
+        return Path(base).joinpath(*parts)
+    except (OSError, ValueError):
+        return None
+
+
+def _first_existing_file(cands: list[Path | None]) -> str:
+    for p in cands:
+        if p is None:
+            continue
+        try:
+            if p.is_file():
+                return str(p)
+        except OSError:
+            continue
+    return ""
+
+
+def _first_on_path(names: list[str]) -> str:
+    for n in names:
+        try:
+            p = shutil.which(n)
+        except OSError:
+            p = None
+        if p:
+            return p
+    return ""
+
+
+def _find_7z_tool() -> dict:
+    """找一个能读写 7z 的后端。
+
+    返回 {ok, kind, tool, label, message}
+      kind = "7z"       7-Zip 命令行（7z.exe / 7za / 7zz）
+      kind = "bandizip" Bandizip 的 bz.exe
+      kind = "py7zr"    第三方 Python 库（需要在设置里点按钮安装）
+    """
+    seven = _first_existing_file(
+        [
+            _env_file("ProgramW6432", "7-Zip", "7z.exe"),
+            _env_file("ProgramFiles", "7-Zip", "7z.exe"),
+            _env_file("ProgramFiles(x86)", "7-Zip", "7z.exe"),
+            _env_file("LOCALAPPDATA", "Programs", "7-Zip", "7z.exe"),
+        ]
+    ) or _first_on_path(["7z", "7za", "7zz"])
+    if seven:
+        return {"ok": True, "kind": "7z", "tool": seven, "label": "7-Zip", "message": ""}
+
+    bz = _first_existing_file(
+        [
+            _env_file("ProgramW6432", "Bandizip", "bz.exe"),
+            _env_file("ProgramFiles", "Bandizip", "bz.exe"),
+            _env_file("ProgramFiles(x86)", "Bandizip", "bz.exe"),
+            _env_file("LOCALAPPDATA", "Bandizip", "bz.exe"),
+        ]
+    ) or _first_on_path(["bz", "bandizip"])
+    if bz:
+        return {"ok": True, "kind": "bandizip", "tool": bz, "label": "Bandizip", "message": ""}
+
+    try:
+        if importlib.util.find_spec("py7zr") is not None:
+            return {
+                "ok": True,
+                "kind": "py7zr",
+                "tool": "",
+                "label": "py7zr（第三方库）",
+                "message": "",
+            }
+    except (ImportError, ValueError):
+        pass
+
+    return {
+        "ok": False,
+        "kind": "",
+        "tool": "",
+        "label": "",
+        "message": "没有找到可用的 7z 压缩工具（7-Zip / Bandizip / py7zr 都没有）",
+    }
+
+
+def _archive_backend_for(fmt: str) -> dict:
+    """某种格式对应的后端；zip 永远可用（标准库）。"""
+    if fmt == "zip":
+        return {"ok": True, "kind": "zipfile", "tool": "", "label": "Python 内置 zip", "message": ""}
+    return _find_7z_tool()
+
+
+def _archive_rel(p: Path, base: Path) -> str:
+    """归档内部路径统一用正斜杠（7-Zip / Bandizip / zipfile 都认）。"""
+    try:
+        return str(p.relative_to(base)).replace("\\", "/")
+    except ValueError:
+        return p.name
+
+
+def _walk_archive_entries(src: Path):
+    """遍历要归档的文件，产出 (绝对路径, 归档内相对路径)。
+
+    归档根就是源文件/目录**本身的名字** —— 和原来的备份目录结构一致
+    （backups/<id>/<原名>），还原时才能原样放回 library。
+    不跟随 junction / 符号链接目录，避免死循环。
+    """
+    base = src.parent
+    if src.is_dir():
+        for root, _dirs, files in os.walk(src):
+            rootp = Path(root)
+            for f in files:
+                fp = rootp / f
+                yield fp, _archive_rel(fp, base)
+    else:
+        yield src, src.name
+
+
+def _create_zip_archive(src: Path, arc: Path) -> None:
+    with zipfile.ZipFile(str(arc), "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+        if src.is_dir():
+            # 保留空目录条目：有些项目/游戏依赖空目录（logs、save 之类），
+            # 解压后少了它们会在启动时报错，而用户完全看不出是备份造成的。
+            base = src.parent
+            for root, dirs, files in os.walk(src):
+                rootp = Path(root)
+                if not dirs and not files:
+                    zf.writestr(_archive_rel(rootp, base).rstrip("/") + "/", "")
+                for f in files:
+                    fp = rootp / f
+                    try:
+                        zf.write(str(fp), _archive_rel(fp, base))
+                    except OSError as exc:
+                        # 单个文件被占用/消失不该让整份备份失败，但要留下日志
+                        log(f"[备份] 压缩跳过 {fp}：{exc}")
+        else:
+            zf.write(str(src), src.name)
+
+
+def _create_7z_py7zr(src: Path, arc: Path) -> None:
+    import py7zr  # 只有找到后端时才会走到这里
+
+    with py7zr.SevenZipFile(str(arc), "w") as zf:
+        for fp, rel in _walk_archive_entries(src):
+            try:
+                zf.write(str(fp), rel)
+            except OSError as exc:
+                log(f"[备份] 7z 跳过 {fp}：{exc}")
+
+
+def _create_7z_external(src: Path, arc: Path, tool: dict) -> None:
+    exe = str(tool.get("tool") or "")
+    if not exe:
+        raise OSError("7z 工具路径为空")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if tool.get("kind") == "bandizip":
+        # Bandizip 命令行：bz c -t:7z <archive> <相对 cwd 的路径>
+        args = [exe, "c", "-t:7z", "-y", str(arc), src.name]
+    else:
+        # 7-Zip 命令行：7z a -t7z <archive> <相对 cwd 的路径>
+        args = [exe, "a", "-t7z", "-y", str(arc), src.name]
+    proc = subprocess.run(
+        args,
+        cwd=str(src.parent),
+        capture_output=True,
+        creationflags=flags,
+    )
+    if proc.returncode != 0 or not arc.is_file():
+        raw = proc.stderr or proc.stdout or b""
+        try:
+            tail = raw.decode("utf-8", errors="replace").strip()
+        except Exception:
+            tail = ""
+        raise OSError(f"{tool.get('label') or '7z'} 返回 {proc.returncode}：{tail[-400:]}")
+
+
+def _create_archive(src: Path, arc: Path, fmt: str, tool: dict) -> None:
+    if fmt == "zip":
+        _create_zip_archive(src, arc)
+        return
+    kind = tool.get("kind")
+    if kind == "py7zr":
+        _create_7z_py7zr(src, arc)
+    else:
+        _create_7z_external(src, arc, tool)
+
+
+def _safe_extract_zip(arc: Path, dest: Path) -> None:
+    """解压 zip，拒绝越界条目（备份包理论上都是自己生成的，但不给坏包机会）。"""
+    dest_res = dest.resolve()
+    with zipfile.ZipFile(str(arc)) as zf:
+        for member in zf.infolist():
+            name = member.filename.replace("\\", "/")
+            parts = [p for p in name.split("/") if p not in ("", ".")]
+            if not parts or ".." in parts or name.startswith("/") or ":" in parts[0]:
+                raise OSError(f"压缩包里有不安全的路径：{member.filename}")
+            target = (dest / Path(*parts)).resolve()
+            if target != dest_res and dest_res not in target.parents:
+                raise OSError(f"压缩包里有不安全的路径：{member.filename}")
+        zf.extractall(str(dest))
+
+
+def _extract_archive(arc: Path, fmt: str, dest: Path) -> None:
+    """把备份压缩包解到 dest（还原时用）。"""
+    dest.mkdir(parents=True, exist_ok=True)
+    if fmt == "zip":
+        _safe_extract_zip(arc, dest)
+        return
+
+    tool = _find_7z_tool()
+    if not tool.get("ok"):
+        raise RuntimeError(
+            "没有找到可用的 7z 解压工具（7-Zip / Bandizip / py7zr 都没有），"
+            "请到 设置 → 高级 → 备份压缩 里安装第三方库后再还原"
+        )
+    kind = tool.get("kind")
+    if kind == "py7zr":
+        import py7zr
+
+        with py7zr.SevenZipFile(str(arc), "r") as zf:
+            zf.extractall(path=str(dest))
+        return
+
+    exe = str(tool.get("tool") or "")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+    if kind == "bandizip":
+        args = [exe, "x", "-y", f"-o:{dest}", str(arc)]
+    else:
+        args = [exe, "x", "-y", f"-o{dest}", str(arc)]
+    proc = subprocess.run(args, capture_output=True, creationflags=flags)
+    if proc.returncode != 0:
+        raw = proc.stderr or proc.stdout or b""
+        try:
+            tail = raw.decode("utf-8", errors="replace").strip()
+        except Exception:
+            tail = ""
+        raise OSError(f"{tool.get('label') or '7z'} 解压返回 {proc.returncode}：{tail[-400:]}")
 
 
 def _free_bytes(path: Path) -> int:
@@ -3751,12 +4003,16 @@ class Api:
         except OSError as exc:
             log(f"[备份] 写 meta 失败：{exc}")
 
-    def backup_path(self, source: str, reason: str, label: str = "") -> dict:
+    def backup_path(self, source: str, reason: str, label: str = "", archive: str = "none") -> dict:
         """把 library 里的一个文件 / 目录备份走（删除、重定向之前调用）。
 
-        返回 {"ok","id","dir","name","bytes","message"}
+        返回 {"ok","id","dir","name","bytes","message","archive","archiveFormat","archiveBytes"}
 
-        为什么用 move 而不是 copy：backups/ 和 library/ 都在程序根目录下，
+        archive:
+          "none"（默认）→ 直接 move 到 backups/（同卷重命名，最快）
+          "zip" / "7z"  → 先在备份目录里生成压缩包，**压缩成功后才删源**
+
+        为什么默认用 move 而不是 copy：backups/ 和 library/ 都在程序根目录下，
         **同一个卷** → move 是重命名，2GB 的游戏目录也是毫秒级。
         真拷一份 2GB 会让"删个卡片"变成等半分钟，用户肯定会以为程序卡死了。
         """
@@ -3830,6 +4086,86 @@ class Api:
 
             # 体积在**占位之后**再算：既不影响抢占名字，也不会白算一份
             size = _path_size(src)
+            src_kind = "dir" if src.is_dir() else "file"
+
+            # 用户开了「备份压缩」时走压缩分支：先出包，**成功之后才删源**
+            fmt = archive.strip().lower() if isinstance(archive, str) else ""
+            if fmt in ("zip", "7z"):
+                tool = _archive_backend_for(fmt)
+                if not tool.get("ok"):
+                    if claimed:
+                        shutil.rmtree(dest_dir, ignore_errors=True)
+                    return {
+                        "ok": False, "id": "", "dir": "", "name": "", "bytes": 0,
+                        "message": (tool.get("message") or "没有找到可用的压缩工具")
+                        + "，可以在 设置 → 高级 → 备份压缩 里点「安装第三方库」",
+                    }
+
+                inner_name = f"{_safe_file_name(src.name)}.{fmt}"
+                inner = dest_dir / inner_name
+                try:
+                    log(f"[备份] 开始压缩 {src} -> {inner_name}")
+                    _create_archive(src, inner, fmt, tool)
+                    if not inner.is_file() or inner.stat().st_size <= 0:
+                        raise OSError("压缩包没有生成成功")
+                except Exception as exc:  # noqa: BLE001
+                    log(f"[备份] 压缩失败 {src} -> {dest_dir}：{exc}")
+                    if claimed:
+                        shutil.rmtree(dest_dir, ignore_errors=True)
+                    return {
+                        "ok": False, "id": "", "dir": "", "name": "", "bytes": 0,
+                        "message": f"压缩备份失败：{exc}（原文件没有动）",
+                    }
+
+                # 压缩包已经落盘，这时才删源。删失败只记日志并提示用户手动清理，
+                # 备份本身是完整的，不能因为源被占用就把整份备份判成失败。
+                src_removed = True
+                try:
+                    if src_kind == "dir":
+                        shutil.rmtree(src)
+                    else:
+                        src.unlink()
+                except OSError as exc:
+                    src_removed = False
+                    log(f"[备份] 已压缩但清理源失败（备份完整，可手动删）：{exc}")
+
+                arc_bytes = inner.stat().st_size
+                self._backup_write_meta(
+                    dest_dir,
+                    {
+                        "id": dest_dir.name,
+                        "name": label or src.name,
+                        "originalName": src.name,
+                        "reason": reason,
+                        "createdAt": int(time.time() * 1000),
+                        "bytes": size,
+                        "kind": src_kind,
+                        "restoreRel": _rel_to_app(src),
+                        "archive": True,
+                        "archiveFormat": fmt,
+                        "archiveName": inner_name,
+                        "archiveBytes": arc_bytes,
+                        "archiveTool": tool.get("label") or fmt,
+                    },
+                )
+                log(
+                    f"[备份] 已压缩备份 {src} -> {inner}（原 {_human_bytes(size)} → "
+                    f"{_human_bytes(arc_bytes)}，{tool.get('label') or fmt}，原因：{reason}）"
+                )
+                return {
+                    "ok": True,
+                    "id": dest_dir.name,
+                    "dir": str(dest_dir),
+                    "name": label or src.name,
+                    "bytes": size,
+                    "archive": True,
+                    "archiveFormat": fmt,
+                    "archiveBytes": arc_bytes,
+                    "message": ""
+                    if src_removed
+                    else "压缩完成，但原文件没删掉（可能被占用），请手动清理",
+                }
+
             try:
                 # 内容统一落在备份目录里面（保留原名，还原时要用）
                 #
@@ -3924,6 +4260,11 @@ class Api:
                         "bytes": int(meta.get("bytes") or size),
                         "kind": str(meta.get("kind") or ("dir" if child.is_dir() else "file")),
                         "restoreRel": str(meta.get("restoreRel") or ""),
+                        # 压缩备份：界面上显示「zip · 3.2 MB」，还原时后端会自动解压
+                        "archive": bool(meta.get("archive")),
+                        "archiveFormat": str(meta.get("archiveFormat") or ""),
+                        "archiveBytes": int(meta.get("archiveBytes") or 0),
+                        "archiveTool": str(meta.get("archiveTool") or ""),
                     }
                 )
         except OSError as exc:
@@ -3967,10 +4308,34 @@ class Api:
             restore_rel = str(meta.get("restoreRel") or "")
             original_name = str(meta.get("originalName") or "")
 
-            # 备份目录里除了 backup.json 的那一项就是内容
+            # 压缩备份：备份目录里只有 backup.json + 一个压缩包，
+            # 内容要先解到临时目录，再按普通备份的方式放回 library。
+            extract_dir: Path | None = None
+            archive_file: Path | None = None
+            if meta.get("archive"):
+                arc_fmt = str(meta.get("archiveFormat") or "")
+                arc_name = str(meta.get("archiveName") or "")
+                if not arc_fmt or not arc_name:
+                    return {"ok": False, "path": "", "message": "备份信息不完整（缺少压缩格式）"}
+                archive_file = src_dir / arc_name
+                if not archive_file.is_file():
+                    return {"ok": False, "path": "", "message": "压缩包不存在（可能已损坏）"}
+                extract_dir = src_dir / "__restore_tmp"
+                try:
+                    if extract_dir.exists():
+                        shutil.rmtree(extract_dir, ignore_errors=True)
+                    log(f"[备份] 开始解压 {arc_name}（{arc_fmt}）")
+                    _extract_archive(archive_file, arc_fmt, extract_dir)
+                except Exception as exc:  # noqa: BLE001
+                    shutil.rmtree(extract_dir, ignore_errors=True)
+                    log(f"[备份] 解压失败 {archive_file}：{exc}")
+                    return {"ok": False, "path": "", "message": f"解压失败：{exc}"}
+
+            # 备份目录里除了 backup.json 的那一项就是内容（压缩备份里是解压出来的那一项）
             content: Path | None = None
             try:
-                for child in src_dir.iterdir():
+                scan_dir = extract_dir if extract_dir is not None else src_dir
+                for child in scan_dir.iterdir():
                     if child.name == "backup.json":
                         continue
                     content = child
@@ -4026,6 +4391,12 @@ class Api:
             #    用户手动往备份目录里多放了一份文件时，那份会被静默删掉。
             try:
                 meta_file.unlink(missing_ok=True)
+                # 压缩备份：解压临时目录 + 压缩包本体一起清掉
+                # （内容已经挪进 library 了，留着压缩包只会让备份面板里多一份"幽灵"）
+                if extract_dir is not None:
+                    shutil.rmtree(extract_dir, ignore_errors=True)
+                if archive_file is not None:
+                    archive_file.unlink(missing_ok=True)
                 src_dir.rmdir()
             except OSError:
                 # 还有别的条目留在里面：保留目录，并明确告诉用户
@@ -4097,6 +4468,89 @@ class Api:
             "failed": failed,
             "message": f"{len(failed)} 份没删掉" if failed else "",
         }
+
+    # ---- 备份压缩工具（设置 → 高级 → 备份压缩 用）------------------------
+    def archive_tools_status(self) -> dict:
+        """当前能用哪些压缩格式、后端是什么。
+
+        返回 {"ok","formats":[{"format","available","kind","tool","label","message"}],"message"}
+
+        前端据此显示「已找到 7-Zip」「没有找到压缩工具 + 安装按钮」。
+        注意：zip 永远可用（Python 标准库），只有 7z 需要系统工具或 py7zr。
+        """
+        seven = _find_7z_tool()
+        formats = [
+            {
+                "format": "zip",
+                "available": True,
+                "kind": "builtin",
+                "tool": "",
+                "label": "Python 内置 zip",
+                "message": "",
+            },
+            {
+                "format": "7z",
+                "available": bool(seven.get("ok")),
+                "kind": str(seven.get("kind") or ""),
+                "tool": str(seven.get("tool") or ""),
+                "label": str(seven.get("label") or ""),
+                "message": str(seven.get("message") or ""),
+            },
+        ]
+        return {
+            "ok": True,
+            "formats": formats,
+            "message": ""
+            if seven.get("ok")
+            else "系统里没有找到 7z 压缩工具（7-Zip / Bandizip），可以点下面的按钮安装第三方库。",
+        }
+
+    def install_archive_backend(self) -> dict:
+        """安装 py7zr —— 没有系统压缩工具时的 7z 后端（pip install py7zr）。
+
+        为什么不在启动时自动装：装包要联网、要几十秒，用户没开压缩功能时
+        完全不需要它。做成显式按钮，装失败也能把 pip 的报错原文带回界面。
+        """
+        try:
+            importlib.invalidate_caches()
+            if importlib.util.find_spec("py7zr") is not None:
+                return {"ok": True, "message": "py7zr 已经装好了，不用重复安装。"}
+        except (ImportError, ValueError):
+            pass
+
+        exe = sys.executable or ""
+        if not exe:
+            return {"ok": False, "message": "拿不到当前 Python 解释器路径，无法自动安装。"}
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        try:
+            log("[备份] 开始安装 py7zr（7z 压缩后端）")
+            proc = subprocess.run(
+                [exe, "-m", "pip", "install", "--upgrade", "py7zr"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=420,
+                creationflags=flags,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {"ok": False, "message": f"安装失败：{exc}"}
+
+        output = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        tail = "\n".join([ln for ln in output.strip().splitlines() if ln.strip()][-6:])
+        if proc.returncode != 0:
+            log(f"[备份] py7zr 安装失败：{tail}")
+            return {"ok": False, "message": tail or f"pip 返回 {proc.returncode}"}
+
+        try:
+            importlib.invalidate_caches()
+            installed = importlib.util.find_spec("py7zr") is not None
+        except (ImportError, ValueError):
+            installed = False
+        if not installed:
+            return {"ok": False, "message": tail or "安装命令执行完了，但没能导入 py7zr。"}
+        log("[备份] py7zr 安装完成")
+        return {"ok": True, "message": "安装完成，7z 格式现在可以用了。"}
 
     def check_disk_space(self, target_dir: str, need_bytes: int) -> dict:
         """复制前检查磁盘够不够（用户明确要求：拷 2GB 游戏前先看空间）。

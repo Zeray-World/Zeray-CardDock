@@ -54,7 +54,10 @@ import {
   saveLauncherIcon,
   getThumbnailCacheInfo,
   clearThumbnailCache,
+  getArchiveTools,
+  installArchiveBackend,
   type BackupItem,
+  type ArchiveToolsStatus,
 } from "@/lib/native-bridge";
 import {
   loadPrefs,
@@ -64,6 +67,7 @@ import {
   saveLaunchers,
   normalizeExt,
   normalizeIconRules,
+  normalizeBackupFormat,
   normalizeRefreshInterval,
   REFRESH_INTERVAL_OPTIONS,
   type FileOpenMode,
@@ -140,6 +144,54 @@ export default function AdvancedPage() {
     const next = { ...prefs, ...patch };
     setPrefs(next);
     void savePrefs(next);
+  };
+
+  /* ---- 备份压缩：系统里能找到哪些压缩工具 ---- */
+  const [archiveTools, setArchiveTools] = useState<ArchiveToolsStatus | null>(null);
+  const [archiveStatusLoading, setArchiveStatusLoading] = useState(true);
+  const [installingArchive, setInstallingArchive] = useState(false);
+
+  const reloadArchiveTools = async () => {
+    setArchiveStatusLoading(true);
+    try {
+      const r = await getArchiveTools();
+      setArchiveTools(r.ok ? r : null);
+    } finally {
+      setArchiveStatusLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void reloadArchiveTools();
+  }, []);
+
+  const seven7zStatus = archiveTools?.formats.find((f) => f.format === "7z");
+  const seven7zAvailable = seven7zStatus?.available === true;
+  /** zip 走程序内置能力，永远可用；7z 取决于系统工具 / py7zr */
+  const currentFormatAvailable = prefs.backupFormat !== "7z" || seven7zAvailable;
+  const currentFormatDetail =
+    prefs.backupFormat !== "7z"
+      ? "zip 使用程序内置的压缩能力，不需要安装任何工具。"
+      : `已找到 ${seven7zStatus?.label || "7z 压缩工具"}${
+          seven7zStatus?.tool ? `（${seven7zStatus.tool}）` : ""
+        }，7z 压缩可用。`;
+
+  const handleInstallArchive = async () => {
+    if (installingArchive) return;
+    setInstallingArchive(true);
+    try {
+      const r = await installArchiveBackend();
+      toast({
+        title: r.ok ? "已安装 7z 后端" : "安装失败",
+        description: r.message || (r.ok ? "现在可以选择 7z 格式了。" : "请检查网络或手动安装 7-Zip。"),
+        status: r.ok ? "success" : "error",
+        duration: r.ok ? 4200 : 8000,
+        isClosable: true,
+      });
+      if (r.ok) await reloadArchiveTools();
+    } finally {
+      setInstallingArchive(false);
+    }
   };
 
   /* ---- 导入数量阈值：用受控草稿，失焦才提交（边打字边存会把中间值写坏） ---- */
@@ -841,6 +893,7 @@ export default function AdvancedPage() {
               <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
                 开启后，删掉或重定向「复制进程序目录」的卡片时，程序内部的原文件会先移到
                 `程序根/backups/`（不是真删），之后可以在这里还原。
+                「复制目录」进来的卡片会连整个项目目录一起备份，不会只剩一个入口 exe。
                 关掉的话就是直接删除，删了就找不回来了。
               </Text>
             </Box>
@@ -850,6 +903,117 @@ export default function AdvancedPage() {
               onChange={() => patchPrefs({ autoBackup: !prefs.autoBackup })}
             />
           </HStack>
+
+          <Divider borderColor={dividerColor} />
+
+          {/* ── 备份压缩 ──
+              用户要求：开启后每次备份都按指定格式（zip / 7z）压缩，
+              程序先在系统里找 7-Zip / Bandizip，找不到就明确提示并给出安装按钮。 */}
+          <HStack justify="space-between" align="flex-start" spacing={4}>
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                备份压缩
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
+                开启后，每次备份会先按下面选的格式打包，压缩成功才删除 library 里的原副本。
+                适合硬盘空间紧张的时候；关掉就是原来的「直接移动到 backups/」，同盘瞬间完成。
+                大目录（几 GB 的游戏）压缩要等一会儿，期间界面可能看起来没反应。
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              isChecked={prefs.backupCompress}
+              onChange={() => patchPrefs({ backupCompress: !prefs.backupCompress })}
+            />
+          </HStack>
+
+          {prefs.backupCompress && (
+            <>
+              <HStack justify="space-between" align="flex-start" spacing={4}>
+                <Box flex={1}>
+                  <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                    压缩格式
+                  </Text>
+                  <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
+                    7z 压缩率更高；zip 用程序内置能力，不需要装任何东西。
+                  </Text>
+                </Box>
+                <CustomSelect
+                  value={prefs.backupFormat}
+                  onChange={(v) =>
+                    patchPrefs({ backupFormat: normalizeBackupFormat(v) })
+                  }
+                  options={[
+                    { value: "zip", label: "zip（内置，免安装）" },
+                    {
+                      value: "7z",
+                      label: seven7zAvailable
+                        ? `7z（${seven7zStatus?.label || "已找到工具"}）`
+                        : "7z（需要压缩工具）",
+                    },
+                  ]}
+                  width="210px"
+                />
+              </HStack>
+
+              <Box
+                px={3}
+                py={2.5}
+                borderRadius="10px"
+                bg={
+                  currentFormatAvailable
+                    ? "rgba(56,161,105,0.14)"
+                    : "rgba(255,184,77,0.12)"
+                }
+                border="1px solid"
+                borderColor={
+                  currentFormatAvailable
+                    ? "rgba(56,161,105,0.32)"
+                    : "rgba(255,184,77,0.35)"
+                }
+              >
+                <HStack spacing={2} align="flex-start">
+                  <Box flex={1} minW={0}>
+                    <Text fontSize="xs" color={labelColor} lineHeight="tall">
+                      {archiveStatusLoading
+                        ? "正在检测系统里的压缩工具…"
+                        : currentFormatAvailable
+                          ? currentFormatDetail
+                          : "没有找到可用的压缩工具：系统里没有 7-Zip / Bandizip，也没有安装第三方库 py7zr。可以点右边的按钮自动安装。"
+                      }
+                    </Text>
+                    {!archiveStatusLoading && !currentFormatAvailable && (
+                      <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
+                        安装完如果还是提示不可用，可以手动装 7-Zip 或 Bandizip，程序会自动识别它们。
+                      </Text>
+                    )}
+                  </Box>
+                  {!archiveStatusLoading && !currentFormatAvailable && (
+                    <Button
+                      size="sm"
+                      h="30px"
+                      px={3}
+                      flexShrink={0}
+                      borderRadius="full"
+                      leftIcon={
+                        installingArchive ? <Spinner size="xs" /> : <Plus size={13} />
+                      }
+                      bg="rgba(255,184,77,0.20)"
+                      color="#FFD9A0"
+                      border="1px solid rgba(255,184,77,0.45)"
+                      fontSize="12px"
+                      fontWeight="normal"
+                      _hover={{ bg: "rgba(255,184,77,0.32)" }}
+                      isDisabled={installingArchive}
+                      onClick={() => void handleInstallArchive()}
+                    >
+                      {installingArchive ? "安装中…" : "安装第三方库"}
+                    </Button>
+                  )}
+                </HStack>
+              </Box>
+            </>
+          )}
 
           <Divider borderColor={dividerColor} />
 

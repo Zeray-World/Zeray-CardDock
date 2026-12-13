@@ -730,6 +730,9 @@ export function BackupsPanel({
                       </HStack>
                       <Text fontSize="10.5px" color={TEXT_SUB} noOfLines={1}>
                         {fmtTime(it.createdAt)} · {fmtSize(it.bytes)} · {it.kind === "dir" ? "目录" : "文件"}
+                        {it.archive
+                          ? ` · ${(it.archiveFormat || "压缩").toUpperCase()} 压缩后 ${fmtSize(it.archiveBytes ?? 0)}`
+                          : ""}
                       </Text>
                     </Box>
                     <IconButton

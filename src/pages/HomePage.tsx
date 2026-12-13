@@ -268,6 +268,71 @@ function topLibraryDirOf(path: string): string | null {
 }
 
 /**
+ * 卡片在 library 里对应的「一整份副本」。
+ *
+ * ⚠️ 为什么不能直接用 item.path：
+ *   「复制目录 / 游戏」进来的卡片，path 只是**入口**（library\游戏A\bin\game.exe），
+ *   真正的副本是 containerPath（library\游戏A）。以前删除时只把入口 exe 移进备份，
+ *   游戏的 dll / 素材 / 配置全留在 library，还原回去游戏照样缺文件 ——
+ *   用户实测反馈「备份有致命缺陷，只备份卡片主体，相当于没有恢复」。
+ */
+function libraryUnitOf(item: LauncherItem): string | null {
+  if (!isLibraryPath(item.path)) return null;
+  if (item.containerPath && isLibraryPath(item.containerPath)) return item.containerPath;
+  return topLibraryDirOf(item.path) ?? item.path;
+}
+
+/**
+ * unit 是否还被**别的**卡片引用。
+ *
+ * 三种都要认（和重定向那边的口径保持一致）：
+ *   ① 别的卡片指向 unit 里面的文件（path 以 unit/ 开头）
+ *   ② 别的卡片指向 unit 本身（整目录卡）
+ *   ③ unit 位于别的卡片的容器里（不能把别人的容器搬走）
+ */
+function isLibraryUnitUsedByOthers(
+  data: LauncherData,
+  unit: string,
+  selfId: string
+): boolean {
+  const key = normalizeStoredPath(unit);
+  for (const p of data.pages) {
+    for (const t of p.tabs) {
+      for (const it of t.items) {
+        if (it.id === selfId) continue;
+        const pathKey = normalizeStoredPath(it.path);
+        if (pathKey === key || pathKey.startsWith(`${key}/`)) return true;
+        if (it.containerPath) {
+          const c = normalizeStoredPath(it.containerPath);
+          if (c === key || c.startsWith(`${key}/`)) return true;
+          if (key.startsWith(`${c}/`)) return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * 删掉这张卡时，library 里应该一起处理（备份或删除）的那一份。
+ *
+ * 先尝试整份副本；整份还被别的卡片用着就退回只处理这张卡自己的入口文件；
+ * 连入口文件都被共用时返回 null —— 什么都不动，由调用方提示「已保留」。
+ */
+function planLibraryRemoval(data: LauncherData, item: LauncherItem): string | null {
+  if (!isLibraryPath(item.path)) return null;
+  const unit = libraryUnitOf(item);
+  if (unit && !isLibraryUnitUsedByOthers(data, unit, item.id)) return unit;
+  if (!isLibraryUnitUsedByOthers(data, item.path, item.id)) return item.path;
+  return null;
+}
+
+/** 当前设置下备份该用的压缩格式（没开压缩 = none，直接移动） */
+function backupArchiveOf(prefs: LauncherPrefs): "none" | "zip" | "7z" {
+  return prefs.backupCompress ? prefs.backupFormat : "none";
+}
+
+/**
  * 删除卡片时顺手记「删除记忆」，返回新数据（不改原对象）。
  *
  * 为什么必须有这一步：分页绑定了源目录之后，刷新会拿目录现状来对齐。
@@ -1845,8 +1910,11 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }
 
       let backedUp = 0;
+      let removedCopies = 0;
       let kept = 0;
-      let leftAlone = 0;
+      // 同一份副本（整个项目目录）只处理一次：同批删了项目里的多张卡时，
+      // 第一次已经把它整体备份/删掉了，后面的卡不能再报"备份失败"。
+      const handled: string[] = [];
       // ⚠️ 判断「还有没有别的卡在用」必须基于**删除之后**的数据。
       //    以前用删除前的 `data`：同批被删的另一张卡仍被算作"还在使用"，
       //    于是副本既不备份也不删，还提示用户"仍被别的卡片使用，已保留"——
@@ -1855,33 +1923,40 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         if (!isLibraryPath(it.path)) continue;
         // 删除后还找得到 → 说明这张卡其实没被删掉，跳过
         if (findItemOwner(next, it.id)) continue;
-        // 传一个不可能命中的 owner，让函数统计"除自己外的所有卡片"
-        const stillUsed = isLibraryPathUsedByOthers(next, it.path, {
-          pageId: "",
-          tabId: "",
-          index: -1,
-        });
-        if (stillUsed) {
+        // 处理整份副本（复制目录进来的卡片只删入口会留下半套文件）
+        const target = planLibraryRemoval(next, it);
+        if (!target) {
           kept += 1;
           continue;
         }
-        if (!prefs.autoBackup) {
-          // 关掉自动备份时以前是 `continue` —— 既不备份也不删，副本静默留在
-          // library 里且失去引用（界面无孤儿扫描，用户永远看不到它们）。
-          leftAlone += 1;
+        const key = normalizeStoredPath(target);
+        if (
+          handled.some(
+            (h) => key === h || key.startsWith(`${h}/`) || h.startsWith(`${key}/`)
+          )
+        ) {
           continue;
         }
-        const b = await backupPath(it.path, "delete", it.name);
-        if (b.ok) backedUp += 1;
+        if (prefs.autoBackup) {
+          const b = await backupPath(target, "delete", it.name, {
+            archive: backupArchiveOf(prefs),
+          });
+          if (b.ok) {
+            backedUp += 1;
+            handled.push(key);
+          }
+        } else {
+          const r = await deleteLibraryPaths([target]);
+          if (r.ok) {
+            removedCopies += 1;
+            handled.push(key);
+          }
+        }
       }
       const bits: string[] = [];
       if (backedUp > 0) bits.push(`${backedUp} 个副本已移到备份（可还原）`);
+      if (removedCopies > 0) bits.push(`${removedCopies} 个副本已永久删除`);
       if (kept > 0) bits.push(`${kept} 个副本仍被别的卡片使用，已保留`);
-      if (leftAlone > 0) {
-        bits.push(
-          `${leftAlone} 个副本仍留在 library/（自动备份已关闭，需要手动清理）`
-        );
-      }
       toast({
         title: `已删除 ${count} 个`,
         description: `列表记录已移除${bits.length ? "，" + bits.join("，") : ""}`,
@@ -2946,20 +3021,24 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // ── 2) 列表已经落盘，这才处理磁盘上的副本 ──
     let backupNote = "";
     if (isLibraryPath(item.path)) {
-      // 用**删除后**的数据判断引用（同批/别处是否还有卡在用这个副本）
-      const inUseElsewhere = isLibraryPathUsedByOthers(nextWithMemory, item.path, {
-        pageId: "",
-        tabId: "",
-        index: -1,
-      });
-      if (inUseElsewhere) {
+      // ⚠️ 用**删除后**的数据判断引用，并且处理「整份副本」而不是入口文件：
+      //    「复制目录」的卡片 path 是 library\游戏\bin\game.exe，
+      //    只备份这个 exe 会把 dll / 素材留在 library，还原等于没还原。
+      const target = planLibraryRemoval(nextWithMemory, item);
+      if (!target) {
         backupNote = "，副本仍被别的卡片使用，已保留";
       } else if (prefs.autoBackup) {
-        const b = await backupPath(item.path, "delete", item.name);
-        if (b.ok) backupNote = `，副本已移到备份（${b.name}，可在 设置 → 高级 → 备份 还原）`;
+        const b = await backupPath(target, "delete", item.name, {
+          archive: backupArchiveOf(prefs),
+        });
+        const packed = b.archive ? `压缩为 ${b.archiveFormat} 后` : "";
+        if (b.ok) backupNote = `，副本已${packed}移到备份（${b.name}，可在 设置 → 高级 → 备份 还原）`;
         else if (b.message) backupNote = `，副本没备份成功：${b.message}`;
       } else {
-        backupNote = "，副本仍留在 library/（自动备份已关闭，需要手动清理）";
+        // 关掉自动备份 = 用户明确要求直接删，不能又把副本静默留在 library
+        // （以前这里只提示"需要手动清理"，实际上没有任何界面能清，等于攒垃圾）
+        const r = await deleteLibraryPaths([target]);
+        backupNote = r.ok ? "，副本已永久删除" : `，副本没删掉：${r.message}`;
       }
     }
 
@@ -3294,7 +3373,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         const finalTarget = dirInUse || dirPath === null ? oldPath : dirPath;
 
         if (prefs.autoBackup) {
-          const b = await backupPath(finalTarget, "redirect", item.name);
+          const b = await backupPath(finalTarget, "redirect", item.name, {
+            archive: backupArchiveOf(prefs),
+          });
           if (b.ok) note = `；旧副本已移到备份（${b.name}）`;
           else if (b.message) note = `；旧副本没备份成功：${b.message}`;
         } else {
@@ -3737,17 +3818,26 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }
       // 用**删除后**的数据判断引用关系（和批量删除同一个口径）
       void (async () => {
+        const handled: string[] = [];
         for (const it of removedItems) {
           if (!isLibraryPath(it.path)) continue;
           if (findItemOwner(next, it.id)) continue;
-          const stillUsed = isLibraryPathUsedByOthers(next, it.path, {
-            pageId: "",
-            tabId: "",
-            index: -1,
-          });
-          if (stillUsed) continue;
+          // 整份副本一起处理（只备份入口文件的话，还原回去等于没还原）
+          const target = planLibraryRemoval(next, it);
+          if (!target) continue;
+          const key = normalizeStoredPath(target);
+          if (
+            handled.some(
+              (h) => key === h || key.startsWith(`${h}/`) || h.startsWith(`${key}/`)
+            )
+          ) {
+            continue;
+          }
           if (!prefs.autoBackup) continue;
-          await backupPath(it.path, "delete", it.name);
+          const b = await backupPath(target, "delete", it.name, {
+            archive: backupArchiveOf(prefs),
+          });
+          if (b.ok) handled.push(key);
         }
       })();
     });
@@ -4066,7 +4156,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     if (toRemove.length) {
       if (prefs.autoBackup) {
         for (const one of toRemove) {
-          const b = await backupPath(one, "delete-page", pick.name);
+          const b = await backupPath(one, "delete-page", pick.name, {
+            archive: backupArchiveOf(prefs),
+          });
           if (b.ok) backedUpCount += 1;
           else failedRemove.push(b.message || one);
         }
@@ -5410,8 +5502,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           //    移进 backups/ —— 文件位置确实变了，用户基于错误承诺点了确认。
           `只删「程序列表.json」里的记录，你电脑上原位置的文件不受影响。\n` +
           (prefs.autoBackup
-            ? "复制进程序目录的副本会先移到 backups/（可在「设置 → 高级 → 备份」还原）。"
-            : "注意：自动备份已关闭，复制进程序目录的副本会留在 library/ 里，需要你手动清理。") +
+            ? `复制进程序目录的整份副本（「复制目录」进来的会连整个项目目录一起）会先${
+                prefs.backupCompress ? `压缩为 ${prefs.backupFormat} ` : ""
+              }移到 backups/（可在「设置 → 高级 → 备份」还原）。`
+            : "注意：自动备份已关闭，复制进程序目录的副本会被永久删除。") +
           "\n换电脑后原来的路径全失效时，用这个一次清掉再重新添加最省事。"
         }
         confirmText="删除选中"
@@ -5446,9 +5540,13 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       <ConfirmDialog
         isOpen={pendingDelete !== null}
         title="删除这个程序？"
-        description={`只会从列表里移除「${pendingDelete?.item.name ?? ""}」，你电脑上的程序文件不受影响。${
+        description={`只会从列表里移除「${pendingDelete?.item.name ?? ""}」，你电脑上原位置的文件不受影响。${
           pendingDelete && isLibraryPath(pendingDelete.item.path)
-            ? "\n程序目录里的副本会先移到 backups/ 备份，之后能在「设置 → 高级 → 备份」里还原。"
+            ? prefs.autoBackup
+              ? `\n程序目录里的整份副本（复制目录进来的会连整个项目目录一起）会先${
+                  prefs.backupCompress ? `压缩为 ${prefs.backupFormat} ` : ""
+                }移到 backups/，之后能在「设置 → 高级 → 备份」里还原。`
+              : "\n注意：自动备份已关闭，程序目录里的这份副本会被永久删除。"
             : ""
         }`}
         confirmText="删除"

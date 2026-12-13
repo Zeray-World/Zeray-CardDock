@@ -451,6 +451,12 @@ export interface BackupItem {
   bytes: number;
   kind: "file" | "dir";
   restoreRel: string;
+  /** 是不是压缩备份（zip / 7z） */
+  archive?: boolean;
+  archiveFormat?: string;
+  /** 压缩包本体的体积（bytes 仍是原始体积） */
+  archiveBytes?: number;
+  archiveTool?: string;
 }
 
 export interface BackupResult {
@@ -460,11 +466,20 @@ export interface BackupResult {
   name: string;
   bytes: number;
   message: string;
+  archive?: boolean;
+  archiveFormat?: string;
+  archiveBytes?: number;
 }
+
+/** 备份压缩格式：none = 直接移动（同卷秒完成） */
+export type BackupArchiveFormat = "none" | "zip" | "7z";
 
 /**
  * 备份 library 里的一个文件 / 目录（删除、重定向之前调用）。
  * 后端是 move 到 backups/（同卷重命名；跨卷时退化成带进度的复制，见 main.py）。
+ *
+ * opts.archive 传 "zip" / "7z" 时，后端会先生成压缩包再删源文件；
+ * 找不到压缩工具时返回 ok=false，message 里会说明要装什么。
  *
  * reason 会原样写进备份的 backup.json，在「设置 → 高级 → 备份」里显示给用户看，
  * 所以这里放宽成字符串：多一个「删整页」之类的来源时不必再改类型。
@@ -472,9 +487,11 @@ export interface BackupResult {
 export async function backupPath(
   source: string,
   reason: "delete" | "delete-page" | "redirect",
-  label = ""
+  label = "",
+  opts?: { archive?: BackupArchiveFormat }
 ): Promise<BackupResult> {
-  const r = await native.call<BackupResult>("backup_path", source, reason, label);
+  const archive = opts?.archive ?? "none";
+  const r = await native.call<BackupResult>("backup_path", source, reason, label, archive);
   return r ?? { ok: false, id: "", dir: "", name: "", bytes: 0, message: "当前不在桌面环境" };
 }
 
@@ -509,6 +526,36 @@ export async function deleteBackups(
     message: string;
   }>("delete_backups", ids);
   return r ?? { ok: false, removed: [], failed: [], message: "当前不在桌面环境" };
+}
+
+/* ---- 备份压缩：可用格式探测 / 安装第三方后端 -------------------------- */
+
+export interface ArchiveFormatStatus {
+  format: string;
+  available: boolean;
+  /** builtin = Python 内置；7z / bandizip / py7zr = 具体后端 */
+  kind: string;
+  tool: string;
+  label: string;
+  message: string;
+}
+
+export interface ArchiveToolsStatus {
+  ok: boolean;
+  formats: ArchiveFormatStatus[];
+  message: string;
+}
+
+/** 探测系统里有哪些可用的压缩工具（设置页显示「已找到 7-Zip」之类的状态） */
+export async function getArchiveTools(): Promise<ArchiveToolsStatus> {
+  const r = await native.call<ArchiveToolsStatus>("archive_tools_status");
+  return r ?? { ok: false, formats: [], message: "当前不在桌面环境" };
+}
+
+/** 安装 7z 的第三方后端 py7zr（可能要几十秒，调用方要显示 loading） */
+export async function installArchiveBackend(): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("install_archive_backend");
+  return r ?? { ok: false, message: "当前不在桌面环境" };
 }
 
 /* ---- 磁盘空间 / 路径探测 / 失效检查 --------------------------------- */
