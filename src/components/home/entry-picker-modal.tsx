@@ -57,6 +57,7 @@ import {
   FileCode2,
   FileQuestion,
   FolderOpen,
+  Link2,
   PlayCircle,
   Search,
   SquareStack,
@@ -110,6 +111,12 @@ interface EntryPickerModalProps {
   dirBytesPartial?: boolean;
   onClose: () => void;
   onPick: (result: EntryPickResult) => void;
+  /**
+   * copy = 复制流程（默认）：按钮是「立即复制 / 加入队列」。
+   * link = 引用流程：只挑入口建引用卡，不复制 —— 按钮变成「引用这个脚本」，
+   *        「加入队列」没有意义（队列是批量复制的概念）直接不出现。
+   */
+  mode?: "copy" | "link";
 }
 
 /** 三组的元信息：顺序即显示顺序（能双击的排最前） */
@@ -166,6 +173,7 @@ export function EntryPickerModal({
   dirBytesPartial = false,
   onClose,
   onPick,
+  mode: pickerMode = "copy",
 }: EntryPickerModalProps) {
   const [query, setQuery] = useState("");
   /** 选中了哪个候选（null = 还没选） */
@@ -441,8 +449,12 @@ export function EntryPickerModal({
                                     c.linkTarget
                                       ? `${c.path}\n→ 快捷方式指向：${c.linkTarget}${
                                           c.targetExists === false ? "（目标已不存在）" : ""
-                                        }\n双击 = 选它并立即复制`
-                                      : `${c.path}\n双击 = 选它并立即复制`
+                                        }\n双击 = 选它并${
+                                          pickerMode === "link" ? "引用" : "立即复制"
+                                        }`
+                                      : `${c.path}\n双击 = 选它并${
+                                          pickerMode === "link" ? "引用" : "立即复制"
+                                        }`
                                   }
                                 >
                                   <Box flex={1} minW={0}>
@@ -555,15 +567,34 @@ export function EntryPickerModal({
             _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
             onClick={() => onPick({ kind: "manual" })}
             data-entry-action="manual"
-            title="列表里没有你要的文件（比如入口在子目录里）就用这个，自己去挑；挑完之后一样会复制进来"
+            title={
+              pickerMode === "link"
+                ? "列表里没有你要的文件（比如入口在子目录里）就用这个，自己去挑；挑完只建引用卡，不复制"
+                : "列表里没有你要的文件（比如入口在子目录里）就用这个，自己去挑；挑完之后一样会复制进来"
+            }
           >
             手动选其它文件
           </Button>
 
           <Box flex={1} />
 
-          {/* 右边：选定入口后才有两个动作 */}
-          {pickedOk && (
+          {/* 右边：选定入口后才有动作。
+              引用模式没有「加入队列」——队列是批量复制的概念 */}
+          {pickedOk && pickerMode === "link" && (
+            <Button
+              size="sm"
+              leftIcon={<Link2 size={14} />}
+              bg={ACCENT}
+              color="#0F1220"
+              _hover={{ bg: "#CBB9FF" }}
+              onClick={() => pickThen("now")}
+              data-entry-action="link"
+              title="不复制：卡片指向原文件，工作目录 = 所在文件夹；原文件挪走或删除后卡片失效"
+            >
+              引用这个脚本
+            </Button>
+          )}
+          {pickedOk && pickerMode === "copy" && (
             <>
               <Button
                 size="sm"

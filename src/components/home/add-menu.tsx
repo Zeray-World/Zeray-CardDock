@@ -53,7 +53,7 @@ import {
   Text,
   VStack,
 } from "@chakra-ui/react";
-import { Copy, FilePlus2, FolderOpen, Layers, Link2 } from "lucide-react";
+import { Copy, FilePlus2, FolderOpen, Gamepad2, Layers, Link2 } from "lucide-react";
 
 const PANEL_BG = "rgba(16,20,30,0.96)";
 const PANEL_BORDER = "rgba(255,255,255,0.12)";
@@ -62,7 +62,7 @@ const TEXT_SUB = "rgba(214,226,245,0.62)";
 const ACCENT = "#B9A5FF";
 
 /** 添什么 */
-export type AddChoice = "file" | "folder" | "contents";
+export type AddChoice = "file" | "folder" | "contents" | "game";
 /** 怎么存：copy = 拷一份进来（脱离源），link = 引用原位置（跟源同步） */
 export type AddStorage = "copy" | "link";
 
@@ -122,6 +122,15 @@ const CHOICES: ChoiceCard[] = [
     highlight: true,
     copyHint: "全部拷进来，之后随便删原目录",
     linkHint: "目录变了卡片自动跟上",
+  },
+  {
+    key: "game",
+    icon: Gamepad2,
+    title: "游戏或项目",
+    desc: "选一个文件夹目录，再从里面选一个启动脚本，给启动脚本建一张卡片。",
+    count: "1 张卡片",
+    copyHint: "整个文件夹搬进来，卡片指向里面的启动脚本 —— 原目录随便删",
+    linkHint: "不搬，卡片指向原文件夹里的启动脚本 —— 原目录挪走就失效",
   },
 ];
 

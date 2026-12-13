@@ -1909,6 +1909,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
    *   folder + copy    → handleCopyFolder（整个目录拷进 library，再问指向整个还是某个 exe）
    *   contents + link  → 导入向导（引用模式，能自动同步）
    *   contents + copy  → 导入向导（复制模式，先把每个文件拷进 library 再建卡）
+   *   game + link      → 选目录 → 挑启动脚本 → 建引用卡（工作目录 = 脚本所在文件夹）
+   *   game + copy      → handleCopyFolder（整个目录拷进 library，卡片指向挑中的脚本）
    *
    * ⚠️ 用户对「复制」的语义要求非常明确：
    *   「复制完了之后，内部和复制的原路径已经没有任何关系了。
@@ -1952,6 +1954,18 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       return;
     }
 
+    if (choice === "game") {
+      // 游戏或项目：选目录 → 挑里面的启动脚本 → 给脚本建一张卡。
+      // 复制 = 整个目录搬进 library（handleCopyFolder 正好就是这个流程）；
+      // 引用 = 不复制，卡片指向原脚本，工作目录 = 脚本所在文件夹。
+      if (storage === "copy") {
+        void handleCopyFolder();
+      } else {
+        void handleGameLink();
+      }
+      return;
+    }
+
     // contents：两种都进导入向导，由向导里的开关决定
     void handleImportFolder(storage === "copy");
   };
@@ -1983,6 +1997,110 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     } finally {
       addBusyRef.current = false;
     }
+  };
+
+  /**
+   * 「游戏或项目 + 引用」：选目录 → 挑里面的启动脚本 → 建一张**引用卡**。
+   *
+   * 和「复制目录」（handleCopyFolder）用的是同一个扫描/挑入口弹窗
+   * （EntryPickerModal），但 mode="link"：不复制任何东西，
+   * 卡片直接指向原脚本，**工作目录 = 脚本所在文件夹** ——
+   * 游戏/项目的启动脚本几乎都靠相对路径找资源，cwd 不对一启动就崩。
+   */
+  const [gameLink, setGameLink] = useState<{
+    dir: string;
+    name: string;
+    scanning: boolean;
+    candidates: EntryCandidate[];
+    total: number;
+    hidden: number;
+    error: string;
+  } | null>(null);
+
+  const handleGameLink = async () => {
+    if (!data || addBusyRef.current) return;
+    addBusyRef.current = true;
+    try {
+      const picked = await pickFolder();
+      if (!picked.ok) return;
+      setGameLink({
+        dir: picked.path,
+        name: picked.name || picked.path.split(/[\\/]/).filter(Boolean).pop() || "目录",
+        scanning: true,
+        candidates: [],
+        total: 0,
+        hidden: 0,
+        error: "",
+      });
+      const r = await listEntryCandidates(picked.path);
+      setGameLink((cur) =>
+        cur && cur.dir === picked.path
+          ? {
+              ...cur,
+              scanning: false,
+              candidates: r.items,
+              total: r.total,
+              hidden: r.hidden,
+              error: r.ok ? "" : r.message || "读不到这个目录",
+            }
+          : cur
+      );
+    } finally {
+      // 入口弹窗已经打开、扫描也完成了，这条链路结束，放开闸门
+      addBusyRef.current = false;
+    }
+  };
+
+  /** 给启动脚本建引用卡的公共尾部：手动选文件和列表挑入口最后都汇到这里 */
+  const addGameLinkCard = async (scriptPath: string, fallbackName: string) => {
+    // 工作目录 = 脚本所在文件夹（不是程序根，也不是用户选的目录根 ——
+    // 有些入口在子目录里，比如 bin\launch.bat，cwd 必须跟着脚本走）
+    const scriptDir = scriptPath.replace(/[\\/][^\\/]+$/, "") || scriptPath;
+    const isProgram = isExecutablePath(scriptPath);
+    const ic = isProgram ? await extractProgramIcon(scriptPath) : null;
+    addItem(
+      {
+        id: createId("item"),
+        name: fallbackName,
+        path: scriptPath,
+        kind: isProgram ? "program" : "file",
+        workDir: scriptDir,
+        icon: ic && ic.ok ? ic.url : undefined,
+      },
+      `「${fallbackName}」已添加（引用原位置，不占空间；工作目录 = ${scriptDir}）`
+    );
+  };
+
+  const handleGameLinkPicked = async (result: EntryPickResult) => {
+    const g = gameLink;
+    setGameLink(null);
+    if (!result || !g) return;
+
+    if (result.kind === "folder") {
+      // 「整个目录」：和「一整个文件夹 + 引用」一样，建文件夹卡
+      addItem(
+        {
+          id: createId("item"),
+          name: g.name || "文件夹",
+          path: g.dir,
+          kind: "file",
+          isDir: true,
+          icon: "preset:folder",
+        },
+        `「${g.name}」已添加（引用原位置，不占空间；原文件夹挪走就失效了）`
+      );
+      return;
+    }
+
+    if (result.kind === "manual") {
+      const picked = await pickProgramFile("any");
+      if (!picked.ok) return;
+      await addGameLinkCard(picked.path, picked.name);
+      return;
+    }
+
+    // 列表里挑中的入口脚本
+    await addGameLinkCard(result.entry.path, result.entry.name);
   };
 
   /**
@@ -5151,6 +5269,21 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           setEntryPicker(null);
         }}
         onPick={(r) => void handleEntryPicked(r)}
+      />
+
+      {/* 「游戏或项目 + 引用」的挑入口弹窗：同一个组件，mode="link" 只建引用卡 */}
+      <EntryPickerModal
+        mode="link"
+        isOpen={gameLink !== null}
+        sourceDir={gameLink?.dir ?? null}
+        sourceName={gameLink?.name ?? ""}
+        scanning={gameLink?.scanning ?? false}
+        candidates={gameLink?.candidates ?? []}
+        total={gameLink?.total ?? 0}
+        hidden={gameLink?.hidden ?? 0}
+        error={gameLink?.error ?? ""}
+        onClose={() => setGameLink(null)}
+        onPick={(r) => void handleGameLinkPicked(r)}
       />
 
       {/* 「+ 添加」：先问"你要添加什么"，再走对应的流程 */}
