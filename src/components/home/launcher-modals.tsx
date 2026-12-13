@@ -642,6 +642,12 @@ export function ProgramModal({
   /** 打开就把光标放进路径框：省一次点击，也避免默认聚焦关闭按钮产生一圈怪光晕 */
   const pathRef = useRef<HTMLInputElement>(null);
 
+  /** initial 可能是内联字面量/状态对象，父组件重渲染会换引用 ——
+   *  绝不能放进 effect 依赖，否则开着弹窗每几秒就把表单重置（同分页改名丢字 bug）。
+   *  用 ref 持有最新值，只在 isOpen 翻转时初始化一次。 */
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+
   useEffect(() => {
     if (!isOpen) return;
     nameTouched.current = mode === "edit";
@@ -649,24 +655,26 @@ export function ProgramModal({
     setBusy(false);
     setAutoIconLoading(false);
     setAdvancedOpen(
-      !!(initial && (initial.args || initial.workDir || initial.admin))
+      !!(initialRef.current && (initialRef.current.args || initialRef.current.workDir || initialRef.current.admin))
     );
     setForm(
-      initial
+      initialRef.current
         ? {
-            name: initial.name,
-            path: initial.path,
-            icon: initial.icon ?? "",
-            badge: initial.badge ?? "",
-            kind: initial.kind ?? "program",
+            name: initialRef.current.name,
+            path: initialRef.current.path,
+            icon: initialRef.current.icon ?? "",
+            badge: initialRef.current.badge ?? "",
+            kind: initialRef.current.kind ?? "program",
             copy: false,
-            args: initial.args ?? "",
-            workDir: initial.workDir ?? "",
-            admin: initial.admin === true,
+            args: initialRef.current.args ?? "",
+            workDir: initialRef.current.workDir ?? "",
+            admin: initialRef.current.admin === true,
           }
         : { ...EMPTY_FORM, copy: copyDefault }
     );
-  }, [isOpen, mode, initial, copyDefault]);
+    // 故意只依赖 isOpen / mode / copyDefault（原始值）：开着期间绝不重置表单
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, mode, copyDefault]);
 
   const patch = (v: Partial<ProgramForm>) => setForm((prev) => ({ ...prev, ...v }));
 
@@ -1213,15 +1221,28 @@ export function PageModal({
   const [error, setError] = useState("");
   const nameRef = useRef<HTMLInputElement>(null);
 
+  /**
+   * initial 是调用方在 JSX 里内联构造的对象字面量 —— 父组件每次重渲染
+   * （主页有好几个秒级 setInterval：时钟、运行时长等）都会生成**新引用**。
+   * 如果把 initial 放进 effect 依赖，弹窗开着时每几秒就会把表单重置回
+   * 原名一次，正在输入的新名字全被冲掉（「改名丢字」bug 的真凶）。
+   * 所以用 ref 持有最新值，effect 只在 isOpen 翻转（打开瞬间）跑一次。
+   */
+  const initialRef = useRef(initial);
+  initialRef.current = initial;
+
   useEffect(() => {
     if (!isOpen) return;
     setError("");
+    const cur = initialRef.current;
     setForm(
-      initial
-        ? { name: initial.name, icon: initial.icon || "preset:grid", scope: defaultScope }
+      cur
+        ? { name: cur.name, icon: cur.icon || "preset:grid", scope: defaultScope }
         : { name: "", icon: "preset:grid", scope: defaultScope }
     );
-  }, [isOpen, initial, defaultScope]);
+    // 故意只依赖 isOpen：打开瞬间初始化一次即可，开着期间绝不重置
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
 
   const submit = () => {
     // 名字可以留空：HomePage 会补成「新分页N」（需求：忘了起名别拦着用户）
