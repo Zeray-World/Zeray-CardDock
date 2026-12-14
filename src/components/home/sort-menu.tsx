@@ -17,12 +17,8 @@
 import { Box, HStack, Text } from "@chakra-ui/react";
 import { ArrowDownAZ, ArrowUpAZ, Check, Clock, FolderTree, HardDrive } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useThemeSurface } from "@/hooks/use-theme-surface";
 import { sortModeLabel, type TabSort, type TabSortMode } from "@/lib/launchers";
-
-const PANEL_BG = "rgba(16,20,30,0.97)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.60)";
-const ACCENT = "#B9A5FF";
 
 interface SortMenuProps {
   /** 当前排序（undefined = 默认） */
@@ -57,6 +53,7 @@ const ENTRIES: MenuEntry[] = [
 ];
 
 export function SortMenu({ current, onPick, onClose }: SortMenuProps) {
+  const t = useThemeSurface();
   const ref = useRef<HTMLDivElement>(null);
   /**
    * ⚠️ 用 **fixed** 定位而不是 absolute。
@@ -160,13 +157,14 @@ export function SortMenu({ current, onPick, onClose }: SortMenuProps) {
       w="208px"
       py={1.5}
       borderRadius="14px"
-      bg={PANEL_BG}
-      border="1px solid rgba(255,255,255,0.14)"
-      backdropFilter="blur(26px) saturate(1.3)"
+      bg={t.cardBg}
+      border="1px solid"
+      borderColor={t.cardBorder}
+      backdropFilter={t.backdropFilter}
       boxShadow="0 24px 60px -22px rgba(0,0,0,0.9)"
       data-sort-menu="1"
     >
-      <Text px={3} py={1} fontSize="10.5px" color={TEXT_SUB} letterSpacing="0.02em">
+      <Text px={3} py={1} fontSize="10.5px" color={t.cardTextSub} letterSpacing="0.02em">
         排序方式
       </Text>
 
@@ -187,12 +185,12 @@ export function SortMenu({ current, onPick, onClose }: SortMenuProps) {
             py={1.5}
             mx={1}
             borderRadius="10px"
-            color={active ? ACCENT : TEXT_MAIN}
+            color={active ? t.accent : t.cardText}
             fontSize="12.5px"
             textAlign="left"
             cursor="pointer"
             transition="background 0.14s ease"
-            _hover={{ bg: "rgba(255,255,255,0.10)" }}
+            _hover={{ bg: t.cardOverlayBgHover }}
             _active={{ transform: "scale(0.985)" }}
             onClick={() => onPick(entry.mode)}
             data-sort-item={entry.mode}
@@ -203,12 +201,12 @@ export function SortMenu({ current, onPick, onClose }: SortMenuProps) {
                 {label}
               </Text>
               {entry.hint && (
-                <Text fontSize="10px" color={TEXT_SUB} noOfLines={1}>
+                <Text fontSize="10px" color={t.cardTextMuted} noOfLines={1}>
                   {entry.hint}
                 </Text>
               )}
             </Box>
-            {active && <Check size={13} color={ACCENT} strokeWidth={2.8} />}
+            {active && <Check size={13} color={t.accent} strokeWidth={2.8} />}
           </HStack>
         );
       })}
@@ -216,8 +214,8 @@ export function SortMenu({ current, onPick, onClose }: SortMenuProps) {
       {/* 方向提示：只在非默认模式显示 */}
       {current && current.mode !== "default" && (
         <>
-          <Box h="1px" bg="rgba(255,255,255,0.10)" my={1} mx={2} />
-          <HStack px={3} py={1} spacing={1.5} color={TEXT_SUB}>
+          <Box h="1px" bg={t.cardBorder} my={1} mx={2} />
+          <HStack px={3} py={1} spacing={1.5} color={t.cardTextMuted}>
             {current.direction === "asc" ? (
               <ArrowUpAZ size={11} />
             ) : (

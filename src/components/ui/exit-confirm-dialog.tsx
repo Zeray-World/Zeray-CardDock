@@ -25,6 +25,7 @@ import {
   Text,
 } from "@chakra-ui/react";
 import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { useThemeSurface } from "@/hooks/use-theme-surface";
 
 interface ExitConfirmDialogProps {
   isOpen: boolean;
@@ -40,6 +41,8 @@ export function ExitConfirmDialog({
   onCancel,
   onConfirm,
 }: ExitConfirmDialogProps) {
+  // 文字/按钮颜色跟着主题走（液态玻璃 / 毛玻璃 / 纯色 + 明暗模式）
+  const t = useThemeSurface();
   const [minimize, setMinimize] = useState(initialMinimize);
   const [remember, setRemember] = useState(false);
 
@@ -57,10 +60,10 @@ export function ExitConfirmDialog({
       <ModalOverlay bg="rgba(4,8,16,0.62)" backdropFilter="blur(6px)" />
       <ModalContent bg="transparent" boxShadow="none" maxW="430px" p={0}>
         <LiquidGlassCard px={5} py={4.5} data-exit-dialog="1">
-          <Text fontSize="15px" fontWeight="semibold" color="#F3F6FF" mb={1.5}>
+          <Text fontSize="15px" fontWeight="semibold" color={t.cardText} mb={1.5}>
             确认退出吗
           </Text>
-          <Text fontSize="11.5px" color="rgba(214,226,245,0.66)" lineHeight="1.6" mb={3}>
+          <Text fontSize="11.5px" color={t.cardTextSub} lineHeight="1.6" mb={3}>
             退出后程序会停止运行；如果只是想暂时收起来，可以勾选「缩小到托盘」。
           </Text>
 
@@ -71,7 +74,7 @@ export function ExitConfirmDialog({
               onChange={(e) => setRemember(e.target.checked)}
               colorScheme="blue"
               sx={{
-                "& .chakra-checkbox__label": { fontSize: "12px", color: "rgba(238,244,255,0.88)" },
+                "& .chakra-checkbox__label": { fontSize: "12px", color: t.cardText },
               }}
             >
               不再提醒
@@ -82,7 +85,7 @@ export function ExitConfirmDialog({
               onChange={(e) => setMinimize(e.target.checked)}
               colorScheme="blue"
               sx={{
-                "& .chakra-checkbox__label": { fontSize: "12px", color: "rgba(238,244,255,0.88)" },
+                "& .chakra-checkbox__label": { fontSize: "12px", color: t.cardText },
               }}
             >
               缩小到托盘
@@ -95,11 +98,12 @@ export function ExitConfirmDialog({
               h="32px"
               px={4}
               borderRadius="full"
-              bg="rgba(255,255,255,0.10)"
-              color="rgba(238,244,255,0.86)"
+              bg={t.cardOverlayBg}
+              color={t.cardTextSub}
+              backdropFilter={t.backdropFilter}
               fontSize="12.5px"
               fontWeight="normal"
-              _hover={{ bg: "rgba(255,255,255,0.18)", color: "#fff" }}
+              _hover={{ bg: t.cardOverlayBgHover, color: t.cardText }}
               onClick={onCancel}
             >
               取消
@@ -123,7 +127,7 @@ export function ExitConfirmDialog({
 
           {/* 右下角放一个极小的说明，避免用户不知道去哪里恢复 */}
           <Box mt={3}>
-            <Text fontSize="10px" color="rgba(214,226,245,0.42)" textAlign="right">
+            <Text fontSize="10px" color={t.cardTextMuted} textAlign="right">
               勾选「不再提醒」后，可在 设置 → 通用 → 关闭行为 改回「每次询问」
             </Text>
           </Box>

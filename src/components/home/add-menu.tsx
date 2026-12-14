@@ -28,7 +28,7 @@
  *
  * 两种存储方式的本质区别（用户原话）：
  *   「复制完了之后，内部和复制的原路径已经没有任何关系了。
- *    我为了方便把工作区复制到程序内部，然后把几个框架引用的路径改成内部，
+ *    我为了方便把工作区复制到内部，然后把几个框架引用的路径改成内部，
  *    原来的工作区已经彻底被我删干净了。」
  *
  *   → **复制 = 彻底独立**。副本和源目录再无关系，刷新永远不碰它。
@@ -39,6 +39,15 @@
  * - **不用技术词**：不说 "library"、"复制进程序目录"、"引用原目录"
  * - **用日常说法**：「搬进来」、「目录变了会自动同步」、「图片墙」
  * - **必须写清数量**：1 张 / 1 张 / N 张 —— 这是最能帮人做判断的信息
+ *
+ * 配色规则（重要，改样式时守住）
+ * ------------------------------
+ * **这里不许写死颜色**。面板主体复用 `LiquidGlassCard`，跟着
+ * 「设置 → 外观 → 玻璃效果」在 液态玻璃 / 毛玻璃 / 关闭 之间自动切换；
+ * 强调色一律取主题色 `config.primaryColor`（用户改成什么色，按钮/高亮就跟什么色），
+ * 深浅文字再用 `useColorModeValue` 跟着明暗模式走。
+ * 以前这里写死了紫色（#B9A5FF / rgba(124,92,255,…)），用户换主题色后
+ * 整个面板还是紫的，非常割裂。
  */
 
 import {
@@ -48,18 +57,15 @@ import {
   ModalBody,
   ModalCloseButton,
   ModalContent,
-  ModalHeader,
   ModalOverlay,
   Text,
   VStack,
+  useColorModeValue,
 } from "@chakra-ui/react";
 import { Copy, FilePlus2, FolderOpen, Gamepad2, Layers, Link2 } from "lucide-react";
-
-const PANEL_BG = "rgba(16,20,30,0.96)";
-const PANEL_BORDER = "rgba(255,255,255,0.12)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.62)";
-const ACCENT = "#B9A5FF";
+import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
+import { useThemeColor } from "@/contexts/theme-color-context";
+import { hexToRgba } from "@/lib/color-utils";
 
 /** 添什么 */
 export type AddChoice = "file" | "folder" | "contents" | "game";
@@ -134,203 +140,210 @@ const CHOICES: ChoiceCard[] = [
   },
 ];
 
+/** 只留结构和文案，颜色全部在组件里按主题算 */
 const STORAGE_BTN = [
   {
     key: "link" as AddStorage,
     label: "引用",
     icon: Link2,
     /** 引用：不占空间、能同步，但依赖原文件 */
-    color: "rgba(226,238,255,0.92)",
-    bg: "rgba(255,255,255,0.10)",
-    bgHover: "rgba(255,255,255,0.20)",
-    border: "rgba(255,255,255,0.20)",
   },
   {
     key: "copy" as AddStorage,
     label: "复制",
     icon: Copy,
     /** 复制：占空间、彻底独立 */
-    color: "#0F1220",
-    bg: ACCENT,
-    bgHover: "#CBB9FF",
-    border: ACCENT,
   },
 ];
 
 export function AddMenu({ isOpen, onClose, onPick, busy = null }: AddMenuProps) {
+  const { config, getContrastTextColor, getHoverColor } = useThemeColor();
+  const accent = config.primaryColor;
+
+  // 明暗两套中性色：玻璃开着时浮在壁纸上，玻璃关掉时也要能看清
+  const textMain = useColorModeValue("#16202E", "#F3F6FF");
+  const textSub = useColorModeValue("rgba(30,45,65,0.66)", "rgba(214,226,245,0.62)");
+  const cardBg = useColorModeValue("rgba(255,255,255,0.52)", "rgba(255,255,255,0.05)");
+  const cardBorder = useColorModeValue("rgba(20,32,48,0.10)", "rgba(255,255,255,0.12)");
+  const chipBg = useColorModeValue("rgba(20,32,48,0.06)", "rgba(255,255,255,0.08)");
+  const chipColor = useColorModeValue("rgba(20,32,48,0.80)", "rgba(226,238,255,0.86)");
+  const badgeBg = useColorModeValue("rgba(20,32,48,0.07)", "rgba(255,255,255,0.11)");
+  const linkBtnBg = useColorModeValue("rgba(20,32,48,0.05)", "rgba(255,255,255,0.10)");
+  const linkBtnBorder = useColorModeValue("rgba(20,32,48,0.14)", "rgba(255,255,255,0.20)");
+  const linkBtnColor = useColorModeValue("#1B2534", "rgba(226,238,255,0.92)");
+  const linkBtnHover = useColorModeValue("rgba(20,32,48,0.10)", "rgba(255,255,255,0.20)");
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.66)" backdropFilter="blur(6px)" />
-      <ModalContent
-        mx={4}
-        bg={PANEL_BG}
-        border={`1px solid ${PANEL_BORDER}`}
-        borderRadius="18px"
-        backdropFilter="blur(26px) saturate(1.3)"
-        boxShadow="0 30px 80px -30px rgba(0,0,0,0.95)"
-        color={TEXT_MAIN}
-      >
-        <ModalHeader fontSize="17px" fontWeight="bold" pb={1}>
-          你要添加什么？
-        </ModalHeader>
-        <ModalCloseButton
-          color={TEXT_SUB}
-          borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
-          _focus={{ boxShadow: "none" }}
-        />
+      {/* 遮罩跟着玻璃走：纯色模式不加模糊，玻璃模式才做背景虚化 */}
+      <ModalOverlay bg="rgba(4,8,16,0.55)" backdropFilter="blur(6px)" />
+      <ModalContent bg="transparent" boxShadow="none" p={0} mx={4}>
+        <LiquidGlassCard px={5} pt={4} pb={4} borderRadius="18px" color={textMain}>
+          <Text fontSize="17px" fontWeight="bold" pb={1}>
+            你要添加什么？
+          </Text>
+          <ModalCloseButton
+            color={textSub}
+            borderRadius="full"
+            _hover={{ bg: linkBtnHover, color: textMain }}
+            _focus={{ boxShadow: "none" }}
+          />
 
-        <ModalBody pb={4} pt={2}>
-          <VStack spacing={2.5} align="stretch">
-            {CHOICES.map((c) => {
-              const Icon = c.icon;
-              const isBusy = busy === c.key;
-              return (
-                <Box
-                  key={c.key}
-                  px={4}
-                  py={3.5}
-                  borderRadius="14px"
-                  border="1px solid"
-                  borderColor={
-                    c.highlight ? "rgba(124,92,255,0.42)" : "rgba(255,255,255,0.12)"
-                  }
-                  bg={c.highlight ? "rgba(124,92,255,0.10)" : "rgba(255,255,255,0.045)"}
-                  opacity={busy && !isBusy ? 0.5 : 1}
-                  data-add-card={c.key}
-                >
-                  <HStack align="flex-start" spacing={3}>
-                    {/* 图标 */}
-                    <Box
-                      flexShrink={0}
-                      w="38px"
-                      h="38px"
-                      borderRadius="11px"
-                      display="grid"
-                      placeItems="center"
-                      bg={
-                        c.highlight
-                          ? "rgba(124,92,255,0.28)"
-                          : "rgba(255,255,255,0.08)"
-                      }
-                      color={c.highlight ? ACCENT : "rgba(226,238,255,0.86)"}
-                      mt="1px"
-                    >
-                      <Icon size={19} strokeWidth={1.9} />
-                    </Box>
+          <ModalBody p={0} pt={2}>
+            <VStack spacing={2.5} align="stretch">
+              {CHOICES.map((c) => {
+                const Icon = c.icon;
+                const isBusy = busy === c.key;
+                return (
+                  <Box
+                    key={c.key}
+                    px={4}
+                    py={3.5}
+                    borderRadius="14px"
+                    border="1px solid"
+                    // 高亮卡片用主题色的低透明度底 + 边框，跟随用户选的主题色
+                    borderColor={c.highlight ? hexToRgba(accent, 0.45) : cardBorder}
+                    bg={c.highlight ? hexToRgba(accent, 0.10) : cardBg}
+                    opacity={busy && !isBusy ? 0.5 : 1}
+                    transition="background 0.3s, border-color 0.3s"
+                    data-add-card={c.key}
+                  >
+                    <HStack align="flex-start" spacing={3}>
+                      {/* 图标 */}
+                      <Box
+                        flexShrink={0}
+                        w="38px"
+                        h="38px"
+                        borderRadius="11px"
+                        display="grid"
+                        placeItems="center"
+                        bg={c.highlight ? hexToRgba(accent, 0.22) : chipBg}
+                        color={c.highlight ? accent : chipColor}
+                        mt="1px"
+                      >
+                        <Icon size={19} strokeWidth={1.9} />
+                      </Box>
 
-                    {/* 文字 + 两个操作按钮 */}
-                    <Box flex={1} minW={0}>
-                      <HStack spacing={2} mb={0.5} flexWrap="wrap">
-                        <Text fontSize="14px" fontWeight="semibold" noOfLines={1}>
-                          {c.title}
-                        </Text>
-                        <Text
-                          fontSize="10.5px"
-                          px={2}
-                          py="1px"
-                          borderRadius="full"
-                          bg={
-                            c.highlight
-                              ? "rgba(124,92,255,0.30)"
-                              : "rgba(255,255,255,0.11)"
-                          }
-                          color={c.highlight ? ACCENT : TEXT_SUB}
-                          flexShrink={0}
-                          data-add-count={c.count}
-                        >
-                          {c.count}
-                        </Text>
-                        {c.hint && (
+                      {/* 文字 + 两个操作按钮 */}
+                      <Box flex={1} minW={0}>
+                        <HStack spacing={2} mb={0.5} flexWrap="wrap">
+                          <Text fontSize="14px" fontWeight="semibold" noOfLines={1}>
+                            {c.title}
+                          </Text>
                           <Text
                             fontSize="10.5px"
                             px={2}
                             py="1px"
                             borderRadius="full"
-                            bg="rgba(255,184,77,0.16)"
-                            color="rgba(255,205,130,0.95)"
+                            bg={c.highlight ? hexToRgba(accent, 0.24) : badgeBg}
+                            color={c.highlight ? accent : textSub}
                             flexShrink={0}
+                            data-add-count={c.count}
                           >
-                            {c.hint}
+                            {c.count}
                           </Text>
-                        )}
-                      </HStack>
-                      <Text fontSize="12px" color={TEXT_SUB} lineHeight="tall">
-                        {c.desc}
-                      </Text>
+                          {c.hint && (
+                            <Text
+                              fontSize="10.5px"
+                              px={2}
+                              py="1px"
+                              borderRadius="full"
+                              bg="transparent"
+                              border="1px solid"
+                              borderColor={hexToRgba(accent, 0.45)}
+                              color={accent}
+                              flexShrink={0}
+                            >
+                              {c.hint}
+                            </Text>
+                          )}
+                        </HStack>
+                        <Text fontSize="12px" color={textSub} lineHeight="tall">
+                          {c.desc}
+                        </Text>
 
-                      {/* ── 引用 / 复制 ───────────────────────────────
-                          每个选项都给两个按钮，一次点击同时决定
-                          「添什么」和「怎么存」，不用再进二级菜单。 */}
-                      <VStack align="stretch" spacing={1.5} mt={2.5}>
-                        {STORAGE_BTN.map((s) => {
-                          const SIcon = s.icon;
-                          const hint = s.key === "copy" ? c.copyHint : c.linkHint;
-                          return (
-                            <HStack key={s.key} spacing={2}>
-                              <Box
-                                as="button"
-                                onClick={() => {
-                                  if (busy) return;
-                                  onClose();
-                                  onPick(c.key, s.key);
-                                }}
-                                disabled={!!busy}
-                                display="flex"
-                                alignItems="center"
-                                gap={1.5}
-                                px={3}
-                                py={1.5}
-                                borderRadius="9px"
-                                border="1px solid"
-                                borderColor={s.border}
-                                bg={s.bg}
-                                color={s.color}
-                                fontSize="12.5px"
-                                fontWeight="semibold"
-                                cursor={busy ? "not-allowed" : "pointer"}
-                                transition="all 0.14s ease"
-                                _hover={{ bg: s.bgHover }}
-                                _active={{ transform: "scale(0.97)" }}
-                                _focusVisible={{
-                                  outline: "2px solid rgba(160,138,255,0.9)",
-                                  outlineOffset: "2px",
-                                }}
-                                flexShrink={0}
-                                w="72px"
-                                justifyContent="center"
-                                data-add-storage={`${c.key}:${s.key}`}
-                                title={hint}
-                              >
-                                <SIcon size={13} />
-                                <Text as="span">{s.label}</Text>
-                              </Box>
-                              <Text
-                                fontSize="11px"
-                                color={TEXT_SUB}
-                                noOfLines={1}
-                                title={hint}
-                              >
-                                {hint}
-                              </Text>
-                            </HStack>
-                          );
-                        })}
-                      </VStack>
-                    </Box>
-                  </HStack>
-                </Box>
-              );
-            })}
-          </VStack>
+                        {/* ── 引用 / 复制 ───────────────────────────────
+                            每个选项都给两个按钮，一次点击同时决定
+                            「添什么」和「怎么存」，不用再进二级菜单。
+                            复制 = 主题色实底；引用 = 中性玻璃底。 */}
+                        <VStack align="stretch" spacing={1.5} mt={2.5}>
+                          {STORAGE_BTN.map((s) => {
+                            const SIcon = s.icon;
+                            const hint = s.key === "copy" ? c.copyHint : c.linkHint;
+                            const isCopy = s.key === "copy";
+                            return (
+                              <HStack key={s.key} spacing={2}>
+                                <Box
+                                  as="button"
+                                  onClick={() => {
+                                    if (busy) return;
+                                    onClose();
+                                    onPick(c.key, s.key);
+                                  }}
+                                  disabled={!!busy}
+                                  display="flex"
+                                  alignItems="center"
+                                  gap={1.5}
+                                  px={3}
+                                  py={1.5}
+                                  borderRadius="9px"
+                                  border="1px solid"
+                                  borderColor={isCopy ? hexToRgba(accent, 0.55) : linkBtnBorder}
+                                  bg={isCopy ? accent : linkBtnBg}
+                                  color={isCopy ? getContrastTextColor() : linkBtnColor}
+                                  fontSize="12.5px"
+                                  fontWeight="semibold"
+                                  cursor={busy ? "not-allowed" : "pointer"}
+                                  transition="all 0.14s ease"
+                                  _hover={{
+                                    bg: isCopy ? getHoverColor() : linkBtnHover,
+                                  }}
+                                  _active={{ transform: "scale(0.97)" }}
+                                  _focusVisible={{
+                                    outline: `2px solid ${hexToRgba(accent, 0.9)}`,
+                                    outlineOffset: "2px",
+                                  }}
+                                  flexShrink={0}
+                                  w="72px"
+                                  justifyContent="center"
+                                  data-add-storage={`${c.key}:${s.key}`}
+                                  title={hint}
+                                >
+                                  <SIcon size={13} />
+                                  <Text as="span">{s.label}</Text>
+                                </Box>
+                                <Text
+                                  fontSize="11px"
+                                  color={textSub}
+                                  noOfLines={1}
+                                  title={hint}
+                                >
+                                  {hint}
+                                </Text>
+                              </HStack>
+                            );
+                          })}
+                        </VStack>
+                      </Box>
+                    </HStack>
+                  </Box>
+                );
+              })}
+            </VStack>
 
-          <Text fontSize="11px" color={TEXT_SUB} mt={3} lineHeight="tall">
-            简单记法：<Text as="span" color="rgba(255,205,130,0.95)" fontWeight="semibold">复制</Text>
-            {" "}= 拷一份进来，之后原文件随便删；{" "}
-            <Text as="span" color="rgba(226,238,255,0.92)" fontWeight="semibold">引用</Text>
-            {" "}= 只记住位置，不占空间，还能跟着目录自动同步。
-          </Text>
-        </ModalBody>
+            <Text fontSize="11px" color={textSub} mt={3} lineHeight="tall">
+              简单记法：
+              <Text as="span" color={accent} fontWeight="semibold">
+                复制
+              </Text>{" "}
+              = 拷一份进来，之后原文件随便删；{" "}
+              <Text as="span" color={textMain} fontWeight="semibold">
+                引用
+              </Text>{" "}
+              = 只记住位置，不占空间，还能跟着目录自动同步。
+            </Text>
+          </ModalBody>
+        </LiquidGlassCard>
       </ModalContent>
     </Modal>
   );

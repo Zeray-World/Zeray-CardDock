@@ -18,7 +18,9 @@ import { motion } from "framer-motion";
 import { AlertTriangle, Check, FolderOpen, MoreVertical } from "lucide-react";
 import { useRef, useState } from "react";
 import { LauncherIconView, isImageIcon } from "@/components/home/launcher-icons";
+import { useThemeSurface } from "@/hooks/use-theme-surface";
 import { useThumbnail } from "@/hooks/use-thumbnail";
+import { getContrastColor, hexToRgba } from "@/lib/color-utils";
 import type { IconRule, LauncherItem } from "@/lib/launchers";
 
 /** 紧凑密度的尺寸表：一张卡从 "300x80" 收到 "220x56"，一屏能多放一倍 */
@@ -122,6 +124,7 @@ interface ProgramCardProps {
 
 /** 没有图标时用首字母色块（比空白方块好看，也不会显得像加载失败） */
 function LetterTile({ name, size = 52 }: { name: string; size?: number }) {
+  const t = useThemeSurface();
   const first = Array.from(name.trim())[0] ?? "?";
   return (
     <Flex
@@ -131,10 +134,10 @@ function LetterTile({ name, size = 52 }: { name: string; size?: number }) {
       align="center"
       justify="center"
       borderRadius={`${Math.round(size * 0.29)}px`}
-      // 浅色底 + 深蓝字：卡片本身是饱和蓝，图标位再用蓝会糊成一片
-      bg="linear-gradient(140deg, #F2F7FF 0%, #CFE0FF 100%)"
-      boxShadow="inset 0 1px 0 rgba(255,255,255,0.9), 0 6px 14px -8px rgba(8,30,90,0.9)"
-      color="#26427E"
+      // 浅色底 + 主题色淡染：卡片本身是主题色玻璃，图标位再用同色会糊成一片
+      bg={`linear-gradient(140deg, #FFFFFF 0%, ${hexToRgba(t.accent, 0.38)} 100%)`}
+      boxShadow="inset 0 1px 0 rgba(255,255,255,0.9), 0 6px 14px -8px rgba(8,30,90,0.55)"
+      color={getContrastColor(t.accent)}
       fontSize={`${Math.round(size * 0.38)}px`}
       fontWeight="bold"
       userSelect="none"
@@ -165,6 +168,8 @@ export function ProgramCard({
   minimal = false,
   iconRules,
 }: ProgramCardProps) {
+  // 卡片皮肤的取色统一走主题（液态玻璃 / 毛玻璃 / 纯色 + 主题色）
+  const t = useThemeSurface();
   const [hovered, setHovered] = useState(false);
   /** 拖到本卡上方时高亮（给出"会落在这里"的反馈） */
   const [dragOver, setDragOver] = useState(false);
@@ -239,16 +244,16 @@ export function ProgramCard({
           py={3}
           borderRadius="20px"
           border="1px solid"
-          borderColor={missing ? "rgba(255,132,132,0.75)" : "rgba(147,197,253,0.42)"}
-          bg="linear-gradient(135deg, rgba(56,132,255,0.50) 0%, rgba(28,80,205,0.42) 55%, rgba(40,96,235,0.46) 100%)"
-          backdropFilter="blur(20px) saturate(1.45)"
-          boxShadow="0 12px 30px -20px rgba(10,50,160,0.85), inset 0 1px 0 rgba(255,255,255,0.20)"
+          borderColor={missing ? "rgba(255,132,132,0.75)" : t.cardBorder}
+          bg={t.cardBg}
+          backdropFilter={t.backdropFilter}
+          boxShadow={t.cardShadow}
           transition="transform 0.18s ease, box-shadow 0.18s ease, background 0.18s ease"
           cursor="pointer"
           _hover={{
             transform: "translateY(-3px)",
-            bg: "linear-gradient(135deg, rgba(70,145,255,0.62) 0%, rgba(34,90,215,0.55) 55%, rgba(50,108,245,0.58) 100%)",
-            boxShadow: "0 20px 40px -20px rgba(10,50,160,0.95), inset 0 1px 0 rgba(255,255,255,0.30)",
+            bg: t.cardBgHover,
+            boxShadow: t.cardShadowHover,
           }}
           _active={{ transform: "scale(0.96)" }}
         >
@@ -262,7 +267,7 @@ export function ProgramCard({
             bg={
               thumb.url && isThumbnailUrl(thumb.url)
                 ? "transparent"
-                : "rgba(255,255,255,0.14)"
+                : t.cardTileBg
             }
             overflow="hidden"
           >
@@ -282,12 +287,12 @@ export function ProgramCard({
           <Text
             fontSize="13px"
             fontWeight="semibold"
-            color="#FFFFFF"
+            color={t.cardText}
             noOfLines={1}
             w="100%"
             textAlign="center"
             lineHeight="1.3"
-            textShadow="0 1px 10px rgba(4,18,60,0.55)"
+            textShadow={t.cardTextShadow}
           >
             {item.name}
           </Text>
@@ -332,31 +337,30 @@ export function ProgramCard({
         border="1px solid"
         borderColor={
           selected
-            ? "rgba(255,255,255,0.95)"
+            ? t.cardSelectedRing
             : dragOver || dropHint
-              ? "rgba(190,175,255,0.95)"
+              ? t.accentBorder
               : missing
                 ? "rgba(255,132,132,0.85)"
                 : hovered
-                  ? "rgba(180,214,255,0.72)"
-                  : "rgba(147,197,253,0.42)"
+                  ? t.cardBorderHover
+                  : t.cardBorder
         }
-        // 卡片是「蓝色」这件事必须在任何壁纸上都成立：
-        // 0.30 透明度在亮色壁纸上会被冲成灰白（实测过），所以蓝得更实一些，
-        // 同时保留一定通透感，避免变成纯色块。
-        bg="linear-gradient(135deg, rgba(56,132,255,0.50) 0%, rgba(28,80,205,0.42) 55%, rgba(40,96,235,0.46) 100%)"
-        backdropFilter="blur(20px) saturate(1.45)"
+        // 皮肤跟着「设置 → 外观 → 玻璃效果」走：液态玻璃用主题色半透明，
+        // 毛玻璃用磨砂灰白，纯色是不透明底；不再写死蓝色渐变。
+        bg={t.cardBg}
+        backdropFilter={t.backdropFilter}
         boxShadow={
           selected
-            ? "0 0 0 2px rgba(255,255,255,0.85), 0 18px 40px -20px rgba(10,50,160,0.95)"
+            ? `0 0 0 2px ${t.cardSelectedRing}, ${t.cardShadow}`
             : dragOver || dropHint
-              ? // 有别的卡正被拖到本卡上方：给一圈紫色提示「松手会落在这里」
-                "0 0 0 2px rgba(190,175,255,0.85), 0 18px 40px -20px rgba(60,30,160,0.95)"
+              ? // 有别的卡正被拖到本卡上方：给一圈主题色提示「松手会落在这里」
+                `0 0 0 2px ${t.accentBorder}, ${t.cardShadow}`
               : missing
-                ? "0 0 0 1px rgba(255,132,132,0.55), 0 12px 30px -20px rgba(120,10,10,0.9)"
+                ? `0 0 0 1px rgba(255,132,132,0.55), ${t.cardShadow}`
                 : hovered
-                  ? "0 22px 46px -20px rgba(10,50,160,0.95), inset 0 1px 0 rgba(255,255,255,0.30)"
-                  : "0 12px 30px -20px rgba(10,50,160,0.85), inset 0 1px 0 rgba(255,255,255,0.20)"
+                  ? t.cardShadowHover
+                  : t.cardShadow
         }
         transform={hovered ? "translateY(-4px)" : "translateY(0)"}
         transition="transform 0.28s cubic-bezier(0.22,1,0.36,1), box-shadow 0.28s ease, border-color 0.28s ease"
@@ -414,8 +418,7 @@ export function ProgramCard({
             width: "45%",
             height: "180%",
             pointerEvents: "none",
-            background:
-              "linear-gradient(100deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.16) 45%, rgba(255,255,255,0) 100%)",
+            background: t.cardShine,
             transform: "translateX(-160%) skewX(-12deg)",
             transition: "transform 0.75s cubic-bezier(0.22,1,0.36,1)",
           },
@@ -454,7 +457,7 @@ export function ProgramCard({
             transform={hovered ? "scale(1.06)" : "scale(1)"}
             filter={launching ? "brightness(0.85)" : "none"}
             _active={{ transform: "scale(0.94)" }}
-            _focusVisible={{ outline: "2px solid rgba(191,219,254,0.9)", outlineOffset: "2px" }}
+            _focusVisible={{ outline: `2px solid ${hexToRgba(t.accent, 0.9)}`, outlineOffset: "2px" }}
           >
             {isImageIcon(thumb.url) ? (
               <Flex
@@ -463,9 +466,9 @@ export function ProgramCard({
                 align="center"
                 justify="center"
                 borderRadius={`${s.iconRadius}px`}
-                bg="rgba(255,255,255,0.20)"
-                border="1px solid rgba(255,255,255,0.34)"
-                boxShadow="inset 0 1px 0 rgba(255,255,255,0.30)"
+                bg={t.cardTileBg}
+                border={`1px solid ${t.cardTileBorder}`}
+                boxShadow={`inset 0 1px 0 ${t.cardTileBorder}`}
                 overflow="hidden"
                 position="relative"
               >
@@ -497,9 +500,7 @@ export function ProgramCard({
             )}
 
             {/* 角标：贴在大图标右上角。
-                配色跟卡片同一套蓝白：浅色玻璃底 + 深蓝图标。
-                以前是近黑底（rgba(16,22,38,0.92)），在整片蓝玻璃上看着像贴了块
-                黑胶布，很跳；现在靠柔和投影从图标块上"浮"起来，深浅壁纸都看得清。 */}
+                配色跟卡片同一套：浅色玻璃底 + 主题色描边，深色图标保证可读。 */}
             {item.badge && (
               <Flex
                 position="absolute"
@@ -510,10 +511,10 @@ export function ProgramCard({
                 align="center"
                 justify="center"
                 borderRadius="8px"
-                bg="linear-gradient(150deg, #FFFFFF 0%, #E3EEFF 100%)"
-                border="1px solid rgba(122,166,255,0.55)"
-                boxShadow="0 4px 10px -3px rgba(8,28,78,0.60), 0 0 0 1.5px rgba(255,255,255,0.55), inset 0 1px 0 rgba(255,255,255,0.95)"
-                color="#2A57CF"
+                bg={`linear-gradient(150deg, #FFFFFF 0%, ${hexToRgba(t.accent, 0.38)} 100%)`}
+                border={`1px solid ${t.accentBorder}`}
+                boxShadow="0 4px 10px -3px rgba(8,28,78,0.45), 0 0 0 1.5px rgba(255,255,255,0.45), inset 0 1px 0 rgba(255,255,255,0.95)"
+                color={getContrastColor(t.accent)}
                 pointerEvents="none"
               >
                 <LauncherIconView icon={item.badge} size={s.badgeIcon} />
@@ -535,7 +536,7 @@ export function ProgramCard({
               textAlign="left"
               cursor="pointer"
               title={`启动 ${item.name}`}
-              _focusVisible={{ outline: "2px solid rgba(191,219,254,0.9)", outlineOffset: "2px" }}
+              _focusVisible={{ outline: `2px solid ${hexToRgba(t.accent, 0.9)}`, outlineOffset: "2px" }}
             >
               <HStack spacing={1.5} align="center">
                 {missing && (
@@ -552,10 +553,10 @@ export function ProgramCard({
                 <Text
                   fontSize={s.nameSize}
                   fontWeight="semibold"
-                  color="#FFFFFF"
+                  color={t.cardText}
                   noOfLines={1}
                   letterSpacing="0.01em"
-                  textShadow="0 1px 10px rgba(4,18,60,0.55)"
+                  textShadow={t.cardTextShadow}
                 >
                   {item.name}
                 </Text>
@@ -577,7 +578,7 @@ export function ProgramCard({
                   mt={1}
                   maxW="100%"
                   cursor="pointer"
-                  color={hovered ? "rgba(240,247,255,0.98)" : "rgba(228,240,255,0.84)"}
+                  color={hovered ? t.cardText : t.cardTextSub}
                   transition="color 0.2s ease"
                   _hover={{ textDecoration: "underline", textUnderlineOffset: "2px" }}
                   _focusVisible={{ outline: "2px solid rgba(191,219,254,0.9)", outlineOffset: "2px" }}
@@ -602,7 +603,7 @@ export function ProgramCard({
             {sourceLabel && (
               <Text
                 fontSize="10px"
-                color="rgba(226,238,255,0.62)"
+                color={t.cardTextMuted}
                 mt={compact ? 0.5 : 1}
                 noOfLines={1}
                 letterSpacing="0.02em"
@@ -630,21 +631,27 @@ export function ProgramCard({
             h="18px"
             borderRadius="5px"
             border="1.5px solid"
-            borderColor={selected ? "#FFFFFF" : "rgba(255,255,255,0.62)"}
-            bg={selected ? "#FFFFFF" : "rgba(8,20,60,0.30)"}
+            borderColor={selected ? t.cardSelectedRing : t.cardOverlayBorder}
+            bg={selected ? t.cardSelectedRing : t.cardOverlayBg}
             display="grid"
             placeItems="center"
             opacity={selected || hovered ? 1 : 0.55}
             transition="all 0.16s ease"
-            _hover={{ borderColor: "#fff", bg: selected ? "#fff" : "rgba(255,255,255,0.26)", opacity: 1 }}
-            _focusVisible={{ outline: "2px solid rgba(191,219,254,0.95)", outlineOffset: "2px" }}
+            _hover={{
+              borderColor: t.cardSelectedRing,
+              bg: selected ? t.cardSelectedRing : t.cardOverlayBgHover,
+              opacity: 1,
+            }}
+            _focusVisible={{ outline: `2px solid ${hexToRgba(t.accent, 0.95)}`, outlineOffset: "2px" }}
             onClick={(e) => {
               // 不能冒泡到卡片上，否则勾选会顺手启动程序
               e.stopPropagation();
               onToggleSelect?.(item);
             }}
           >
-            {selected && <Check size={12} color="#2A54C8" strokeWidth={3.2} />}
+            {selected && (
+              <Check size={12} color={getContrastColor(t.cardSelectedRing)} strokeWidth={3.2} />
+            )}
           </Box>
         )}
 
@@ -664,13 +671,17 @@ export function ProgramCard({
           display="grid"
           placeItems="center"
           borderRadius="full"
-          color="rgba(235,245,255,0.88)"
-          bg="rgba(10,24,60,0.30)"
-          border="1px solid rgba(255,255,255,0.20)"
+          color={t.cardOverlayInk}
+          bg={t.cardOverlayBg}
+          border={`1px solid ${t.cardOverlayBorder}`}
           opacity={hovered ? 1 : 0.82}
           transition="all 0.16s ease"
-          _hover={{ bg: "rgba(255,255,255,0.24)", color: "#fff", borderColor: "rgba(255,255,255,0.45)" }}
-          _focusVisible={{ outline: "2px solid rgba(191,219,254,0.95)", outlineOffset: "2px" }}
+          _hover={{
+            bg: t.cardOverlayBgHover,
+            color: t.cardText,
+            borderColor: t.cardBorderHover,
+          }}
+          _focusVisible={{ outline: `2px solid ${hexToRgba(t.accent, 0.95)}`, outlineOffset: "2px" }}
           // openMenu 内部已经 stopPropagation（见它的定义），不会冒泡到卡片
           onClick={openMenu}
         >
@@ -695,8 +706,8 @@ export function ProgramCard({
             borderRadius="full"
             fontSize="10px"
             color="rgba(255,225,235,0.95)"
-            bg="rgba(10,24,60,0.30)"
-            border="1px solid rgba(255,255,255,0.20)"
+            bg={t.cardOverlayBg}
+            border={`1px solid ${t.cardOverlayBorder}`}
             transition="all 0.16s ease"
             _hover={{ bg: "rgba(255,90,120,0.34)", color: "#fff" }}
             onClick={(e) => {

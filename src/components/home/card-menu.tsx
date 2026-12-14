@@ -14,6 +14,7 @@
 
 import { Box, HStack, Text, VStack } from "@chakra-ui/react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useThemeSurface } from "@/hooks/use-theme-surface";
 import {
   FolderInput,
   FolderOpen,
@@ -56,10 +57,6 @@ interface CardContextMenuProps {
   onCopyIntoLibrary: (item: LauncherItem) => void;
 }
 
-const PANEL_BG = "rgba(16,20,30,0.97)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.60)";
-
 export function CardContextMenu({
   anchor,
   item,
@@ -74,6 +71,8 @@ export function CardContextMenu({
   onDelete,
   onCopyIntoLibrary,
 }: CardContextMenuProps) {
+  // 菜单皮肤跟着主题（液态玻璃 / 毛玻璃 / 纯色）
+  const t = useThemeSurface();
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
 
@@ -212,9 +211,10 @@ export function CardContextMenu({
       w="196px"
       py={1.5}
       borderRadius="14px"
-      bg={PANEL_BG}
-      border="1px solid rgba(255,255,255,0.14)"
-      backdropFilter="blur(26px) saturate(1.3)"
+      bg={t.cardBg}
+      border="1px solid"
+      borderColor={t.cardBorder}
+      backdropFilter={t.backdropFilter}
       boxShadow="0 24px 60px -22px rgba(0,0,0,0.9)"
       // 出现时别惊动下面的卡片
       onMouseDown={(e) => e.stopPropagation()}
@@ -228,7 +228,7 @@ export function CardContextMenu({
           px={3}
           py={1.5}
           fontSize="11px"
-          color={TEXT_SUB}
+          color={t.cardTextSub}
           noOfLines={1}
           letterSpacing="0.02em"
         >
@@ -239,7 +239,7 @@ export function CardContextMenu({
       <VStack spacing={0} align="stretch">
         {actions.map((a) => {
           const Icon = a.icon;
-          const color = a.danger ? "#FF9B9B" : a.accent ?? TEXT_MAIN;
+          const color = a.danger ? "#FF9B9B" : a.accent ?? t.cardText;
           return (
             <HStack
               key={a.key}
@@ -258,7 +258,7 @@ export function CardContextMenu({
               cursor="pointer"
               transition="background 0.14s ease"
               _hover={{
-                bg: a.danger ? "rgba(255,90,90,0.22)" : "rgba(255,255,255,0.10)",
+                bg: a.danger ? "rgba(255,90,90,0.22)" : t.cardOverlayBgHover,
                 color: a.danger ? "#fff" : color,
               }}
               _active={{ transform: "scale(0.985)" }}

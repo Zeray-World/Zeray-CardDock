@@ -20,6 +20,8 @@ import {
 import { AnimatePresence, motion } from "framer-motion";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
 import { useAddProgress } from "@/hooks/use-add-progress";
+import { useThemeSurface } from "@/hooks/use-theme-surface";
+import { getContrastColor } from "@/lib/color-utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { store } from "@/lib/store";
 import { getGreeting } from "@/lib/greetings";
@@ -684,6 +686,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   const [data, setData] = useState<LauncherData | null>(null);
   // 「添加程序 / 目录 / 资源」的灵动岛进度（开始立即显示，失败换成错误图标）
   const addProgress = useAddProgress();
+  // 工具栏 / 标签 / 按钮的皮肤：跟着 液态玻璃 / 毛玻璃 / 纯色 + 主题色走
+  const t = useThemeSurface();
   /**
    * `data` 的实时镜像。
    *
@@ -4403,10 +4407,11 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 align="center"
                 justify="center"
                 borderRadius="12px"
-                bg="rgba(20,21,25,0.62)"
-                border="1px solid rgba(255,255,255,0.18)"
-                backdropFilter="blur(12px)"
-                color="#EAF2FF"
+                bg={t.controlBg}
+                border="1px solid"
+                borderColor={t.controlBorder}
+                backdropFilter={t.backdropFilter}
+                color={t.controlText}
               >
                 <LauncherIconView icon={activePage?.icon ?? "preset:grid"} size={20} />
               </Flex>
@@ -4429,15 +4434,15 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                   px={2.5}
                   borderRadius="full"
                   leftIcon={<LuPencil size={11} />}
-                  bg="rgba(20,21,25,0.78)"
-                  color="#F2F3F7"
+                  bg={t.controlBg}
+                  color={t.controlText}
                   border="1px solid"
-                  borderColor="rgba(255,255,255,0.22)"
-                  backdropFilter="blur(10px)"
+                  borderColor={t.controlBorder}
+                  backdropFilter={t.backdropFilter}
                   fontSize="2xs"
                   fontWeight="normal"
                   flexShrink={0}
-                  _hover={{ bg: "rgba(40,42,50,0.92)", borderColor: "rgba(255,255,255,0.40)" }}
+                  _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
                   _active={{ transform: "scale(0.96)" }}
                   onClick={() => setPageModal({ mode: "edit", scope: "big", page: activePage })}
                 >
@@ -4457,12 +4462,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 }}
                 placeholder="输入你想显示的文字，留空则恢复自动问候"
                 size="md"
-                // 深底白字：亮色壁纸上用浅色输入框会看不清自己在打什么
-                bg="rgba(20,21,25,0.86)"
-                color="#F2F3F7"
-                borderColor="rgba(255,255,255,0.24)"
-                _placeholder={{ color: "rgba(242,243,247,0.45)" }}
-                _hover={{ borderColor: "rgba(255,255,255,0.36)" }}
+                // 皮肤跟着主题：玻璃模式半透明底 + 模糊，纯色模式不透明底
+                bg={t.controlBg}
+                color={t.controlText}
+                borderColor={t.controlBorder}
+                _placeholder={{ color: t.cardTextMuted }}
+                _hover={{ borderColor: t.cardBorderHover }}
                 _focus={{ borderColor: "rgba(120,150,255,0.7)", boxShadow: "none" }}
                 backdropFilter="blur(10px)"
                 borderRadius="xl"
@@ -4532,11 +4537,11 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 px={2.5}
                 borderRadius="full"
                 leftIcon={<LuPencil size={11} />}
-                bg="rgba(20,21,25,0.78)"
-                color="#F2F3F7"
+                bg={t.controlBg}
+                color={t.controlText}
                 border="1px solid"
-                borderColor="rgba(255,255,255,0.22)"
-                backdropFilter="blur(10px)"
+                borderColor={t.controlBorder}
+                backdropFilter={t.backdropFilter}
                 fontSize="2xs"
                 fontWeight="normal"
                 flexShrink={0}
@@ -4579,12 +4584,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                         size="xs"
                         borderRadius="full"
                         leftIcon={<LuShieldAlert size={13} />}
-                        bg="rgba(20,21,25,0.72)"
-                        color="#F2F3F7"
+                        bg={t.controlBg}
+                        color={t.controlText}
                         border="1px solid"
-                        borderColor="rgba(255,255,255,0.18)"
-                        backdropFilter="blur(10px)"
-                        _hover={{ bg: "rgba(40,42,50,0.9)", borderColor: "rgba(255,255,255,0.32)" }}
+                        borderColor={t.controlBorder}
+                        backdropFilter={t.backdropFilter}
+                        _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
                         fontSize="xs"
                         fontWeight="normal"
                         isLoading={elevating}
@@ -4613,15 +4618,20 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={4}
               borderRadius="full"
               leftIcon={<Plus size={15} />}
-              // 和「添加分页 / 搜索 / 体检 / 删除分页」保持一致：深玻璃底 + 浅色字，
-              // 不再用紫色渐变（用户反馈紫色和整体界面不搭）。
-              bg="rgba(20,21,25,0.62)"
-              color="#EDE9FF"
+              // 皮肤跟着「设置 → 外观 → 玻璃效果」走：玻璃模式半透明 + 模糊，
+              // 纯色模式不透明；边框用主题色，不再写死紫色。
+              bg={t.controlBg}
+              color={t.controlText}
               fontSize="13px"
               fontWeight="medium"
-              border="1px solid rgba(170,150,255,0.50)"
-              backdropFilter="blur(12px)"
-              _hover={{ bg: "rgba(40,42,52,0.88)", transform: "translateY(-1px)" }}
+              border="1px solid"
+              borderColor={t.accentBorder}
+              backdropFilter={t.backdropFilter}
+              _hover={{
+                bg: t.controlBgHover,
+                color: t.controlTextHover,
+                transform: "translateY(-1px)",
+              }}
               _active={{ transform: "scale(0.97)" }}
               transition="transform 0.18s ease, background 0.18s ease"
               isDisabled={!activePage}
@@ -4637,15 +4647,19 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={4}
               borderRadius="full"
               leftIcon={<FolderPlus size={15} />}
-              // 半透明白底在亮色壁纸上会变成"一块白板"，文字直接消失（实测过）；
-              // 固定深玻璃 + 浅色字，任何壁纸下都读得出来。
-              bg="rgba(20,21,25,0.62)"
-              color="#EDE9FF"
+              // 和「添加」同一套主题皮肤：玻璃/纯色自动切换，字色跟明暗模式
+              bg={t.controlBg}
+              color={t.controlText}
               fontSize="13px"
               fontWeight="medium"
-              border="1px solid rgba(170,150,255,0.50)"
-              backdropFilter="blur(12px)"
-              _hover={{ bg: "rgba(40,42,52,0.88)", transform: "translateY(-1px)" }}
+              border="1px solid"
+              borderColor={t.controlBorder}
+              backdropFilter={t.backdropFilter}
+              _hover={{
+                bg: t.controlBgHover,
+                color: t.controlTextHover,
+                transform: "translateY(-1px)",
+              }}
               _active={{ transform: "scale(0.97)" }}
               transition="transform 0.18s ease, background 0.18s ease"
               onClick={() => setPageModal({ mode: "create", page: null })}
@@ -4659,13 +4673,18 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={4}
               borderRadius="full"
               leftIcon={<Trash2 size={15} />}
-              bg="rgba(20,21,25,0.62)"
+              // 删除是危险操作：底色仍跟主题皮肤，只有描边/字保留红色语义
+              bg={t.controlBg}
               color="#FFD7D7"
               fontSize="13px"
               fontWeight="medium"
               border="1px solid rgba(255,140,140,0.40)"
-              backdropFilter="blur(12px)"
-              _hover={{ bg: "rgba(120,32,32,0.62)", color: "#fff", transform: "translateY(-1px)" }}
+              backdropFilter={t.backdropFilter}
+              _hover={{
+                bg: "rgba(120,32,32,0.62)",
+                color: "#fff",
+                transform: "translateY(-1px)",
+              }}
               _active={{ transform: "scale(0.97)" }}
               transition="transform 0.18s ease, background 0.18s ease"
               onClick={() => setDeletePageOpen(true)}
@@ -4682,13 +4701,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={3.5}
               borderRadius="full"
               leftIcon={<Search size={13} />}
-              bg="rgba(20,21,25,0.52)"
-              color="rgba(232,238,255,0.86)"
+              bg={t.controlBg}
+              color={t.controlText}
               fontSize="12px"
               fontWeight="normal"
-              border="1px solid rgba(255,255,255,0.20)"
-              backdropFilter="blur(10px)"
-              _hover={{ bg: "rgba(38,41,52,0.86)", color: "#fff" }}
+              border="1px solid"
+              borderColor={t.controlBorder}
+              backdropFilter={t.backdropFilter}
+              _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
               onClick={() => setSearchOpen(true)}
               title="全局搜索（Ctrl+K）：按名字 / 路径 / 分页搜，回车直接启动"
             >
@@ -4700,13 +4720,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={3.5}
               borderRadius="full"
               leftIcon={<Stethoscope size={13} />}
-              bg="rgba(20,21,25,0.52)"
-              color="rgba(232,238,255,0.86)"
+              bg={t.controlBg}
+              color={t.controlText}
               fontSize="12px"
               fontWeight="normal"
-              border="1px solid rgba(255,255,255,0.20)"
-              backdropFilter="blur(10px)"
-              _hover={{ bg: "rgba(38,41,52,0.86)", color: "#fff" }}
+              border="1px solid"
+              borderColor={t.controlBorder}
+              backdropFilter={t.backdropFilter}
+              _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
               onClick={() => void runHealthCheck()}
               title="全量体检：扫出失效路径、重复卡片"
             >
@@ -4722,16 +4743,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={3.5}
               borderRadius="full"
               leftIcon={prefs.minimalMode ? <Rows3 size={13} /> : <Grid2X2 size={13} />}
-              bg={prefs.minimalMode ? "rgba(124,92,255,0.42)" : "rgba(20,21,25,0.52)"}
-              color={prefs.minimalMode ? "#FFFFFF" : "rgba(232,238,255,0.86)"}
+              bg={prefs.minimalMode ? t.activeBg : t.controlBg}
+              color={prefs.minimalMode ? t.activeText : t.controlText}
               fontSize="12px"
               fontWeight={prefs.minimalMode ? "medium" : "normal"}
               border="1px solid"
-              borderColor={
-                prefs.minimalMode ? "rgba(190,175,255,0.62)" : "rgba(255,255,255,0.20)"
-              }
-              backdropFilter="blur(10px)"
-              _hover={{ bg: "rgba(38,41,52,0.90)", color: "#fff" }}
+              borderColor={prefs.minimalMode ? t.activeBorder : t.controlBorder}
+              backdropFilter={t.backdropFilter}
+              _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
               isDisabled={isHome}
               onClick={toggleMinimalMode}
               title={
@@ -4813,20 +4832,19 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 pr={active ? 2.5 : 3.5}
                 flexShrink={0}
                 borderRadius="full"
-                // 和右上角那排按钮同一套深玻璃配色；激活态只把底色提亮一点，
-                // 不再用紫色渐变（用户反馈紫色和整体界面不搭）。
-                bg={active ? "rgba(20,21,25,0.72)" : "rgba(20,21,25,0.58)"}
-                color={active ? "#EDE9FF" : "rgba(238,242,255,0.88)"}
+                // 和右上角那排按钮同一套主题皮肤；激活态用主题色强调
+                bg={active ? t.activeBg : t.controlBg}
+                color={active ? t.activeText : t.controlText}
                 border="1px solid"
-                borderColor={active ? "rgba(170,150,255,0.58)" : "rgba(255,255,255,0.20)"}
-                backdropFilter="blur(14px)"
+                borderColor={active ? t.activeBorder : t.controlBorder}
+                backdropFilter={t.backdropFilter}
                 boxShadow="none"
                 transition="all 0.22s ease"
                 _hover={{
-                  bg: "rgba(40,43,54,0.88)",
-                  color: "#fff",
+                  bg: t.controlBgHover,
+                  color: t.controlTextHover,
                 }}
-                _focusVisible={{ outline: "2px solid rgba(190,175,255,0.9)", outlineOffset: "2px" }}
+                _focusVisible={{ outline: `2px solid ${t.accentBorder}`, outlineOffset: "2px" }}
                 title={`${tab.name} · ${tab.items.length} 个 · 双击编辑分页`}
               >
                 <LauncherIconView icon={tab.icon} size={14} />
@@ -4840,8 +4858,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                     px={1.5}
                     py="1px"
                     borderRadius="full"
-                    bg="rgba(255,255,255,0.22)"
-                    color="#fff"
+                    bg={t.accentSoft}
+                    color={t.activeText}
                   >
                     {tab.items.length}
                   </Text>
@@ -4856,7 +4874,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             排序按钮也是同一个位置，理由一样：它是「当前这一页怎么显示」的设置。 */}
         <HStack spacing={1.5} justify="flex-end" mt={2} flexShrink={0}>
           {activeTab?.source?.dir && (
-            <Text fontSize="10.5px" color="rgba(226,238,255,0.5)" mr={1} noOfLines={1}>
+            <Text fontSize="10.5px" color={t.cardTextMuted} mr={1} noOfLines={1}>
               {lastSync?.tabId === activeTab.id
                 ? lastSync.text
                 : humanAgo(activeTab.source.lastSyncAt)}
@@ -4874,13 +4892,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 <RefreshCw size={12} />
               )
             }
-            bg="rgba(20,21,25,0.55)"
-            color="rgba(232,238,255,0.86)"
+            bg={t.controlBg}
+            color={t.controlText}
             fontSize="11.5px"
             fontWeight="normal"
-            border="1px solid rgba(255,255,255,0.18)"
-            backdropFilter="blur(10px)"
-            _hover={{ bg: "rgba(38,41,52,0.88)", color: "#fff" }}
+            border="1px solid"
+            borderColor={t.controlBorder}
+            backdropFilter={t.backdropFilter}
+            _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
             isDisabled={!activeTab || refreshingTabId === activeTab.id}
             onClick={() => {
               if (activeTab) void handleRefreshTab(activeTab);
@@ -4903,20 +4922,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={2.5}
               borderRadius="full"
               leftIcon={<ArrowUpDown size={12} />}
-              bg={
-                activeTab?.sort
-                  ? "rgba(124,92,255,0.30)"
-                  : "rgba(20,21,25,0.55)"
-              }
-              color="rgba(232,238,255,0.86)"
+              bg={activeTab?.sort ? t.activeBg : t.controlBg}
+              color={activeTab?.sort ? t.activeText : t.controlText}
               fontSize="11.5px"
               fontWeight="normal"
               border="1px solid"
-              borderColor={
-                activeTab?.sort ? "rgba(190,175,255,0.5)" : "rgba(255,255,255,0.18)"
-              }
-              backdropFilter="blur(10px)"
-              _hover={{ bg: "rgba(38,41,52,0.88)", color: "#fff" }}
+              borderColor={activeTab?.sort ? t.activeBorder : t.controlBorder}
+              backdropFilter={t.backdropFilter}
+              _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
               isDisabled={!activeTab}
               onClick={() => setSortMenuOpen((v) => !v)}
               title="排序：按名字 / 大小 / 目录与文件"
@@ -4962,7 +4975,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             backdropFilter="blur(14px)"
             flexShrink={0}
           >
-            <Text fontSize="12.5px" color="#EAF2FF" fontWeight="medium">
+            <Text fontSize="12.5px" color={t.controlText} fontWeight="medium">
               已选 {selectedItems.length} 个
             </Text>
             <Box flex={1} />
@@ -5178,9 +5191,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               <Box
                 flexShrink={0}
                 borderRadius="18px"
-                bg="rgba(14,20,36,0.55)"
-                border="1px solid rgba(255,255,255,0.12)"
-                backdropFilter="blur(16px) saturate(1.3)"
+                bg={t.cardBg}
+                border="1px solid"
+                borderColor={t.cardBorder}
+                backdropFilter={t.backdropFilter}
                 px={2.5}
                 py={2.5}
                 data-grid-panel="favorites"
@@ -5189,10 +5203,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                   <Box color="#FF9BB5" lineHeight={0}>
                     <Heart size={12} fill="#FF9BB5" />
                   </Box>
-                  <Text fontSize="12px" fontWeight="medium" color="#F2F6FF" lineHeight="1">
+                  <Text fontSize="12px" fontWeight="medium" color={t.cardText} lineHeight="1">
                     收藏
                   </Text>
-                  <Text fontSize="10px" color="rgba(228,238,255,0.55)" lineHeight="1">
+                  <Text fontSize="10px" color={t.cardTextMuted} lineHeight="1">
                     {favorites.length}
                   </Text>
                   <Box flex={1} />
@@ -5201,11 +5215,11 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                     px={1.5}
                     h="16px"
                     borderRadius="full"
-                    bg="rgba(255,255,255,0.12)"
-                    color="rgba(228,238,255,0.78)"
+                    bg={t.cardOverlayBg}
+                    color={t.cardTextSub}
                     fontSize="9.5px"
                     lineHeight="1"
-                    _hover={{ bg: "rgba(255,255,255,0.22)", color: "#fff" }}
+                    _hover={{ bg: t.cardOverlayBgHover, color: t.cardText }}
                     onClick={() => setFavCollapsed((v) => !v)}
                   >
                     {favCollapsed ? "展开" : "收起"}
@@ -5235,15 +5249,15 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                           px={1}
                           py={1.5}
                           borderRadius="11px"
-                          bg="rgba(255,255,255,0.055)"
+                          bg={t.cardOverlayBg}
                           border="1px solid"
                           borderColor={
-                            missingHit ? "rgba(255,132,132,0.6)" : "rgba(255,255,255,0.10)"
+                            missingHit ? "rgba(255,132,132,0.6)" : t.cardOverlayBorder
                           }
                           transition="all 0.16s ease"
                           _hover={{
-                            bg: "rgba(70,110,200,0.34)",
-                            borderColor: "rgba(180,214,255,0.5)",
+                            bg: t.accentSoft,
+                            borderColor: t.accentBorder,
                             transform: "translateY(-1px)",
                           }}
                           _active={{ transform: "scale(0.96)" }}
@@ -5254,20 +5268,20 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                             align="center"
                             justify="center"
                             borderRadius="10px"
-                            bg="rgba(255,255,255,0.13)"
+                            bg={t.cardTileBg}
                             overflow="hidden"
                           >
                             {f.item.icon ? (
                               <LauncherIconView icon={f.item.icon} size={23} />
                             ) : (
-                              <Text fontSize="12px" fontWeight="bold" color="#DCE9FF">
+                              <Text fontSize="12px" fontWeight="bold" color={t.cardText}>
                                 {(Array.from(f.item.name)[0] ?? "?").toUpperCase()}
                               </Text>
                             )}
                           </Flex>
                           <Text
                             fontSize="11px"
-                            color="rgba(238,244,255,0.88)"
+                            color={t.cardTextSub}
                             noOfLines={1}
                             w="100%"
                             textAlign="center"
@@ -5292,8 +5306,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                         justifyContent="center"
                         gap={0.5}
                         borderRadius="11px"
-                        bg="rgba(124,92,255,0.55)"
-                        border="1px solid rgba(190,175,255,0.55)"
+                        bg={t.activeBg}
+                        border="1px solid"
+                        borderColor={t.activeBorder}
                         color="#fff"
                         title={`还有 ${favRestCount} 个收藏，点开看全部`}
                         _hover={{ bg: "rgba(140,110,255,0.82)" }}
@@ -5316,18 +5331,19 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               <Box
                 flexShrink={0}
                 borderRadius="18px"
-                bg="rgba(14,20,36,0.55)"
-                border="1px solid rgba(255,255,255,0.12)"
-                backdropFilter="blur(16px) saturate(1.3)"
+                bg={t.cardBg}
+                border="1px solid"
+                borderColor={t.cardBorder}
+                backdropFilter={t.backdropFilter}
                 px={2.5}
                 py={2.5}
                 data-grid-panel="recent"
               >
                 <HStack spacing={1.5} mb={2} align="center">
-                  <Text fontSize="12px" fontWeight="medium" color="#F2F6FF" lineHeight="1">
+                  <Text fontSize="12px" fontWeight="medium" color={t.cardText} lineHeight="1">
                     最近使用
                   </Text>
-                  <Text fontSize="10px" color="rgba(228,238,255,0.55)" lineHeight="1">
+                  <Text fontSize="10px" color={t.cardTextMuted} lineHeight="1">
                     {recentItems.length}
                   </Text>
                 </HStack>
@@ -5349,17 +5365,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                       px={1}
                       py={1.5}
                       borderRadius="11px"
-                      bg="rgba(255,255,255,0.055)"
+                      bg={t.cardOverlayBg}
                       border="1px solid"
                       borderColor={
                         missingPaths.has(normalizeStoredPath(it.path))
                           ? "rgba(255,132,132,0.55)"
-                          : "rgba(255,255,255,0.10)"
+                          : t.cardOverlayBorder
                       }
                       transition="all 0.16s ease"
                       _hover={{
-                        bg: "rgba(70,110,200,0.34)",
-                        borderColor: "rgba(180,214,255,0.45)",
+                        bg: t.accentSoft,
+                        borderColor: t.accentBorder,
                         transform: "translateY(-1px)",
                       }}
                       _active={{ transform: "scale(0.96)" }}
@@ -5370,20 +5386,20 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                         align="center"
                         justify="center"
                         borderRadius="10px"
-                        bg="rgba(255,255,255,0.13)"
+                        bg={t.cardTileBg}
                         overflow="hidden"
                       >
                         {it.icon ? (
                           <LauncherIconView icon={it.icon} size={23} />
                         ) : (
-                          <Text fontSize="12px" fontWeight="bold" color="#DCE9FF">
+                          <Text fontSize="12px" fontWeight="bold" color={t.cardText}>
                             {(Array.from(it.name)[0] ?? "?").toUpperCase()}
                           </Text>
                         )}
                       </Flex>
                       <Text
                         fontSize="10px"
-                        color="rgba(238,244,255,0.88)"
+                        color={t.cardTextSub}
                         noOfLines={1}
                         w="100%"
                         textAlign="center"
@@ -5401,20 +5417,21 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             {favorites.length === 0 && recentItems.length === 0 && (
               <Box
                 borderRadius="18px"
-                bg="rgba(14,20,36,0.42)"
-                border="1.5px dashed rgba(190,210,250,0.28)"
+                bg={t.cardBg}
+                border={`1.5px dashed ${t.cardBorder}`}
+                backdropFilter={t.backdropFilter}
                 px={3}
                 py={6}
                 textAlign="center"
                 data-grid-panel="empty"
               >
-                <Box color="rgba(220,235,255,0.55)" mb={1.5} lineHeight={0}>
+                <Box color={t.cardTextMuted} mb={1.5} lineHeight={0}>
                   <Heart size={22} />
                 </Box>
-                <Text fontSize="11.5px" color="rgba(240,246,255,0.72)" lineHeight="tall">
+                <Text fontSize="11.5px" color={t.cardTextSub} lineHeight="tall">
                   还没有收藏
                 </Text>
-                <Text fontSize="10.5px" color="rgba(225,235,255,0.45)" mt={1} lineHeight="tall">
+                <Text fontSize="10.5px" color={t.cardTextMuted} mt={1} lineHeight="tall">
                   任意卡片的 ⋮ →「收藏到主页」
                 </Text>
               </Box>
@@ -5717,12 +5734,13 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 <Box
                   key={`${f.owner.pageId}-${f.owner.tabId}-${f.item.id}`}
                   borderRadius="14px"
-                  bg="rgba(255,255,255,0.05)"
-                  border="1px solid rgba(255,255,255,0.10)"
+                  bg={t.cardOverlayBg}
+                  border="1px solid"
+                  borderColor={t.cardOverlayBorder}
                   p={2.5}
                   position="relative"
                   transition="all 0.16s ease"
-                  _hover={{ bg: "rgba(255,255,255,0.10)", borderColor: "rgba(190,175,255,0.45)" }}
+                  _hover={{ bg: t.cardOverlayBgHover, borderColor: t.accentBorder }}
                 >
                   <HStack spacing={2} align="flex-start">
                     <Flex
@@ -5732,22 +5750,22 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                       align="center"
                       justify="center"
                       borderRadius="9px"
-                      bg="rgba(255,255,255,0.14)"
+                      bg={t.cardTileBg}
                       overflow="hidden"
                     >
                       {f.item.icon ? (
                         <LauncherIconView icon={f.item.icon} size={20} />
                       ) : (
-                        <Text fontSize="13px" fontWeight="bold" color="#DCE9FF">
+                        <Text fontSize="13px" fontWeight="bold" color={t.cardText}>
                           {(Array.from(f.item.name)[0] ?? "?").toUpperCase()}
                         </Text>
                       )}
                     </Flex>
                     <Box minW={0} flex={1}>
-                      <Text fontSize="12px" color="#F3F6FF" noOfLines={1}>
+                      <Text fontSize="12px" color={t.cardText} noOfLines={1}>
                         {f.item.name}
                       </Text>
-                      <Text fontSize="10px" color="rgba(214,226,245,0.55)" noOfLines={1}>
+                      <Text fontSize="10px" color={t.cardTextMuted} noOfLines={1}>
                         来自「{f.pageName} / {f.tabName}」
                       </Text>
                     </Box>
@@ -5759,8 +5777,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                       px={2.5}
                       flex={1}
                       borderRadius="full"
-                      bg="rgba(124,92,255,0.62)"
-                      color="#fff"
+                      bg={t.accent}
+                      color={getContrastColor(t.accent)}
                       fontSize="11px"
                       _hover={{ filter: "brightness(1.1)" }}
                       onClick={() => {

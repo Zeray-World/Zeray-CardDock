@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { getBorderGlowStyle } from "@/hooks/use-glow-effect";
+import { useThemeSurface } from "@/hooks/use-theme-surface";
 import { store } from "@/lib/store";
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
 import {
@@ -243,7 +244,7 @@ export function Sidebar() {
   const location = useLocation();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { liquidGlassEnabled, liquidGlassBlur, jellyBounceEnabled } = useBackground();
+  const { liquidGlassEnabled, jellyBounceEnabled } = useBackground();
   const { getActiveColor, getHoverColor, getContrastTextColor } = useThemeColor();
   // 默认显示文字标签（未配置过时为开；显式存过 "false" 的用户保持关闭）
   const [showLabel, setShowLabel] = useState(() => localStorage.getItem("nexbox_sidebar_show_label") !== "false");
@@ -417,14 +418,8 @@ export function Sidebar() {
     isFirstRender.current = false;
   }, []);
 
-  // 模糊立即生效
-  const effectiveBlur = liquidGlassEnabled ? liquidGlassBlur : 0;
-  const backdropFilter = `blur(${effectiveBlur}px)`;
-
-  const defaultBgColor = useColorModeValue("rgba(255,255,255,1)", "rgba(17,17,17,1)");
-  const glassBgColor = useColorModeValue("rgba(255,255,255,0.25)", "rgba(0,0,0,0.25)");
-  const defaultBorderColor = useColorModeValue("rgba(200,200,200,0.3)", "rgba(51,51,51,0.5)");
-  const glassBorderColor = useColorModeValue("rgba(255,255,255,0.2)", "rgba(255,255,255,0.1)");
+  // 侧边栏皮肤统一走主题：液态玻璃 / 毛玻璃 / 纯色 三套自动切换
+  const surf = useThemeSurface();
   const glowColor = useColorModeValue("rgba(255,255,255,0.8)", "rgba(255,255,255,0.5)");
   
   const iconColor = useColorModeValue("rgba(0,0,0,0.75)", "rgba(255,255,255,0.8)");
@@ -816,10 +811,10 @@ export function Sidebar() {
       id="main-sidebar"
       className={isTop ? "jelly-bounce-sidebar-top" : "jelly-bounce-sidebar-left"}
       {...containerStyles}
-      bg={liquidGlassEnabled ? glassBgColor : defaultBgColor}
+      bg={surf.panelBg}
       border="1px solid"
-      borderColor={liquidGlassEnabled ? glassBorderColor : defaultBorderColor}
-      backdropFilter={backdropFilter}
+      borderColor={surf.panelBorder}
+      backdropFilter={surf.backdropFilter}
       transition="max-width 0.25s cubic-bezier(0.95, 0, 1, 1), left 0.4s cubic-bezier(0.4, 0, 0.2, 1), top 0.4s cubic-bezier(0.4, 0, 0.2, 1), transform 0.4s cubic-bezier(0.4, 0, 0.2, 1), padding 0.4s cubic-bezier(0.4, 0, 0.2, 1), background 0.45s cubic-bezier(0.4, 0, 0.2, 1)"
       sx={{
         ...containerStyles.sx,

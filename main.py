@@ -2799,12 +2799,23 @@ class Api:
     def gui_ready(self) -> None:
         """GUI 起来之后（pywebview.start 的回调）一次性完成原生初始化。
 
-        ⚠️ pywebview 的回调可能早于 BrowserView 创建（此时 window.native 还是 None），
-        所以先等原生窗口就绪，再排到 GUI 线程执行。
+        ⚠️ 两个坑：
+        1. pywebview 的回调可能早于 BrowserView 创建（此时 window.native 还是 None）；
+        2. `window.native` 有了、但 WinForms 控件**还没创建句柄**时调 Invoke 会抛
+           「在创建窗口句柄之前，不能在控件上调用 Invoke」—— 那时去标题栏/托盘
+           全都没做，窗口会带着系统标题栏和双份按钮出现。
+        所以等到 native 存在 **且 IsHandleCreated 为真** 再排到 GUI 线程；
+        万一 Invoke 还是失败（极端时序），退化成轮询重试而不是直接放弃。
         """
-        for _ in range(100):  # 最多等 5 秒
-            if getattr(self._window, "native", None) is not None:
-                break
+        native = None
+        for _ in range(200):  # 最多等 10 秒
+            native = getattr(self._window, "native", None)
+            if native is not None:
+                try:
+                    if bool(getattr(native, "IsHandleCreated", True)):
+                        break
+                except Exception:
+                    break
             time.sleep(0.05)
         else:
             log("[窗口] 等待原生窗口超时，跳过无边框 / 托盘初始化")
@@ -2824,7 +2835,11 @@ class Api:
             self._apply_window_icon()
             self._build_tray()
 
-        self._gui_invoke(_setup)
+        for _ in range(20):
+            if self._gui_invoke(_setup):
+                return
+            time.sleep(0.1)
+        log("[窗口] 原生初始化多次重试仍失败（不影响使用，但会保留系统标题栏）")
 
     # ---- 程序图标（设置 → 外观）--------------------------------------
     def _icon_data_url(self) -> str:
