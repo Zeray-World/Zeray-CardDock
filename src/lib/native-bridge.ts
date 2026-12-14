@@ -400,6 +400,35 @@ export async function extractProgramIcon(
   return r ?? { ok: false, url: "", message: "当前不在桌面环境" };
 }
 
+export interface AppIconResult {
+  ok: boolean;
+  /** 当前用的是不是用户自定义图标 */
+  custom?: boolean;
+  /** 当前图标文件（根目录的 .ico） */
+  path?: string;
+  /** 96px PNG data URL，用于设置页预览 */
+  preview?: string;
+  message?: string;
+}
+
+/** 读取当前程序图标（托盘 / 任务栏） */
+export async function getAppIcon(): Promise<AppIconResult> {
+  const r = await native.call<AppIconResult>("get_app_icon");
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
+/** 用户选了一张图片：后端转成根目录的 .ico 并立刻应用 */
+export async function setAppIcon(imagePath: string): Promise<AppIconResult> {
+  const r = await native.call<AppIconResult>("set_app_icon", imagePath);
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
+/** 恢复默认图标（删除自定义 .ico） */
+export async function resetAppIcon(): Promise<AppIconResult> {
+  const r = await native.call<AppIconResult>("reset_app_icon");
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
 /**
  * 删除 icons/ 里不再被任何卡片引用的图标文件。
  *

@@ -83,6 +83,17 @@ export interface IslandOptions {
   persistent?: boolean;
   /** 有值时展开态渲染进度条（0-100） */
   progress?: number;
+  /**
+   * 进度展示方式：
+   *   "bar"（默认）= 原有进度条；
+   *   "text" = 不画进度条，中间只显示百分比，右侧 description 显示文件名 / 1/3。
+   * 添加程序/目录的进度用 "text"（用户要求不要进度条）。
+   */
+  progressMode?: "bar" | "text";
+  /** text 模式下右侧可选的「取消」按钮（只在主窗口灵动岛生效） */
+  onCancel?: () => void;
+  /** 抬到普通 Modal 之上（批量复制时界面被 Modal 挡住，但进度岛要可见） */
+  elevated?: boolean;
   /** 覆盖默认点击行为（如完成态点击重启安装） */
   onClick?: () => void;
 }
@@ -99,6 +110,9 @@ interface IslandItem {
   onCloseComplete?: () => void;
   persistent?: boolean;
   progress?: number;
+  progressMode?: "bar" | "text";
+  onCancel?: () => void;
+  elevated?: boolean;
   onClick?: () => void;
   /** onClick 是否存在（可序列化版本，供桌面岛窗口判断点击行为） */
   hasClick?: boolean;
@@ -339,6 +353,9 @@ function buildItem(options: IslandOptions): IslandItem {
     onCloseComplete: options.onCloseComplete,
     persistent: options.persistent,
     progress: options.progress,
+    progressMode: options.progressMode,
+    onCancel: options.onCancel,
+    elevated: options.elevated,
     onClick: options.onClick,
     hasClick: Boolean(options.onClick),
   };
@@ -997,7 +1014,8 @@ export function DynamicIslandHost() {
         top: 4,
         left: "50%",
         transform: "translateX(-50%)",
-        zIndex: 1001,
+        // 默认 1001（普通提示在弹窗下面）；批量复制时传 elevated 抬到 Modal 之上
+        zIndex: displayed?.elevated ? 1600 : 1001,
         display: "flex",
         alignItems: "center",
         pointerEvents: "none",
@@ -1114,25 +1132,42 @@ export function DynamicIslandHost() {
                 <>
                   {/* 单行长条：中间进度条(或标题) + 百分比 + 右侧版本号 */}
                   {displayed.progress !== undefined ? (
-                    <div
-                      style={{
-                        flex: 1,
-                        height: 7,
-                        borderRadius: 999,
-                        background: barTrack,
-                        overflow: "hidden",
-                      }}
-                    >
+                    displayed.progressMode === "text" ? (
+                      // 文本进度：不画进度条，中间只显示整体百分比
                       <div
                         style={{
-                          height: "100%",
-                          borderRadius: 999,
-                          background: primaryColor,
-                          width: `${Math.max(0, Math.min(100, displayed.progress))}%`,
-                          transition: "width 0.2s",
+                          flex: 1,
+                          textAlign: "center",
+                          fontSize: 13,
+                          fontWeight: 700,
+                          color: titleColor,
+                          fontVariantNumeric: "tabular-nums",
+                          whiteSpace: "nowrap",
                         }}
-                      />
-                    </div>
+                      >
+                        {Math.round(displayed.progress)}%
+                      </div>
+                    ) : (
+                      <div
+                        style={{
+                          flex: 1,
+                          height: 7,
+                          borderRadius: 999,
+                          background: barTrack,
+                          overflow: "hidden",
+                        }}
+                      >
+                        <div
+                          style={{
+                            height: "100%",
+                            borderRadius: 999,
+                            background: primaryColor,
+                            width: `${Math.max(0, Math.min(100, displayed.progress))}%`,
+                            transition: "width 0.2s",
+                          }}
+                        />
+                      </div>
+                    )
                   ) : (
                     <div
                       style={{
@@ -1146,7 +1181,7 @@ export function DynamicIslandHost() {
                       {detailTitle}
                     </div>
                   )}
-                  {displayed.progress !== undefined && (
+                  {displayed.progress !== undefined && displayed.progressMode !== "text" && (
                     <div
                       style={{
                         fontSize: 10.5,
@@ -1166,10 +1201,35 @@ export function DynamicIslandHost() {
                         color: descColor,
                         whiteSpace: "nowrap",
                         flexShrink: 0,
+                        maxWidth: 150,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
                       }}
                     >
                       {detailDesc}
                     </div>
+                  )}
+                  {displayed.progressMode === "text" && displayed.onCancel && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        displayed.onCancel?.();
+                      }}
+                      style={{
+                        flexShrink: 0,
+                        padding: "2px 8px",
+                        borderRadius: 999,
+                        border: "1px solid rgba(255,255,255,0.28)",
+                        background: "rgba(255,255,255,0.10)",
+                        color: "#F2F6FF",
+                        fontSize: 10.5,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      取消
+                    </button>
                   )}
                 </>
               ) : displayed?.progress !== undefined ? (

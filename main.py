@@ -56,6 +56,12 @@ APP_TITLE = "Zeray-CardDock"
 APP_DIR = Path(__file__).resolve().parent
 DIST_DIR = APP_DIR / "dist"
 DEV_URL = "http://127.0.0.1:5199/"
+# 程序图标（托盘 / 任务栏）：
+#   DEFAULT 是仓库自带的默认图标（作者个人 OC，允许个人使用与二创，禁止商用）；
+#   CUSTOM 是用户在「设置 → 外观」里选图后自动转出来的图标。
+# 自定义图标放在根目录，不进仓库（个人图片不应该跟着项目走）。
+DEFAULT_ICON_FILE = APP_DIR / "Zeray女仆装.ico"
+CUSTOM_ICON_FILE = APP_DIR / "程序图标.ico"
 # 生产模式固定的本地服务端口。
 # 浏览器按 origin（含端口）隔离 localStorage，而前端把主题、语言、关闭行为
 # 等设置全存在 localStorage 里。以前每次启动都随机取端口，
@@ -1025,6 +1031,22 @@ def _copy_progress_finish(error: str = "") -> None:
         _COPY_PROGRESS["current"] = ""
 
 
+def _copy_progress_begin_file(name: str) -> None:
+    """标记「正在复制哪个文件」（批量文件复制时前端要显示文件名）。"""
+    with _COPY_PROGRESS_LOCK:
+        _COPY_PROGRESS["active"] = True
+        _COPY_PROGRESS["current"] = name
+
+
+def _copy_progress_add_file(size: int) -> None:
+    """单个文件复制完成后累计进度。"""
+    with _COPY_PROGRESS_LOCK:
+        _COPY_PROGRESS["done_files"] = int(_COPY_PROGRESS.get("done_files") or 0) + 1
+        _COPY_PROGRESS["done_bytes"] = int(_COPY_PROGRESS.get("done_bytes") or 0) + max(
+            0, int(size or 0)
+        )
+
+
 def _copytree_with_progress(
     src: Path, dst: Path, dirs_exist_ok: bool = False, label: str = ""
 ) -> None:
@@ -1732,6 +1754,18 @@ class Api:
         self._window = window
         self._maximized = False
         self._always_on_top = False
+        # 退出流程：_exit_confirmed 用来放行真正销毁窗口；
+        # _exit_dialog_open 防止连续点关闭时重复弹前端确认框。
+        self._exit_confirmed = False
+        self._exit_dialog_open = False
+        # 托盘图标（WinForms NotifyIcon）。None = 创建失败/未创建，
+        # 此时「最小化到托盘」退化成普通最小化，避免窗口藏起来找不回。
+        self._tray = None
+        self._tray_ready = False
+        self._icon_handles: list[int] = []
+        # 拖动：后台线程 + 起点（光标 x/y、窗口 x/y）
+        self._drag_thread: threading.Thread | None = None
+        self._drag_origin: tuple[int, int, int, int] | None = None
 
     # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
     # 为什么要放在根目录：
@@ -2365,12 +2399,143 @@ class Api:
         return {"ok": True, "results": results}
 
     # ---- 基础窗口操作 -------------------------------------------------
+    def _hwnd(self) -> int:
+        """取原生窗口句柄（WinForms Form.Handle）。拿不到返回 0。"""
+        try:
+            return int(self._window.native.Handle.ToInt32())
+        except Exception:
+            return 0
+
     def minimize(self) -> bool:
         try:
             self._window.minimize()
             return True
         except Exception as exc:
             log(f"[窗口] 最小化失败：{exc}")
+            return False
+
+    def start_drag(self) -> bool:
+        """由前端标题栏触发的窗口拖动。
+
+        为什么不用 `WM_NCLBUTTONDOWN + HTCAPTION`（网上最常见的无边框拖动写法）：
+        实测在**没有 WS_CAPTION** 的窗口上，系统的标题栏移动循环根本不会启动
+        （DefWindowProc 要先确认窗口有标题栏样式），窗口纹丝不动；
+        而为了拖动把 WS_CAPTION 加回去，系统标题栏就又出来了。
+
+        所以这里自己跟光标：记下按下时的光标与窗口位置，开一个后台线程轮询
+        光标位置去 `SetWindowPos`，直到左键松开。好处是不依赖窗口样式，
+        光标移出窗口也不会断；代价是没有 Aero Snap 的贴边分屏。
+
+        最大化时被拖动：先还原再接着拖（和系统行为一致，不会让最大化窗口乱跑）。
+        """
+        hwnd = self._hwnd()
+        if not hwnd:
+            return False
+        if self._drag_thread is not None and self._drag_thread.is_alive():
+            return True
+        try:
+            user32 = ctypes.windll.user32
+
+            class _POINT(ctypes.Structure):
+                _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+            class _RECT(ctypes.Structure):
+                _fields_ = [
+                    ("left", ctypes.c_long),
+                    ("top", ctypes.c_long),
+                    ("right", ctypes.c_long),
+                    ("bottom", ctypes.c_long),
+                ]
+
+            pt = _POINT()
+            rect = _RECT()
+            if not user32.GetCursorPos(ctypes.byref(pt)):
+                return False
+            if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                return False
+
+            self._drag_origin = (pt.x, pt.y, rect.left, rect.top)
+            self._drag_thread = threading.Thread(
+                target=self._drag_loop, args=(hwnd,), daemon=True
+            )
+            self._drag_thread.start()
+            return True
+        except Exception as exc:
+            log(f"[窗口] 拖动失败：{exc}")
+            return False
+
+    def _drag_loop(self, hwnd: int) -> None:
+        """拖动线程：跟着光标移动窗口，左键一松就退出。"""
+        user32 = ctypes.windll.user32
+
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", ctypes.c_long),
+                ("top", ctypes.c_long),
+                ("right", ctypes.c_long),
+                ("bottom", ctypes.c_long),
+            ]
+
+        VK_LBUTTON = 0x01
+        SWP_NOSIZE = 0x0001
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+        origin = self._drag_origin
+        if not origin:
+            return
+        start_cx, start_cy, win_x, win_y = origin
+        restored = False
+        try:
+            while user32.GetAsyncKeyState(VK_LBUTTON) & 0x8000:
+                pt = _POINT()
+                if not user32.GetCursorPos(ctypes.byref(pt)):
+                    time.sleep(0.02)
+                    continue
+                dx = pt.x - start_cx
+                dy = pt.y - start_cy
+                # 移动超过阈值才动窗口：单纯点一下标题栏不应该抖
+                if not restored and (abs(dx) > 3 or abs(dy) > 3) and self._maximized:
+                    self._window.restore()
+                    self._maximized = False
+                    restored = True
+                    rect = _RECT()
+                    if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                        win_x, win_y = rect.left, rect.top
+                        start_cx, start_cy = pt.x, pt.y
+                        dx = dy = 0
+                if abs(dx) > 0 or abs(dy) > 0:
+                    user32.SetWindowPos(
+                        hwnd,
+                        0,
+                        win_x + dx,
+                        win_y + dy,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    )
+                time.sleep(0.012)
+        except Exception as exc:
+            log(f"[窗口] 拖动中断：{exc}")
+        finally:
+            self._drag_origin = None
+
+    def minimize_to_tray(self) -> bool:
+        """最小化到托盘：有托盘时隐藏窗口，没有托盘时退回普通最小化。
+
+        为什么不直接 hide：托盘创建失败（比如系统策略限制）时 hide 会让
+        窗口彻底找不回来，用户只能杀进程。所以必须先确认托盘可用。
+        """
+        try:
+            if self._tray_ready:
+                self._window.hide()
+                return True
+            self._window.minimize()
+            return True
+        except Exception as exc:
+            log(f"[窗口] 最小化到托盘失败：{exc}")
             return False
 
     def toggle_maximize(self) -> bool:
@@ -2391,6 +2556,33 @@ class Api:
         """返回当前是否最大化（由 Python 侧记录）。"""
         return bool(self._maximized)
 
+    def _dispatch_exit_dialog(self) -> None:
+        """让前端弹出「确认退出」弹窗（跟随主题的自绘 UI）。
+
+        ⚠️ 必须丢到后台线程里发 evaluate_js：
+        系统关闭（Alt+F4 / 任务栏关闭）走的是 WinForms FormClosing，本来就在
+        GUI 线程上；而 pywebview 的 evaluate_js 要等 WebView 回包（回包回调
+        同样排在 GUI 线程）。在 GUI 线程里同步调用 = 自己等自己，
+        表现就是「弹窗出现了，但整个窗口点不动、拖不动、关不掉」。
+        """
+        if self._exit_dialog_open:
+            return
+        self._exit_dialog_open = True
+
+        def _worker() -> None:
+            # 先让 FormClosing 返回、args.Cancel 生效，再派发前端事件
+            time.sleep(0.08)
+            try:
+                self._window.evaluate_js(
+                    "window.dispatchEvent(new CustomEvent('zeray-exit-request'))"
+                )
+            except Exception as exc:
+                log(f"[窗口] 无法通知前端弹退出确认，直接退出：{exc}")
+                self._exit_confirmed = True
+                self.destroy()
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     def close(self) -> None:
         """按用户设定的关闭行为处理窗口。"""
         # ⚠️ 用 self.get_close_behavior() 而不是直接读文件再 .lower()：
@@ -2399,35 +2591,316 @@ class Api:
         log(f"[窗口] 关闭请求，行为={behavior}")
 
         if behavior == "minimize":
-            try:
-                self._window.minimize()
-                return
-            except Exception:
-                pass
-        elif behavior == "close":
+            self.minimize_to_tray()
+            return
+        if behavior == "close":
+            self._exit_confirmed = True
             self.destroy()
             return
 
-        # 默认 ask：弹出询问框
-        self.ask_and_close()
+        # 默认 ask：交给前端自绘确认框（不再用系统原生对话框）
+        if self._exit_dialog_open:
+            return
+        self._dispatch_exit_dialog()
 
-    def ask_and_close(self) -> None:
-        """弹原生确认框，用户选择是否退出。"""
-        try:
-            result = self._window.create_confirmation_dialog(
-                "退出 ZerayUI", "确定要关闭窗口吗？"
-            )
-            if result:
-                self.destroy()
-        except Exception as exc:
-            log(f"[窗口] 确认框失败（直接退出）：{exc}")
-            self.destroy()
+    def on_window_closing(self) -> bool:
+        """Alt+F4 / 任务栏关闭 / 系统关闭统一入口。
+
+        ⚠️ pywebview 这里的返回值语义是「反的」：
+        WinForms 后端写的是 `should_cancel = closing.set()`，
+        而 `Event.set()` 只有在**某个处理函数返回 False** 时才返回 True，
+        随后 `args.Cancel = True` 把这次关闭拦下来。
+        所以：返回 False = 取消关闭（自己接手处理），返回 True = 放行。
+        （写成 True=取消 会让 Alt+F4 直接退掉，确认弹窗根本弹不出来。）
+        """
+        if self._exit_confirmed:
+            return True
+
+        behavior = self.get_close_behavior()
+        log(f"[窗口] 系统关闭事件，行为={behavior}")
+        if behavior == "close":
+            return True
+        if behavior == "minimize":
+            # 同样别在 FormClosing 里同步调 GUI：丢后台线程，等这次关闭被取消
+            # 之后再由 GUI 线程把窗口藏起来（hide 内部走 Invoke）。
+            threading.Thread(target=self.minimize_to_tray, daemon=True).start()
+            return False
+        if self._exit_dialog_open:
+            return False
+        self._dispatch_exit_dialog()
+        return False
+
+    def confirm_exit(self, minimize: bool = False, remember: bool = False) -> dict:
+        """前端确认退出 / 缩小到托盘。
+
+        参数
+        ----
+        minimize : True = 缩小到托盘；False = 退出程序
+        remember : True = 勾了「不再提醒」，把这次的选择写进关闭行为，
+                   下次直接按这个行为走，不再弹窗（设置 → 通用 → 关闭行为可改回「每次询问」）
+        """
+        self._exit_dialog_open = False
+        if remember:
+            self.set_close_behavior("minimize" if minimize else "close")
+        if minimize:
+            self.minimize_to_tray()
+            return {"ok": True, "action": "minimize", "behavior": self.get_close_behavior()}
+        self._exit_confirmed = True
+        self.destroy()
+        return {"ok": True, "action": "exit", "behavior": self.get_close_behavior()}
+
+    def cancel_exit(self) -> dict:
+        """用户点了「取消」：只关闭确认框，什么都不做。"""
+        self._exit_dialog_open = False
+        return {"ok": True}
 
     def destroy(self) -> None:
         try:
+            self._hide_tray()
             self._window.destroy()
         except Exception as exc:
             log(f"[窗口] 销毁失败：{exc}")
+
+    # ---- 系统托盘（WinForms NotifyIcon，不引入新依赖）------------------
+    def _gui_invoke(self, fn) -> bool:
+        """把 fn 排到 WinForms 主线程执行（托盘/图标都是 GUI 对象）。"""
+        try:
+            from System import Action  # type: ignore
+
+            self._window.native.Invoke(Action(fn))
+            return True
+        except Exception as exc:
+            log(f"[窗口] GUI 线程调用失败：{exc}")
+            return False
+
+    def _icon_path(self) -> Path:
+        if CUSTOM_ICON_FILE.is_file():
+            return CUSTOM_ICON_FILE
+        return DEFAULT_ICON_FILE
+
+    def _on_tray_open(self, sender=None, args=None) -> None:
+        try:
+            self._window.show()
+            if self._maximized:
+                self._window.maximize()
+        except Exception as exc:
+            log(f"[托盘] 打开主界面失败：{exc}")
+
+    def _on_tray_exit(self, sender=None, args=None) -> None:
+        # 托盘里的「退出」是用户明确的退出动作，不再弹确认框
+        self._exit_confirmed = True
+        self.destroy()
+
+    def _build_tray(self) -> None:
+        """在 GUI 线程里创建托盘图标。失败只记日志，不影响主程序。"""
+        try:
+            from System.Windows.Forms import NotifyIcon, ContextMenuStrip, ToolStripMenuItem  # type: ignore
+            from System.Drawing import Icon as SysIcon  # type: ignore
+
+            icon = NotifyIcon()
+            icon.Icon = SysIcon(str(self._icon_path()))
+            icon.Text = APP_TITLE
+
+            menu = ContextMenuStrip()
+            open_item = ToolStripMenuItem("打开主界面")
+            open_item.Click += self._on_tray_open
+            exit_item = ToolStripMenuItem("退出")
+            exit_item.Click += self._on_tray_exit
+            menu.Items.Add(open_item)
+            menu.Items.Add(exit_item)
+
+            icon.ContextMenuStrip = menu
+            icon.DoubleClick += self._on_tray_open
+            icon.Visible = True
+            self._tray = icon
+            self._tray_ready = True
+            log("[托盘] 已创建系统托盘图标")
+        except Exception as exc:
+            self._tray = None
+            self._tray_ready = False
+            log(f"[托盘] 创建失败（最小化将退回任务栏）：{exc}")
+
+    def _apply_tray_icon(self) -> None:
+        try:
+            from System.Drawing import Icon as SysIcon  # type: ignore
+
+            if self._tray is not None:
+                self._tray.Icon = SysIcon(str(self._icon_path()))
+        except Exception as exc:
+            log(f"[托盘] 更新图标失败：{exc}")
+
+    def _hide_tray(self) -> None:
+        try:
+            if self._tray is not None:
+                self._tray.Visible = False
+                self._tray.Dispose()
+        except Exception:
+            pass
+        self._tray = None
+        self._tray_ready = False
+
+    # ---- 无边框 / 程序图标 -------------------------------------------
+    def _strip_caption(self) -> None:
+        """去掉系统标题栏（外层的最小化/最大化/关闭）。
+
+        原理：Windows 只为带 `WS_CAPTION` 的窗口绘制标题栏和系统按钮。
+        把这个样式位去掉，标题栏就没了；但保留 `WS_THICKFRAME` 等样式，
+        窗口仍然是普通窗口 —— 边缘缩放、最大化/还原、阴影、Alt+F4 都照旧。
+        """
+        hwnd = self._hwnd()
+        if not hwnd:
+            log("[窗口] 拿不到窗口句柄，跳过无边框处理")
+            return
+        try:
+            user32 = ctypes.windll.user32
+            GWL_STYLE = -16
+            WS_CAPTION = 0x00C00000
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOZORDER = 0x0004
+            SWP_FRAMECHANGED = 0x0020
+            style = user32.GetWindowLongW(hwnd, GWL_STYLE)
+            user32.SetWindowLongW(hwnd, GWL_STYLE, style & ~WS_CAPTION)
+            user32.SetWindowPos(
+                hwnd,
+                0,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            )
+            log("[窗口] 已移除系统标题栏（保留原生缩放/最大化）")
+        except Exception as exc:
+            log(f"[窗口] 去标题栏失败：{exc}")
+
+    def _apply_window_icon(self) -> None:
+        """把 .ico 设为窗口图标（任务栏/Alt+Tab 跟着变）。"""
+        hwnd = self._hwnd()
+        path = str(self._icon_path())
+        if not hwnd or not Path(path).is_file():
+            return
+        try:
+            user32 = ctypes.windll.user32
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x10
+            WM_SETICON = 0x0080
+            big = int(user32.LoadImageW(0, path, IMAGE_ICON, 32, 32, LR_LOADFROMFILE))
+            small = int(user32.LoadImageW(0, path, IMAGE_ICON, 16, 16, LR_LOADFROMFILE))
+            if big:
+                user32.SendMessageW(hwnd, WM_SETICON, 1, big)
+                self._icon_handles.append(big)
+            if small:
+                user32.SendMessageW(hwnd, WM_SETICON, 0, small)
+                self._icon_handles.append(small)
+        except Exception as exc:
+            log(f"[窗口] 设置窗口图标失败：{exc}")
+
+    def gui_ready(self) -> None:
+        """GUI 起来之后（pywebview.start 的回调）一次性完成原生初始化。
+
+        ⚠️ pywebview 的回调可能早于 BrowserView 创建（此时 window.native 还是 None），
+        所以先等原生窗口就绪，再排到 GUI 线程执行。
+        """
+        for _ in range(100):  # 最多等 5 秒
+            if getattr(self._window, "native", None) is not None:
+                break
+            time.sleep(0.05)
+        else:
+            log("[窗口] 等待原生窗口超时，跳过无边框 / 托盘初始化")
+            return
+
+        def _setup() -> None:
+            self._strip_caption()
+            # 去掉标题栏后 WinForms 默认会把「最大化」算成整块屏幕（会盖住任务栏），
+            # 显式把最大化边界限制在工作区，行为和普通窗口一致。
+            try:
+                from System.Windows.Forms import Screen  # type: ignore
+
+                form = self._window.native
+                form.MaximizedBounds = Screen.FromControl(form).WorkingArea
+            except Exception as exc:
+                log(f"[窗口] 设置最大化边界失败：{exc}")
+            self._apply_window_icon()
+            self._build_tray()
+
+        self._gui_invoke(_setup)
+
+    # ---- 程序图标（设置 → 外观）--------------------------------------
+    def _icon_data_url(self) -> str:
+        try:
+            from io import BytesIO
+            import base64
+
+            from PIL import Image  # type: ignore
+
+            with Image.open(self._icon_path()) as im:
+                im = im.convert("RGBA")
+                im.thumbnail((96, 96), Image.LANCZOS)
+                buf = BytesIO()
+                im.save(buf, format="PNG")
+            return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+        except Exception:
+            return ""
+
+    def get_app_icon(self) -> dict:
+        return {
+            "ok": DEFAULT_ICON_FILE.is_file() or CUSTOM_ICON_FILE.is_file(),
+            "custom": CUSTOM_ICON_FILE.is_file(),
+            "path": str(self._icon_path()),
+            "preview": self._icon_data_url(),
+        }
+
+    def set_app_icon(self, image_path: str) -> dict:
+        """把用户选的图片转成根目录的 .ico，并立刻应用为托盘/窗口图标。"""
+        try:
+            src = Path(image_path)
+        except (TypeError, ValueError):
+            return {"ok": False, "message": "路径无效"}
+        if not src.is_file():
+            return {"ok": False, "message": "图片不存在或无法访问"}
+        try:
+            from PIL import Image  # type: ignore
+
+            with Image.open(src) as im:
+                im = im.convert("RGBA")
+                # 正方形裁切（居中），避免非正方形图片被拉伸成怪比例
+                w, h = im.size
+                side = min(w, h)
+                if w != h:
+                    left = (w - side) // 2
+                    top = (h - side) // 2
+                    im = im.crop((left, top, left + side, top + side))
+                im.save(
+                    CUSTOM_ICON_FILE,
+                    format="ICO",
+                    sizes=[(256, 256), (64, 64), (48, 48), (32, 32), (16, 16)],
+                )
+        except Exception as exc:
+            return {"ok": False, "message": f"图片转 ico 失败：{exc}"}
+
+        def _apply() -> None:
+            self._apply_window_icon()
+            self._apply_tray_icon()
+
+        self._gui_invoke(_apply)
+        log(f"[图标] 已更新程序图标：{CUSTOM_ICON_FILE}")
+        return {"ok": True, "path": str(CUSTOM_ICON_FILE), "preview": self._icon_data_url()}
+
+    def reset_app_icon(self) -> dict:
+        try:
+            if CUSTOM_ICON_FILE.is_file():
+                CUSTOM_ICON_FILE.unlink()
+        except OSError as exc:
+            return {"ok": False, "message": f"删除自定义图标失败：{exc}"}
+
+        def _apply() -> None:
+            self._apply_window_icon()
+            self._apply_tray_icon()
+
+        self._gui_invoke(_apply)
+        log("[图标] 已恢复默认程序图标")
+        return {"ok": True, "path": str(self._icon_path()), "preview": self._icon_data_url()}
 
     # ---- 置顶（灵动岛常驻用）-----------------------------------------
     @staticmethod
@@ -3236,7 +3709,25 @@ class Api:
                 return {"ok": False, "path": "", "name": "",
                         "message": "复制失败：无法在程序目录里创建文件（可能磁盘满了或没有写权限）"}
             claimed = True
-            _copy_atomic(src, dst)
+            # 单个文件也写进度：灵动岛要显示「当前文件名 + 百分比」
+            try:
+                src_size = src.stat().st_size
+            except OSError:
+                src_size = 0
+            _copy_progress_reset(label=src.name)
+            with _COPY_PROGRESS_LOCK:
+                _COPY_PROGRESS.update(
+                    {
+                        "active": True,
+                        "total_bytes": src_size,
+                        "total_files": 1,
+                        "current": src.name,
+                    }
+                )
+            try:
+                _copy_atomic(src, dst)
+            finally:
+                _copy_progress_finish()
             size = dst.stat().st_size if dst.exists() else 0
             log(f"[文件库] 已复制程序 {src} -> {dst}（{size} 字节）")
             return {
@@ -3316,6 +3807,28 @@ class Api:
         copied = 0
         failed = 0
 
+        # 给前端轮询用的进度：逐个文件复制，current 就是"正在传输的文件名"。
+        # total 先扫一遍元数据（不读内容），几百个文件也只要几毫秒。
+        total_bytes = 0
+        total_files = 0
+        for raw in sources[:MAX_COPY_FILES]:
+            try:
+                sp = Path(str(raw))
+                if sp.is_file():
+                    total_bytes += sp.stat().st_size
+                    total_files += 1
+            except (OSError, TypeError, ValueError):
+                continue
+        _copy_progress_reset(label="正在复制文件")
+        with _COPY_PROGRESS_LOCK:
+            _COPY_PROGRESS.update(
+                {
+                    "active": True,
+                    "total_bytes": total_bytes,
+                    "total_files": total_files,
+                }
+            )
+
         for raw in sources[:MAX_COPY_FILES]:
             entry = {"src": "", "rel": "", "ok": False, "message": ""}
             try:
@@ -3387,6 +3900,7 @@ class Api:
                     continue
                 # _claim_file 已经建好一个空文件，_copy_atomic 会原子替换掉它。
                 # 失败时只删自己抢到的那个路径，绝不碰别人的。
+                _copy_progress_begin_file(src.name)
                 try:
                     _copy_atomic(src, dst)
                 except Exception:
@@ -3395,6 +3909,10 @@ class Api:
                     except OSError:
                         pass
                     raise
+                try:
+                    _copy_progress_add_file(dst.stat().st_size)
+                except OSError:
+                    _copy_progress_add_file(0)
                 entry["ok"] = True
                 entry["rel"] = _rel_to_app(dst)
                 copied += 1
@@ -3407,6 +3925,7 @@ class Api:
                         failed += 1
                         results.append(entry)
                         continue
+                    _copy_progress_begin_file(src.name)
                     try:
                         _copy_atomic(src, dst)
                     except Exception:
@@ -3415,6 +3934,10 @@ class Api:
                         except OSError:
                             pass
                         raise
+                    try:
+                        _copy_progress_add_file(dst.stat().st_size)
+                    except OSError:
+                        _copy_progress_add_file(0)
                     entry["ok"] = True
                     entry["rel"] = _rel_to_app(dst)
                     copied += 1
@@ -3428,6 +3951,8 @@ class Api:
                 entry["message"] = f"复制失败：{exc}"
                 failed += 1
             results.append(entry)
+
+        _copy_progress_finish()
 
         if len(sources) > MAX_COPY_FILES:
             log(f"[文件库] 一次最多复制 {MAX_COPY_FILES} 个文件，其余已跳过")
@@ -5296,9 +5821,13 @@ def main() -> int:
     )
     # 回填窗口引用，供 Api 使用
     api._window = window
+    # 系统关闭（Alt+F4 / 任务栏关闭）统一走这里：
+    # 询问模式交给前端自绘弹窗，最小化模式收进托盘，直接退出模式放行。
+    window.events.closing += api.on_window_closing
 
     try:
         webview.start(
+            func=api.gui_ready,
             debug=args.debug,
             # private_mode 默认 True 会把 UserDataFolder 放临时目录，
             # 退出即丢，localStorage（设置/会话）无法持久化。

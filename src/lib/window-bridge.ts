@@ -16,6 +16,9 @@ type PywebviewApi = {
   toggle_maximize?: () => Promise<boolean>;
   is_maximized?: () => Promise<boolean>;
   close?: () => Promise<void>;
+  start_drag?: () => Promise<boolean>;
+  confirm_exit?: (minimize: boolean, remember: boolean) => Promise<unknown>;
+  cancel_exit?: () => Promise<unknown>;
   get_close_behavior?: () => Promise<string>;
   set_close_behavior?: (behavior: string) => Promise<boolean>;
   ping?: () => Promise<string>;
@@ -88,6 +91,38 @@ export const win = {
       }
     } catch (e) {
       console.warn("[窗口] 关闭失败", e);
+    }
+  },
+
+  /** 开始拖动窗口（交给系统原生移动循环，支持贴边 / 多屏） */
+  async startDrag(): Promise<boolean> {
+    try {
+      return !!(await api()?.start_drag?.());
+    } catch (e) {
+      console.warn("[窗口] 拖动失败", e);
+      return false;
+    }
+  },
+
+  /** 退出确认结果：minimize=true 缩小到托盘，remember=true 记住不再提醒 */
+  async confirmExit(minimize: boolean, remember: boolean): Promise<boolean> {
+    try {
+      const fn = api()?.confirm_exit;
+      if (typeof fn !== "function") return false;
+      await fn(minimize, remember);
+      return true;
+    } catch (e) {
+      console.warn("[窗口] 退出确认失败", e);
+      return false;
+    }
+  },
+
+  /** 取消退出（只关闭确认框） */
+  async cancelExit(): Promise<void> {
+    try {
+      await api()?.cancel_exit?.();
+    } catch (e) {
+      console.warn("[窗口] 取消退出失败", e);
     }
   },
 

@@ -19,6 +19,7 @@ import {
 } from "@chakra-ui/react";
 import { AnimatePresence, motion } from "framer-motion";
 import { useAdaptiveTextColor } from "@/hooks/use-adaptive-text-color";
+import { useAddProgress } from "@/hooks/use-add-progress";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { store } from "@/lib/store";
 import { getGreeting } from "@/lib/greetings";
@@ -681,6 +682,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   /* ------------------------------------------------------------------ */
 
   const [data, setData] = useState<LauncherData | null>(null);
+  // 「添加程序 / 目录 / 资源」的灵动岛进度（开始立即显示，失败换成错误图标）
+  const addProgress = useAddProgress();
   /**
    * `data` 的实时镜像。
    *
@@ -805,12 +808,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     path: string;
     /** true = 把文件拷进 library 再建卡（彻底独立）；false = 引用原目录（能同步） */
     copyIntoLibrary?: boolean;
-  } | null>(null);
-  /** 导入执行中的进度（null = 没在导入） */
-  const [importProgress, setImportProgress] = useState<{
-    done: number;
-    total: number;
-    stage: string;
   } | null>(null);
   /** 用户点了取消导入 */
   const importCancelRef = useRef(false);
@@ -2115,6 +2112,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     try {
       const picked = await pickFolder();
       if (!picked.ok) return;
+      addProgress.start();
       addItem(
         {
           id: createId("item"),
@@ -2126,6 +2124,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         },
         `「${picked.name}」已添加（引用原位置，不占空间；原文件夹挪走就失效了）`
       );
+      addProgress.update(100, picked.name || "文件夹");
+      addProgress.finish(true);
     } finally {
       addBusyRef.current = false;
     }
@@ -2185,6 +2185,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
   /** 给启动脚本建引用卡的公共尾部：手动选文件和列表挑入口最后都汇到这里 */
   const addGameLinkCard = async (scriptPath: string, fallbackName: string) => {
+    addProgress.start();
     // 工作目录 = 脚本所在文件夹（不是程序根，也不是用户选的目录根 ——
     // 有些入口在子目录里，比如 bin\launch.bat，cwd 必须跟着脚本走）
     const scriptDir = scriptPath.replace(/[\\/][^\\/]+$/, "") || scriptPath;
@@ -2201,6 +2202,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       },
       `「${fallbackName}」已添加（引用原位置，不占空间；工作目录 = ${scriptDir}）`
     );
+    addProgress.update(100, fallbackName);
+    addProgress.finish(true);
   };
 
   const handleGameLinkPicked = async (result: EntryPickResult) => {
@@ -2210,6 +2213,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
     if (result.kind === "folder") {
       // 「整个目录」：和「一整个文件夹 + 引用」一样，建文件夹卡
+      addProgress.start();
       addItem(
         {
           id: createId("item"),
@@ -2221,6 +2225,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         },
         `「${g.name}」已添加（引用原位置，不占空间；原文件夹挪走就失效了）`
       );
+      addProgress.update(100, g.name || "文件夹");
+      addProgress.finish(true);
       return;
     }
 
@@ -2251,8 +2257,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     try {
       const picked = await pickProgramFile("program");
       if (!picked.ok) return;
+      addProgress.start();
       const copied = await copyProgramToLibrary(picked.path);
       if (!copied.ok) {
+        addProgress.finish(false, copied.message || "复制失败");
         toast({
           title: "复制失败",
           description: copied.message,
@@ -2299,6 +2307,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             `点开时用「${fileOpenModeLabel(prefs.fileOpenMode)}」打开` +
             `（可在 设置 → 高级 → 程序启动器 里切换成系统默认 / 内置查看器）`
       );
+      addProgress.finish(true);
     } finally {
       setCopying(false);
       addBusyRef.current = false;
@@ -2340,7 +2349,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
     setImportFolder(null);
     importCancelRef.current = false;
-    setImportProgress({ done: 0, total: 0, stage: "正在扫描目录…" });
+    // 灵动岛立即显示进度（不再用全屏遮罩挡界面）；取消入口放在岛右侧
+    addProgress.start({
+      onCancel: () => {
+        importCancelRef.current = true;
+      },
+    });
 
     try {
       const result = await importFolderToCards({
@@ -2348,13 +2362,19 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         mode: choice.mode,
         // 复制模式：把文件拷进 library，卡片指向副本（彻底独立）
         copyIntoLibrary: target.copyIntoLibrary === true,
-        onProgress: (p) => setImportProgress(p),
+        onProgress: (p) => {
+          // 扫描/建卡阶段：用 done/total 算百分比，右侧显示当前阶段
+          const total = p.total > 0 ? p.total : 0;
+          if (total > 0) addProgress.update((p.done / total) * 100, p.stage);
+          else addProgress.update(0, p.stage);
+        },
         shouldCancel: () => importCancelRef.current,
       });
 
       if (!result.ok) {
         // 用户主动取消不是错误：给一句"已取消"就够了，别吓唬他
         if (result.cancelled) {
+          addProgress.finish(false, "", true);
           toast({
             title: "已取消",
             description: "没有添加任何卡片",
@@ -2364,6 +2384,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           });
           return;
         }
+        addProgress.finish(false, result.message || "导入失败");
         toast({
           title: "没能导入这个目录",
           description: result.message || "目录里没有可添加的内容",
@@ -2375,6 +2396,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }
 
       if (!result.items.length) {
+        addProgress.finish(false, result.message || "目录是空的");
         toast({
           title: "没有可添加的内容",
           description: result.message || "这个目录是空的",
@@ -2478,7 +2500,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         duration: 3400,
         isClosable: true,
       });
+      if (result.cancelled) addProgress.finish(false, "", true);
+      else addProgress.finish(true);
     } catch (e) {
+      addProgress.finish(false, String(e));
       toast({
         title: "导入出错",
         description: String(e),
@@ -2487,7 +2512,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         isClosable: true,
       });
     } finally {
-      setImportProgress(null);
       importCancelRef.current = false;
     }
   };
@@ -2801,12 +2825,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     });
 
     setCopying(true);
+    addProgress.start();
     try {
       const copied = await flogAsync("copy:folder", { dir: sourceDir, entry: entryRel }, () =>
         copyFolderToLibrary(sourceDir, entryRel)
       );
 
       if (!copied.ok) {
+        addProgress.finish(false, copied.message || "复制目录失败");
         if (pending) {
           pendingRedirectRef.current = null;
           // 同上：弹窗已经关了，必须走 toast 才看得见
@@ -2832,6 +2858,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }
 
       const containerRel = copied.containerRel || copied.rel;
+      addProgress.finish(true);
 
       /* ---- 重定向收尾 ---- */
       if (pending) {
@@ -4586,15 +4613,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={4}
               borderRadius="full"
               leftIcon={<Plus size={15} />}
-              bg="linear-gradient(135deg, #7C5CFF 0%, #5B3DF0 60%, #4A2FE0 100%)"
-              color="#fff"
+              // 和「添加分页 / 搜索 / 体检 / 删除分页」保持一致：深玻璃底 + 浅色字，
+              // 不再用紫色渐变（用户反馈紫色和整体界面不搭）。
+              bg="rgba(20,21,25,0.62)"
+              color="#EDE9FF"
               fontSize="13px"
               fontWeight="medium"
-              boxShadow="0 10px 26px -12px rgba(124,92,255,0.95), inset 0 1px 0 rgba(255,255,255,0.25)"
-              border="1px solid rgba(170,150,255,0.45)"
-              _hover={{ filter: "brightness(1.08)", transform: "translateY(-1px)" }}
+              border="1px solid rgba(170,150,255,0.50)"
+              backdropFilter="blur(12px)"
+              _hover={{ bg: "rgba(40,42,52,0.88)", transform: "translateY(-1px)" }}
               _active={{ transform: "scale(0.97)" }}
-              transition="transform 0.18s ease, filter 0.18s ease"
+              transition="transform 0.18s ease, background 0.18s ease"
               isDisabled={!activePage}
               onClick={() => setAddMenuOpen(true)}
               title="添加卡片：单个程序/文件、一整个文件夹、或者把文件夹里每个东西都建一张卡"
@@ -4784,21 +4813,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 pr={active ? 2.5 : 3.5}
                 flexShrink={0}
                 borderRadius="full"
-                bg={
-                  active
-                    ? "linear-gradient(135deg, rgba(124,92,255,0.85) 0%, rgba(91,61,240,0.80) 100%)"
-                    : "rgba(20,21,25,0.58)"
-                }
-                color={active ? "#fff" : "rgba(238,242,255,0.88)"}
+                // 和右上角那排按钮同一套深玻璃配色；激活态只把底色提亮一点，
+                // 不再用紫色渐变（用户反馈紫色和整体界面不搭）。
+                bg={active ? "rgba(20,21,25,0.72)" : "rgba(20,21,25,0.58)"}
+                color={active ? "#EDE9FF" : "rgba(238,242,255,0.88)"}
                 border="1px solid"
-                borderColor={active ? "rgba(190,175,255,0.75)" : "rgba(255,255,255,0.20)"}
+                borderColor={active ? "rgba(170,150,255,0.58)" : "rgba(255,255,255,0.20)"}
                 backdropFilter="blur(14px)"
-                boxShadow={active ? "0 8px 20px -12px rgba(124,92,255,0.95)" : "none"}
+                boxShadow="none"
                 transition="all 0.22s ease"
                 _hover={{
-                  bg: active
-                    ? "linear-gradient(135deg, rgba(134,104,255,0.92) 0%, rgba(101,71,250,0.88) 100%)"
-                    : "rgba(40,43,54,0.86)",
+                  bg: "rgba(40,43,54,0.88)",
                   color: "#fff",
                 }}
                 _focusVisible={{ outline: "2px solid rgba(190,175,255,0.9)", outlineOffset: "2px" }}
@@ -5476,74 +5501,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         onClose={() => setImportFolder(null)}
         onConfirm={(choice) => void handleImportConfirm(choice)}
       />
-
-      {/* 导入执行中的进度遮罩（可以取消；几百张卡时不能让界面像死了一样） */}
-      {importProgress && (
-        <Box
-          position="fixed"
-          inset={0}
-          zIndex={1700}
-          bg="rgba(6,10,20,0.62)"
-          backdropFilter="blur(4px)"
-          display="flex"
-          alignItems="center"
-          justifyContent="center"
-          data-import-progress="1"
-        >
-          <Box
-            w="380px"
-            px={5}
-            py={4}
-            borderRadius="16px"
-            bg="rgba(16,20,30,0.96)"
-            border="1px solid rgba(255,255,255,0.14)"
-            boxShadow="0 30px 70px -26px rgba(0,0,0,0.95)"
-          >
-            <HStack spacing={2.5} mb={2}>
-              <Spinner size="sm" color="#B9A5FF" />
-              <Text fontSize="13.5px" color="#F3F6FF" fontWeight="medium">
-                正在导入…
-              </Text>
-            </HStack>
-            <Text fontSize="12px" color="rgba(214,226,245,0.66)" mb={2} noOfLines={1}>
-              {importProgress.stage}
-            </Text>
-            {importProgress.total > 0 && (
-              <Box h="5px" borderRadius="full" bg="rgba(255,255,255,0.10)" overflow="hidden" mb={2}>
-                <Box
-                  h="100%"
-                  borderRadius="full"
-                  bg="linear-gradient(90deg, #7C5CFF 0%, #B9A5FF 100%)"
-                  width={`${Math.round((importProgress.done / importProgress.total) * 100)}%`}
-                  transition="width 0.18s ease"
-                />
-              </Box>
-            )}
-            <HStack justify="space-between">
-              <Text fontSize="11px" color="rgba(214,226,245,0.5)">
-                {importProgress.total > 0
-                  ? `${importProgress.done} / ${importProgress.total}`
-                  : "准备中"}
-              </Text>
-              <Button
-                size="xs"
-                h="24px"
-                px={3}
-                borderRadius="full"
-                variant="ghost"
-                color="rgba(232,238,255,0.8)"
-                _hover={{ bg: "rgba(255,255,255,0.12)", color: "#fff" }}
-                onClick={() => {
-                  importCancelRef.current = true;
-                }}
-                data-import-cancel="1"
-              >
-                取消
-              </Button>
-            </HStack>
-          </Box>
-        </Box>
-      )}
 
       {/* 内置查看器（图片 / 视频 / 音频） */}
       <FileViewer

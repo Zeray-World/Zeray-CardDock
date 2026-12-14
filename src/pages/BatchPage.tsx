@@ -57,6 +57,7 @@ import {
   type CopyProgress,
 } from "@/lib/native-bridge";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { useAddProgress } from "@/hooks/use-add-progress";
 
 /** 一项复制任务的运行时状态 */
 interface RunState {
@@ -106,6 +107,8 @@ function formatEta(seconds: number): string {
 
 export default function BatchPage() {
   const toast = useDynamicIsland("settings");
+  // 批量复制：灵动岛显示「整体百分比 + 1/3」，因为 Modal 挡着界面所以抬到最上层
+  const addProgress = useAddProgress();
 
   // 和 AdvancedPage 用同一套取色方式：useColorModeValue 会跟着主题模式走
   const textColor = useColorModeValue("gray.800", "#ffffff");
@@ -192,6 +195,10 @@ export default function BatchPage() {
     }));
     setRunning(init);
     setProgress(null);
+    addProgress.start({
+      totalTasks: Math.min(queue.length, MAX_BATCH_TASKS),
+      elevated: true,
+    });
     flog("batch:start", {
       count: queue.length,
       totalBytes: need,
@@ -204,6 +211,7 @@ export default function BatchPage() {
     }, 500);
 
     let items: BatchCopyItem[] = [];
+    let hadError = false;
     try {
       const r = await batchCopyFolders(
         // 只发前 MAX_BATCH_TASKS 个（=100，和后端 cap 一致）。
@@ -243,6 +251,7 @@ export default function BatchPage() {
         });
       }
     } catch (e) {
+      hadError = true;
       flog("batch:error", { error: String(e) });
       toast({
         title: "批量复制出错",
@@ -257,6 +266,13 @@ export default function BatchPage() {
         pollRef.current = 0;
       }
     }
+
+    // 灵动岛：全部完成后显示 100% 并停 2 秒；有失败项换成错误图标
+    const failedCount = items.filter((it) => !it.ok).length;
+    addProgress.finish(
+      !hadError && failedCount === 0,
+      hadError ? "批量复制出错" : failedCount > 0 ? `${failedCount} 个失败` : undefined
+    );
 
     // 把后端结果映射回队列项（顺序一致：后端按传入顺序返回）
     // 只发了前 MAX_BATCH_TASKS 个，超出部分后端根本没看到，

@@ -46,19 +46,14 @@ export function TitleBar() {
     return () => window.removeEventListener("nav-position-changed", handler as EventListener);
   }, []);
 
-  // 整个标题栏可拖动窗口（交给 pywebview 的原生拖动）
+  // 整个标题栏可拖动窗口：系统标题栏已经去掉，这里把鼠标按下转成
+  // 原生 WM_NCLBUTTONDOWN + HTCAPTION，拖动/贴边/多屏都由 Windows 处理。
   const handleMouseDown = useCallback((e: React.MouseEvent) => {
     const target = e.target as HTMLElement;
     if (target.closest("button") || target.closest("input") || target.closest('[role="search"]')) {
       return;
     }
-    // WebView2 下用 CSS 的 app-region 更稳；这里保留 JS 兜底
-    try {
-      const anyWin = window as unknown as { pywebview?: { api?: { start_drag?: () => void } } };
-      anyWin.pywebview?.api?.start_drag?.();
-    } catch {
-      /* pywebview 自带拖动即可 */
-    }
+    void win.startDrag();
   }, []);
 
   const handleMinimize = () => {
@@ -83,6 +78,11 @@ export function TitleBar() {
       h="48px"
       zIndex={999}
       onMouseDown={handleMouseDown}
+      onDoubleClick={(e) => {
+        const target = e.target as HTMLElement;
+        if (target.closest("button") || target.closest("input")) return;
+        void handleMaximize();
+      }}
       style={{ WebkitAppRegion: "drag" } as React.CSSProperties}
     >
       <Flex justify="space-between" align="center" h="full" pl={4} pr={4}>

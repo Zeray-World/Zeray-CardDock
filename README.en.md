@@ -164,6 +164,19 @@ These features were **removed from the code** (not hidden), because a launcher d
 
 ---
 
+## Default icon
+
+`Zeray女仆装.ico` in the repository root is the author's personal OC (original character):
+
+- Personal use, sharing and derivative works are all allowed;
+- **Commercial use is strictly prohibited** — personal use and fan art only;
+- It is bundled just so everyone gets a nice-looking icon out of the box.
+  If you don't like it, go to **Settings → Appearance → App icon**, pick your own
+  image and the app will convert it to a `.ico` in the root directory.
+  You can always restore the default afterwards.
+
+---
+
 ## Common commands
 
 ```bat

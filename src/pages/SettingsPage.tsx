@@ -54,6 +54,9 @@ import {
   copyBackgroundAsset,
   deleteBackgroundAsset,
   backgroundAssetUrl,
+  getAppIcon,
+  setAppIcon,
+  resetAppIcon,
 } from "@/lib/native-bridge";
 
 // 纯 UI 外壳版：通用 / 外观 / 高级 / 批量 / 关于
@@ -1069,6 +1072,78 @@ function AppearanceSettings() {
     void handleVideoUpload();
   };
 
+  // ── 程序图标（托盘 / 任务栏）──
+  // 选一张图片 → 后端转成根目录的 .ico → 立刻应用；失败要明确告诉用户原因。
+  const [appIconPreview, setAppIconPreview] = useState("");
+  const [appIconCustom, setAppIconCustom] = useState(false);
+
+  useEffect(() => {
+    void getAppIcon().then((r) => {
+      if (r.ok) {
+        setAppIconPreview(r.preview || "");
+        setAppIconCustom(!!r.custom);
+      }
+    });
+  }, []);
+
+  const handlePickAppIcon = async () => {
+    const picked = await pickBackgroundFile("image");
+    if (!picked.ok) {
+      if (picked.message && picked.message !== "已取消") {
+        toast({
+          title: "选择图片失败",
+          description: picked.message,
+          status: "error",
+          duration: 4200,
+          isClosable: true,
+        });
+      }
+      return;
+    }
+    const r = await setAppIcon(picked.path);
+    if (!r.ok) {
+      toast({
+        title: "设置程序图标失败",
+        description: r.message || "未知原因",
+        status: "error",
+        duration: 5200,
+        isClosable: true,
+      });
+      return;
+    }
+    setAppIconPreview(r.preview || "");
+    setAppIconCustom(true);
+    toast({
+      title: "程序图标已更新",
+      description: "托盘和任务栏图标已同步",
+      status: "success",
+      duration: 2400,
+      isClosable: true,
+    });
+  };
+
+  const handleResetAppIcon = async () => {
+    const r = await resetAppIcon();
+    if (!r.ok) {
+      toast({
+        title: "恢复默认图标失败",
+        description: r.message || "未知原因",
+        status: "error",
+        duration: 5200,
+        isClosable: true,
+      });
+      return;
+    }
+    setAppIconPreview(r.preview || "");
+    setAppIconCustom(false);
+    toast({
+      title: "已恢复默认图标",
+      status: "success",
+      duration: 2000,
+      isClosable: true,
+    });
+  };
+
   return (
     <Box>
       <Text fontSize="lg" fontWeight="bold" mb={6} color={titleColor}>
@@ -1097,6 +1172,82 @@ function AppearanceSettings() {
               options={themeOptions}
               width="140px"
             />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          {t("settings.appearanceSettings.appIcon", "程序图标")}
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between" align="center" spacing={4}>
+            <Box flex={1}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                {t("settings.appearanceSettings.appIconLabel", "托盘 / 任务栏图标")}
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                {t(
+                  "settings.appearanceSettings.appIconDesc",
+                  "选一张图片，程序会自动转成 .ico 放在根目录；不满意可以恢复默认"
+                )}
+              </Text>
+            </Box>
+            <HStack spacing={2} flexShrink={0}>
+              <Box
+                w="44px"
+                h="44px"
+                borderRadius="md"
+                overflow="hidden"
+                border="1px solid"
+                borderColor={cardBorder}
+                bg="rgba(0,0,0,0.25)"
+                display="grid"
+                placeItems="center"
+              >
+                {appIconPreview ? (
+                  <img
+                    src={appIconPreview}
+                    alt="程序图标"
+                    style={{ width: "100%", height: "100%", objectFit: "contain" }}
+                  />
+                ) : null}
+              </Box>
+              <Button
+                size="xs"
+                h="28px"
+                px={3}
+                borderRadius="full"
+                bg="rgba(255,255,255,0.10)"
+                color="rgba(238,244,255,0.88)"
+                border="1px solid rgba(255,255,255,0.16)"
+                _hover={{ bg: "rgba(255,255,255,0.20)", color: "#fff" }}
+                onClick={() => void handlePickAppIcon()}
+              >
+                {t("settings.appearanceSettings.appIconChoose", "选择图片")}
+              </Button>
+              {appIconCustom && (
+                <Button
+                  size="xs"
+                  h="28px"
+                  px={3}
+                  borderRadius="full"
+                  variant="ghost"
+                  color="rgba(238,244,255,0.62)"
+                  _hover={{ bg: "rgba(255,255,255,0.12)", color: "#fff" }}
+                  onClick={() => void handleResetAppIcon()}
+                >
+                  {t("settings.appearanceSettings.appIconReset", "恢复默认")}
+                </Button>
+              )}
+            </HStack>
           </HStack>
         </LiquidGlassCard>
       </Box>

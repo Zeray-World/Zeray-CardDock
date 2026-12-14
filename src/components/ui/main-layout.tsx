@@ -12,6 +12,8 @@ import { useThemeColor } from "@/contexts/theme-color-context";
 import { backgroundAssetUrl } from "@/lib/native-bridge";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { store } from "@/lib/store";
+import { win } from "@/lib/window-bridge";
+import { ExitConfirmDialog } from "./exit-confirm-dialog";
 import { deriveSplashColors } from "@/lib/color-utils";
 import { useEscBack } from "@/hooks/use-esc-back";
 
@@ -56,6 +58,52 @@ export function MainLayout({ children }: MainLayoutProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoReady, setVideoReady] = useState(false);
   const idCounter = useRef(0);
+
+  // ---- 退出确认弹窗（自绘，跟随主题）----
+  // Python 侧在「关闭行为 = 每次询问」时会派发 zeray-exit-request，
+  // 自绘关闭按钮和 Alt+F4 / 任务栏关闭统一走这里。
+  const [exitOpen, setExitOpen] = useState(false);
+  const [exitMinPref, setExitMinPref] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const v = await store.get<boolean>("nexbox_exit_minimize_pref");
+      if (typeof v === "boolean") {
+        setExitMinPref(v);
+      } else {
+        setExitMinPref(localStorage.getItem("nexbox_exit_minimize_pref") === "true");
+      }
+    })();
+  }, []);
+
+  useEffect(() => {
+    const onExitRequest = () => setExitOpen(true);
+    window.addEventListener("zeray-exit-request", onExitRequest);
+    return () => window.removeEventListener("zeray-exit-request", onExitRequest);
+  }, []);
+
+  const handleExitCancel = useCallback(() => {
+    setExitOpen(false);
+    void win.cancelExit();
+  }, []);
+
+  const handleExitConfirm = useCallback(
+    (minimize: boolean, remember: boolean) => {
+      setExitOpen(false);
+      setExitMinPref(minimize);
+      localStorage.setItem("nexbox_exit_minimize_pref", String(minimize));
+      store.set("nexbox_exit_minimize_pref", minimize).then(() => store.save()).catch(() => {});
+      if (remember) {
+        // 「不再提醒」= 把这次选择写进关闭行为；设置页的「关闭行为」会同步显示，
+        // 改回「每次询问」即可恢复弹窗。
+        const behavior = minimize ? "minimize" : "close";
+        localStorage.setItem("nexbox_close_behavior", behavior);
+        store.set("nexbox_close_behavior", behavior).then(() => store.save()).catch(() => {});
+      }
+      void win.confirmExit(minimize, remember);
+    },
+    []
+  );
 
   // 切换页面时把主滚动容器复位到顶部。
   // MainLayout 在路由切换时不重新挂载，滚动容器是同一个 DOM，
@@ -533,6 +581,12 @@ export function MainLayout({ children }: MainLayoutProps) {
         </Box>
       </Box>
       <FloatingScrollbar targetId="app-main-scroll" />
+      <ExitConfirmDialog
+        isOpen={exitOpen}
+        initialMinimize={exitMinPref}
+        onCancel={handleExitCancel}
+        onConfirm={handleExitConfirm}
+      />
     </Box>
   );
 }

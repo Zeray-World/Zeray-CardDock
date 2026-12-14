@@ -29,6 +29,8 @@ backups/
 程序列表.json
 设置.json
 窗口设置.json
+# 用户在「设置 → 外观」里自定义后自动生成的程序图标
+程序图标.ico
 
 # ── 便携版运行时数据（v1.1.0 起）────────────────
 # WebView2 数据（localStorage）在根 .webview_data/，日志在根 main.log，
