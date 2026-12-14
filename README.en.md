@@ -155,7 +155,6 @@ These features were **removed from the code** (not hidden), because a launcher d
 
 | Removed | Why |
 | --- | --- |
-| AI Agent (front & back) | This app is a launcher only |
 | Hardware info page (CPU / RAM / disk / GPU) | Only the splash summary ever used `agent/hardware.py` |
 | Network speed test page | Same |
 | PawnIO driver install | No page needs temperature / fan data anymore |
