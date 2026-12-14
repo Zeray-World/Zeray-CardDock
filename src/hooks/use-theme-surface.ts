@@ -19,10 +19,11 @@
  * 强调色一律来自主题色 `config.primaryColor`，不要在业务组件里再写死颜色。
  */
 
+import { useEffect } from "react";
 import { useColorModeValue } from "@chakra-ui/react";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
-import { hexToRgba } from "@/lib/color-utils";
+import { getContrastColor, hexToRgba } from "@/lib/color-utils";
 
 export function useThemeSurface() {
   const { glassStyle, liquidGlassBlur } = useBackground();
@@ -50,29 +51,36 @@ export function useThemeSurface() {
   const lightSurface = darkInkOnLight && !isLiquid;
 
   /* ---------------- 卡片（中间的启动器卡片） ---------------- */
+  // ⚠️ 液态玻璃不能只铺一层主题色：主题色一旦偏浅（青、黄、粉），
+  // 半透明叠在亮色壁纸上就会变成一块发白的板子，白字直接看不清
+  // （实测过一次，整屏卡片全糊）。所以在主题色渐变**下面**再垫一层
+  // 深色/浅色底，保证文字永远有对比度。
+  const darkBase = "linear-gradient(180deg, rgba(9,12,20,0.74) 0%, rgba(9,12,20,0.84) 100%)";
+  const lightBase = "linear-gradient(180deg, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.90) 100%)";
+
   const cardBg = useColorModeValue(
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.55)} 0%, ${hexToRgba(accent, 0.40)} 55%, ${hexToRgba(accent, 0.48)} 100%)`
+      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.46)} 0%, ${hexToRgba(accent, 0.34)} 55%, ${hexToRgba(accent, 0.40)} 100%), ${lightBase}`
       : isFrost
-        ? "rgba(246,247,250,0.70)"
+        ? "rgba(246,247,250,0.82)"
         : "#FFFFFF",
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.52)} 0%, ${hexToRgba(accent, 0.34)} 55%, ${hexToRgba(accent, 0.44)} 100%)`
+      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.52)} 0%, ${hexToRgba(accent, 0.34)} 55%, ${hexToRgba(accent, 0.44)} 100%), ${darkBase}`
       : isFrost
-        ? "rgba(22,23,26,0.62)"
+        ? "rgba(22,23,26,0.76)"
         : "#191C22"
   );
 
   const cardBgHover = useColorModeValue(
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.66)} 0%, ${hexToRgba(accent, 0.50)} 55%, ${hexToRgba(accent, 0.58)} 100%)`
+      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.58)} 0%, ${hexToRgba(accent, 0.44)} 55%, ${hexToRgba(accent, 0.52)} 100%), ${lightBase}`
       : isFrost
-        ? "rgba(246,247,250,0.82)"
+        ? "rgba(246,247,250,0.92)"
         : "#FAFBFF",
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.62)} 0%, ${hexToRgba(accent, 0.44)} 55%, ${hexToRgba(accent, 0.54)} 100%)`
+      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.62)} 0%, ${hexToRgba(accent, 0.44)} 55%, ${hexToRgba(accent, 0.54)} 100%), ${darkBase}`
       : isFrost
-        ? "rgba(28,29,33,0.74)"
+        ? "rgba(30,31,36,0.82)"
         : "#21252D"
   );
 
@@ -176,6 +184,8 @@ export function useThemeSurface() {
   const accentSoft = hexToRgba(accent, 0.16);
   const accentBorder = hexToRgba(accent, 0.50);
   const accentStrong = hexToRgba(accent, 0.32);
+  /** 主题色实底上的文字色（浅色主题色用深字，深色用白字） */
+  const onAccent = getContrastColor(accent);
   const activeBg = useColorModeValue(hexToRgba(accent, 0.22), hexToRgba(accent, 0.32));
   const activeBorder = useColorModeValue(hexToRgba(accent, 0.55), hexToRgba(accent, 0.62));
   const activeText = useColorModeValue("#16202E", "#FFFFFF");
@@ -188,6 +198,11 @@ export function useThemeSurface() {
   const panelBorder = useColorModeValue(
     isFrost ? "rgba(20,32,48,0.16)" : glassOn ? "rgba(255,255,255,0.22)" : "rgba(20,32,48,0.14)",
     isFrost ? "rgba(255,255,255,0.10)" : glassOn ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.10)"
+  );
+  /** 弹窗面板：比卡片更实一点，保证长表单也能看清 */
+  const modalBg = useColorModeValue(
+    isFrost ? "rgba(246,247,250,0.95)" : glassOn ? "rgba(255,255,255,0.90)" : "#FFFFFF",
+    isFrost ? "rgba(22,23,26,0.94)" : glassOn ? "rgba(16,19,28,0.88)" : "#191C22"
   );
 
   return {
@@ -202,6 +217,7 @@ export function useThemeSurface() {
     accentSoft,
     accentBorder,
     accentStrong,
+    onAccent,
     activeBg,
     activeBorder,
     activeText,
@@ -233,5 +249,50 @@ export function useThemeSurface() {
     // 面板
     panelBg,
     panelBorder,
+    modalBg,
   };
+}
+
+/**
+ * 把皮肤写成 CSS 变量（`--z-*`）。
+ *
+ * 为什么需要：`launcher-modals.tsx` 那种文件里，颜色是**模块级常量**
+ * （`panelProps` / `fieldProps` 在 import 时就定死了），组件里没法用 hook。
+ * 统一挂到 `:root` 上，常量写成 `var(--z-panel-bg)` 即可跟着主题变。
+ *
+ * 在应用根部调用一次即可。
+ */
+export function useThemeCssVars() {
+  const t = useThemeSurface();
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const set = (name: string, value: string) => root.style.setProperty(name, value);
+    set("--z-accent", t.accent);
+    set("--z-accent-2", hexToRgba(t.accent, 0.82));
+    set("--z-accent-soft", t.accentSoft);
+    set("--z-accent-border", t.accentBorder);
+    set("--z-on-accent", t.onAccent);
+    set("--z-text", t.cardText);
+    set("--z-text-sub", t.cardTextSub);
+    set("--z-text-muted", t.cardTextMuted);
+    set("--z-panel-bg", t.modalBg);
+    set("--z-panel-border", t.cardBorder);
+    set("--z-backdrop", t.backdropFilter);
+    set("--z-field-bg", t.cardOverlayBg);
+    set("--z-field-border", t.cardOverlayBorder);
+  }, [
+    t.accent,
+    t.onAccent,
+    t.accentSoft,
+    t.accentBorder,
+    t.cardText,
+    t.cardTextSub,
+    t.cardTextMuted,
+    t.modalBg,
+    t.cardBorder,
+    t.backdropFilter,
+    t.cardOverlayBg,
+    t.cardOverlayBorder,
+  ]);
 }

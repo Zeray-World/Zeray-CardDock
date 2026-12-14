@@ -55,20 +55,23 @@ import {
   saveLauncherIcon,
 } from "@/lib/native-bridge";
 
-const PANEL_BG = "rgba(16,20,30,0.94)";
-const PANEL_BORDER = "rgba(255,255,255,0.12)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.62)";
-const FIELD_BG = "rgba(255,255,255,0.06)";
-const FIELD_BORDER = "rgba(255,255,255,0.14)";
-const ACCENT = "#7C5CFF";
+// 这些是**模块级常量**（在 import 时就定死），组件里没法用 hook，
+// 所以统一指向 useThemeCssVars() 挂到 :root 的 CSS 变量，
+// 这样液态玻璃 / 毛玻璃 / 纯色 + 主题色一变，所有弹窗跟着变。
+const PANEL_BG = "var(--z-panel-bg)";
+const PANEL_BORDER = "var(--z-panel-border)";
+const TEXT_MAIN = "var(--z-text)";
+const TEXT_SUB = "var(--z-text-sub)";
+const FIELD_BG = "var(--z-field-bg)";
+const FIELD_BORDER = "var(--z-field-border)";
+const ACCENT = "var(--z-accent)";
 
 const panelProps = {
   bg: PANEL_BG,
   border: "1px solid",
   borderColor: PANEL_BORDER,
   borderRadius: "20px",
-  backdropFilter: "blur(26px) saturate(1.3)",
+  backdropFilter: "var(--z-backdrop)",
   boxShadow: "0 30px 80px -30px rgba(0,0,0,0.85)",
   color: TEXT_MAIN,
 } as const;
@@ -78,9 +81,9 @@ const fieldProps = {
   borderColor: FIELD_BORDER,
   color: TEXT_MAIN,
   borderRadius: "12px",
-  _placeholder: { color: "rgba(214,226,245,0.35)" },
-  _hover: { borderColor: "rgba(255,255,255,0.26)" },
-  _focus: { borderColor: ACCENT, boxShadow: "0 0 0 1px rgba(124,92,255,0.55)" },
+  _placeholder: { color: "var(--z-text-muted)" },
+  _hover: { borderColor: "var(--z-accent-border)" },
+  _focus: { borderColor: ACCENT, boxShadow: "0 0 0 1px var(--z-accent-border)" },
 } as const;
 
 /* ------------------------------------------------------------------ */
@@ -109,7 +112,7 @@ function ToggleRow({ checked, onChange, title, desc, disabled }: ToggleRowProps)
       textAlign="left"
       cursor={disabled ? "not-allowed" : "pointer"}
       opacity={disabled ? 0.55 : 1}
-      _focusVisible={{ outline: "2px solid rgba(160,138,255,0.9)", outlineOffset: "2px" }}
+      _focusVisible={{ outline: "2px solid var(--z-accent)", outlineOffset: "2px" }}
       borderRadius="10px"
       py={0.5}
     >
@@ -120,13 +123,13 @@ function ToggleRow({ checked, onChange, title, desc, disabled }: ToggleRowProps)
         flexShrink={0}
         borderRadius="5px"
         border="1.5px solid"
-        borderColor={checked ? ACCENT : "rgba(255,255,255,0.35)"}
+        borderColor={checked ? ACCENT : "var(--z-text-muted)"}
         bg={checked ? ACCENT : "transparent"}
         display="grid"
         placeItems="center"
         transition="all 0.16s ease"
       >
-        {checked && <Check size={11} color="#fff" strokeWidth={3} />}
+        {checked && <Check size={11} color="var(--z-on-accent)" strokeWidth={3} />}
       </Box>
       <Box flex={1} minW={0}>
         <Text fontSize="12.5px" color={TEXT_MAIN} lineHeight="1.5">
@@ -376,13 +379,13 @@ function BadgePicker({ value, onChange }: { value: string; onChange: (v: string)
                   display="flex"
                   alignItems="center"
                   justifyContent="center"
-                  color={active ? "#fff" : "rgba(214,226,245,0.66)"}
-                  bg={active ? "rgba(124,92,255,0.34)" : "transparent"}
+                  color={active ? "var(--z-on-accent)" : "var(--z-text-sub)"}
+                  bg={active ? "var(--z-accent-soft)" : "transparent"}
                   border="1px solid"
-                  borderColor={active ? "rgba(160,138,255,0.85)" : "transparent"}
+                  borderColor={active ? "var(--z-accent)" : "transparent"}
                   transition="all 0.15s ease"
                   _hover={{ bg: "rgba(255,255,255,0.10)", color: "#fff" }}
-                  _focusVisible={{ outline: "2px solid rgba(160,138,255,0.9)", outlineOffset: "1px" }}
+                  _focusVisible={{ outline: "2px solid var(--z-accent)", outlineOffset: "1px" }}
                 >
                   <Icon size={15} />
                 </Box>
@@ -516,13 +519,13 @@ function IconPicker({ value, onChange, label }: IconPickerProps) {
                     display="flex"
                     alignItems="center"
                     justifyContent="center"
-                    color={active ? "#fff" : "rgba(214,226,245,0.66)"}
-                    bg={active ? "rgba(124,92,255,0.34)" : "transparent"}
+                    color={active ? "var(--z-on-accent)" : "var(--z-text-sub)"}
+                    bg={active ? "var(--z-accent-soft)" : "transparent"}
                     border="1px solid"
-                    borderColor={active ? "rgba(160,138,255,0.85)" : "transparent"}
+                    borderColor={active ? "var(--z-accent)" : "transparent"}
                     transition="all 0.15s ease"
                     _hover={{ bg: "rgba(255,255,255,0.10)", color: "#fff" }}
-                    _focusVisible={{ outline: "2px solid rgba(160,138,255,0.9)", outlineOffset: "1px" }}
+                    _focusVisible={{ outline: "2px solid var(--z-accent)", outlineOffset: "1px" }}
                   >
                     <Icon size={16} />
                   </Box>
@@ -1154,9 +1157,9 @@ export function ProgramModal({
             px={5}
             leftIcon={busy ? <Spinner size="xs" /> : <Check size={14} />}
             borderRadius="full"
-            bg={`linear-gradient(135deg, ${ACCENT} 0%, #5B3DF0 100%)`}
-            color="#fff"
-            boxShadow="0 8px 22px -10px rgba(124,92,255,0.95)"
+            bg="linear-gradient(135deg, var(--z-accent) 0%, var(--z-accent-2) 100%)"
+            color="var(--z-on-accent)"
+            boxShadow="0 8px 22px -10px rgba(0,0,0,0.55)"
             _hover={{ filter: "brightness(1.08)" }}
             _active={{ transform: "scale(0.97)" }}
             onClick={() => void submit()}
@@ -1311,11 +1314,11 @@ export function PageModal({
                         py={2.5}
                         borderRadius="12px"
                         border="1px solid"
-                        borderColor={active ? "rgba(160,138,255,0.85)" : "rgba(255,255,255,0.14)"}
-                        bg={active ? "rgba(124,92,255,0.22)" : "rgba(255,255,255,0.04)"}
+                        borderColor={active ? "var(--z-accent)" : "rgba(255,255,255,0.14)"}
+                        bg={active ? "var(--z-accent-soft)" : "rgba(255,255,255,0.04)"}
                         transition="all 0.16s ease"
-                        _hover={{ bg: active ? "rgba(124,92,255,0.28)" : "rgba(255,255,255,0.09)" }}
-                        _focusVisible={{ outline: "2px solid rgba(160,138,255,0.9)", outlineOffset: "2px" }}
+                        _hover={{ bg: active ? "var(--z-accent-soft)" : "rgba(255,255,255,0.09)" }}
+                        _focusVisible={{ outline: "2px solid var(--z-accent)", outlineOffset: "2px" }}
                       >
                         <Text fontSize="12.5px" color={active ? "#fff" : TEXT_MAIN} fontWeight="medium">
                           {opt.title}
@@ -1394,9 +1397,9 @@ export function PageModal({
             px={5}
             leftIcon={<Check size={14} />}
             borderRadius="full"
-            bg={`linear-gradient(135deg, ${ACCENT} 0%, #5B3DF0 100%)`}
-            color="#fff"
-            boxShadow="0 8px 22px -10px rgba(124,92,255,0.95)"
+            bg="linear-gradient(135deg, var(--z-accent) 0%, var(--z-accent-2) 100%)"
+            color="var(--z-on-accent)"
+            boxShadow="0 8px 22px -10px rgba(0,0,0,0.55)"
             _hover={{ filter: "brightness(1.08)" }}
             _active={{ transform: "scale(0.97)" }}
             onClick={submit}
@@ -1546,9 +1549,9 @@ export function DeletePageModal({ isOpen, nodes, onClose, onDelete }: DeletePage
                         borderRadius="12px"
                         border="1px solid"
                         borderColor={
-                          isSel(node) ? "rgba(160,138,255,0.85)" : "rgba(255,255,255,0.10)"
+                          isSel(node) ? "var(--z-accent)" : "rgba(255,255,255,0.10)"
                         }
-                        bg={isSel(node) ? "rgba(124,92,255,0.22)" : "rgba(255,255,255,0.04)"}
+                        bg={isSel(node) ? "var(--z-accent-soft)" : "rgba(255,255,255,0.04)"}
                         transition="all 0.15s ease"
                         _hover={
                           node.deletable
@@ -1579,7 +1582,7 @@ export function DeletePageModal({ isOpen, nodes, onClose, onDelete }: DeletePage
                             </Text>
                           </Box>
                           {!node.deletable && (
-                            <Text fontSize="11px" color="rgba(214,226,245,0.5)" flexShrink={0}>
+                            <Text fontSize="11px" color="var(--z-text-muted)" flexShrink={0}>
                               {node.reason ?? "不能删"}
                             </Text>
                           )}
@@ -1603,9 +1606,9 @@ export function DeletePageModal({ isOpen, nodes, onClose, onDelete }: DeletePage
                             borderRadius="10px"
                             border="1px solid"
                             borderColor={
-                              isSel(node, tab) ? "rgba(160,138,255,0.8)" : "transparent"
+                              isSel(node, tab) ? "var(--z-accent)" : "transparent"
                             }
-                            bg={isSel(node, tab) ? "rgba(124,92,255,0.18)" : "transparent"}
+                            bg={isSel(node, tab) ? "var(--z-accent-soft)" : "transparent"}
                             transition="all 0.15s ease"
                             _hover={tab.deletable ? { bg: "rgba(255,255,255,0.07)" } : undefined}
                           >

@@ -16,6 +16,7 @@ import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
 import { deriveSplashColors } from "@/lib/color-utils";
 import { useEscBack } from "@/hooks/use-esc-back";
+import { useThemeCssVars } from "@/hooks/use-theme-surface";
 
 export function useNavPosition() {
   const [navPosition, setNavPosition] = useState<"left" | "top">("left");
@@ -54,6 +55,8 @@ export function MainLayout({ children }: MainLayoutProps) {
   const { config } = useThemeColor();
   const navPosition = useNavPosition();
   useEscBack();
+  // 把皮肤写成 CSS 变量，供 launcher-modals 这类「模块级常量定色」的老代码使用
+  useThemeCssVars();
   const location = useLocation();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoReady, setVideoReady] = useState(false);
