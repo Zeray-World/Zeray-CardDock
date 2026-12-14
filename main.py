@@ -1762,6 +1762,9 @@ class Api:
         # 此时「最小化到托盘」退化成普通最小化，避免窗口藏起来找不回。
         self._tray = None
         self._tray_ready = False
+        # 托盘右键菜单是「打开时现画」的无边框窗口，这里只留当前打开的那份引用，
+        # 退出 / 销毁时一起关掉。
+        self._tray_menu = None
         self._icon_handles: list[int] = []
         # 拖动：后台线程 + 起点（光标 x/y、窗口 x/y）
         self._drag_thread: threading.Thread | None = None
@@ -2679,12 +2682,66 @@ class Api:
         return DEFAULT_ICON_FILE
 
     def _on_tray_open(self, sender=None, args=None) -> None:
+        """从托盘恢复主界面（左键单击 / 菜单「打开主界面」/ 双击都会走这里）。"""
         try:
             self._window.show()
             if self._maximized:
                 self._window.maximize()
+            # show() 只保证可见，不保证抢到前台（最小化到托盘后尤其明显，
+            # 窗口会出现在其它窗口后面）。这里再显式激活一次。
+            try:
+                self._window.native.Activate()
+            except Exception:
+                pass
         except Exception as exc:
             log(f"[托盘] 打开主界面失败：{exc}")
+
+    def _on_tray_mouse_up(self, sender=None, args=None) -> None:
+        """托盘图标的鼠标动作：左键 = 打开主界面，右键 = 弹自绘菜单。"""
+        try:
+            from System.Windows.Forms import MouseButtons  # type: ignore
+        except Exception:
+            return
+        if args is None:
+            return
+        if args.Button == MouseButtons.Right:
+            self._show_tray_menu()
+        elif args.Button == MouseButtons.Left:
+            self._on_tray_open()
+
+    def _show_tray_menu(self) -> None:
+        """在光标位置弹出跟随主题的托盘菜单。"""
+        try:
+            from System.Drawing import Point  # type: ignore
+            from System.Windows.Forms import Cursor, Screen  # type: ignore
+
+            self._close_tray_menu()
+            menu = self._build_tray_menu(self._tray_palette())
+            pos = Cursor.Position
+            area = Screen.FromPoint(pos).WorkingArea
+            x = min(max(area.Left + 4, pos.X - menu.Width + 8), area.Right - menu.Width - 4)
+            # 默认弹在光标上方（任务栏在下面时才是"向上"）；上面放不下就往下弹
+            y = pos.Y - menu.Height - 8
+            if y < area.Top + 4:
+                y = pos.Y + 8
+            menu.Location = Point(x, y)
+            self._tray_menu = menu
+            menu.Show()
+            menu.Activate()
+        except Exception as exc:
+            log(f"[托盘] 打开菜单失败：{exc}")
+
+    def _close_tray_menu(self) -> None:
+        menu = getattr(self, "_tray_menu", None)
+        self._tray_menu = None
+        if menu is None:
+            return
+        try:
+            # Form.Close() 会自己 Dispose，这里不要再手动 Dispose：
+            # 在菜单项 Click 事件里销毁自己容易踩到 CLR 的访问冲突。
+            menu.Close()
+        except Exception:
+            pass
 
     def _on_tray_exit(self, sender=None, args=None) -> None:
         # 托盘里的「退出」是用户明确的退出动作，不再弹确认框
@@ -2694,23 +2751,16 @@ class Api:
     def _build_tray(self) -> None:
         """在 GUI 线程里创建托盘图标。失败只记日志，不影响主程序。"""
         try:
-            from System.Windows.Forms import NotifyIcon, ContextMenuStrip, ToolStripMenuItem  # type: ignore
+            from System.Windows.Forms import NotifyIcon  # type: ignore
             from System.Drawing import Icon as SysIcon  # type: ignore
 
             icon = NotifyIcon()
             icon.Icon = SysIcon(str(self._icon_path()))
             icon.Text = APP_TITLE
 
-            menu = ContextMenuStrip()
-            open_item = ToolStripMenuItem("打开主界面")
-            open_item.Click += self._on_tray_open
-            exit_item = ToolStripMenuItem("退出")
-            exit_item.Click += self._on_tray_exit
-            menu.Items.Add(open_item)
-            menu.Items.Add(exit_item)
-
-            icon.ContextMenuStrip = menu
-            icon.DoubleClick += self._on_tray_open
+            # 菜单不挂给 NotifyIcon（那是系统样式的原生菜单，改不动配色），
+            # 右键时我们自己弹一个跟随主题的窗口。
+            icon.MouseUp += self._on_tray_mouse_up
             icon.Visible = True
             self._tray = icon
             self._tray_ready = True
@@ -2719,6 +2769,225 @@ class Api:
             self._tray = None
             self._tray_ready = False
             log(f"[托盘] 创建失败（最小化将退回任务栏）：{exc}")
+
+    # ---- 托盘菜单：跟随主题（深/浅底 + 主题色悬停）-------------------------
+    @staticmethod
+    def _system_uses_light_theme() -> bool:
+        """读 Windows「应用使用浅色主题」开关。
+
+        为什么需要：设置里的 `theme-mode` 可能是 system（默认），
+        托盘菜单拿不到浏览器的 prefers-color-scheme，只能直接问注册表。
+        """
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as key:
+                value, _ = winreg.QueryValueEx(key, "AppsUseLightTheme")
+                return bool(value)
+        except Exception:
+            return False
+
+    @staticmethod
+    def _normalize_hex(value) -> str:
+        """把设置里的主题色洗成 `#RRGGBB`，不合法就回到默认青色。"""
+        text = str(value or "").strip()
+        if text.startswith("#"):
+            text = text[1:]
+        if len(text) == 3:
+            text = "".join(ch * 2 for ch in text)
+        if len(text) != 6:
+            return "#98DDD0"
+        try:
+            int(text, 16)
+        except ValueError:
+            return "#98DDD0"
+        return "#" + text.upper()
+
+    @staticmethod
+    def _mix_hex(fg: str, bg: str, alpha: float) -> str:
+        """把 fg 按 alpha 混到 bg 上，得到不透明的十六进制色。
+
+        WinForms 菜单项悬停必须是实色（不支持半透明），
+        所以要自己算一遍「主题色淡淡铺在底色上」的结果。
+        """
+        a = max(0.0, min(1.0, alpha))
+        out = []
+        for i in (1, 3, 5):
+            f = int(fg[i : i + 2], 16)
+            b = int(bg[i : i + 2], 16)
+            out.append(round(f * a + b * (1 - a)))
+        return "#{:02X}{:02X}{:02X}".format(*out)
+
+    def _tray_palette(self, settings: dict | None = None) -> dict:
+        """算托盘菜单的一套颜色。
+
+        `settings` 传 None 时读磁盘上的 设置.json（启动时）；
+        保存设置成功后由调用方直接把新内容传进来，省一次读盘。
+        """
+        if settings is None:
+            settings = {}
+            try:
+                text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+                data = json.loads(text) if text.strip() else {}
+                if isinstance(data, dict):
+                    settings = data
+            except Exception:
+                settings = {}
+
+        mode = str(settings.get("theme-mode") or "system")
+        if mode == "system":
+            light = self._system_uses_light_theme()
+        else:
+            light = mode == "light"
+
+        accent = self._normalize_hex(settings.get("theme-primary-color"))
+        if light:
+            bg, fg, border, sep = "#FFFFFF", "#16202E", "#D8DDE6", "#E8EBF1"
+            hover = self._mix_hex(accent, "#FFFFFF", 0.22)
+        else:
+            bg, fg, border, sep = "#1C1F26", "#F2F5FA", "#3A3F4B", "#31353F"
+            hover = self._mix_hex(accent, "#1C1F26", 0.32)
+        return {
+            "light": light,
+            "accent": accent,
+            "bg": bg,
+            "fg": fg,
+            "hover": hover,
+            "border": border,
+            "sep": sep,
+        }
+
+    def _build_tray_menu(self, palette: dict):
+        """构建一份「跟随主题」的托盘菜单（无边框窗口，不是原生菜单）。
+
+        为什么不用 ContextMenuStrip：
+        原生菜单的底色/高亮由系统渲染器决定，Python(pythonnet) 侧对
+        `ToolStripRenderer` 的 OnRender* 覆盖和 `ProfessionalColorTable`
+        的颜色覆盖都不可靠（实测菜单还是白底、悬停还是系统蓝），
+        只能改到 `BackColor`——底色能变，但一悬停又露出系统蓝高亮。
+        所以这里用 WinForms 自己画一个小窗口：底色、文字、悬停、边框
+        全部来自主题（深/浅 + 主题色），和界面是同一套观感。
+        """
+        from System.Drawing import Color, ContentAlignment, Font, Region, Size  # type: ignore
+        from System.Drawing.Drawing2D import GraphicsPath  # type: ignore
+        from System.Windows.Forms import (  # type: ignore
+            Button,
+            Cursors,
+            DockStyle,
+            FlatStyle,
+            Form,
+            FormBorderStyle,
+            FormStartPosition,
+            Keys,
+            Padding,
+            Panel,
+            Timer,
+        )
+
+        def color(hex_str: str) -> Color:
+            h = hex_str.lstrip("#")
+            return Color.FromArgb(255, int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+        bg = color(palette["bg"])
+        fg = color(palette["fg"])
+        hover = color(palette["hover"])
+        border = color(palette["border"])
+
+        item_h = 32
+        pad = 5
+        width = 196
+        height = pad * 2 + item_h * 2 + 2
+
+        form = Form()
+        # .NET 的枚举成员叫 None，和 Python 关键字同名，只能 getattr 取
+        form.FormBorderStyle = getattr(FormBorderStyle, "None")
+        form.ShowInTaskbar = False
+        form.TopMost = True
+        form.StartPosition = FormStartPosition.Manual
+        # 外圈 1px 用主题边框色，里面盖一块底色 → 相当于画了一圈描边
+        form.BackColor = border
+        form.Padding = Padding(1)
+        form.ClientSize = Size(width, height)
+        form.Font = Font("Microsoft YaHei UI", 9.0)
+
+        # 圆角（Region 裁切，四角透出桌面）
+        r = 10
+        path = GraphicsPath()
+        path.AddArc(0, 0, r, r, 180, 90)
+        path.AddArc(width - r, 0, r, r, 270, 90)
+        path.AddArc(width - r, height - r, r, r, 0, 90)
+        path.AddArc(0, height - r, r, r, 90, 90)
+        path.CloseFigure()
+        form.Region = Region(path)
+
+        body = Panel()
+        body.Dock = DockStyle.Fill
+        body.BackColor = bg
+        form.Controls.Add(body)
+
+        def close_menu() -> None:
+            self._close_tray_menu()
+
+        def add_item(text: str, action):
+            # 用扁平 Button 而不是 Label：Button 自带 MouseOverBackColor，
+            # 悬停高亮由控件自己处理，不依赖 MouseEnter 事件（Label 实测收不到）。
+            btn = Button()
+            btn.Text = text
+            btn.FlatStyle = FlatStyle.Flat
+            btn.FlatAppearance.BorderSize = 0
+            btn.FlatAppearance.MouseOverBackColor = hover
+            btn.FlatAppearance.MouseDownBackColor = hover
+            # 不关掉视觉样式时，Flat 按钮会忽略 MouseOverBackColor（还是系统高亮）
+            btn.UseVisualStyleBackColor = False
+            btn.TextAlign = ContentAlignment.MiddleLeft
+            btn.BackColor = bg
+            btn.ForeColor = fg
+            btn.Padding = Padding(8, 0, 0, 0)
+            btn.Cursor = Cursors.Hand
+            btn.TabStop = False
+
+            def on_click(sender, e):
+                close_menu()
+                action()
+
+            btn.Click += on_click
+            body.Controls.Add(btn)
+            return btn
+
+        open_item = add_item("打开主界面", self._on_tray_open)
+        exit_item = add_item("退出", self._on_tray_exit)
+        open_item.SetBounds(pad, pad, width - pad * 2 - 2, item_h)
+        exit_item.SetBounds(pad, pad + item_h, width - pad * 2 - 2, item_h)
+
+        # 失焦自动收起。刚弹出的一瞬间会先收到一次 Deactivate，
+        # 用 220ms 的定时器"上膛"，避免菜单一闪就没了。
+        armed = {"v": False}
+
+        def on_deactivate(sender, e):
+            if armed["v"]:
+                close_menu()
+
+        def on_key(sender, e):
+            if e.KeyCode == Keys.Escape:
+                close_menu()
+
+        form.Deactivate += on_deactivate
+        form.KeyPreview = True
+        form.KeyDown += on_key
+
+        timer = Timer()
+        timer.Interval = 220
+
+        def on_tick(sender, e):
+            armed["v"] = True
+            timer.Stop()
+
+        timer.Tick += on_tick
+        timer.Start()
+        return form
 
     def _apply_tray_icon(self) -> None:
         try:
@@ -2730,6 +2999,7 @@ class Api:
             log(f"[托盘] 更新图标失败：{exc}")
 
     def _hide_tray(self) -> None:
+        self._close_tray_menu()
         try:
             if self._tray is not None:
                 self._tray.Visible = False
@@ -2738,6 +3008,7 @@ class Api:
             pass
         self._tray = None
         self._tray_ready = False
+        self._tray_menu = None
 
     # ---- 无边框 / 程序图标 -------------------------------------------
     def _strip_caption(self) -> None:
