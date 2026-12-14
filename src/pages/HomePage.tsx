@@ -103,6 +103,7 @@ import {
   pushRecent,
   readPrefsSync,
   readRecentSync,
+  removeRecentByIds,
   saveLaunchers,
   savePrefs,
   sortItems,
@@ -1962,6 +1963,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       // 批量删除后同样清理失去引用的 /user-icons 图标
       const orphanIcons = orphanIconsBetween(data, next, prefs);
       if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+      // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
+      setRecent(removeRecentByIds(removed.map((it) => it.id)));
 
       let backedUp = 0;
       let removedCopies = 0;
@@ -3076,6 +3079,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // 删卡后按「新数据 + 图标规则」求差集，把没人再用的清掉。
     const orphanIcons = orphanIconsBetween(data, nextWithMemory, prefs);
     if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+    // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
+    setRecent(removeRecentByIds([item.id]));
 
     // ── 2) 列表已经落盘，这才处理磁盘上的副本 ──
     let backupNote = "";
@@ -3878,6 +3883,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       // 体检清理后同样清理失去引用的 /user-icons 图标
       const orphanIcons = orphanIconsBetween(data, next, prefs);
       if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+      // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
+      setRecent(removeRecentByIds(itemIds));
 
       // 用**删除后**的数据判断引用关系（和批量删除同一个口径）
       void (async () => {
@@ -4209,6 +4216,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // 分页/小分页连同卡片一起消失后，清理失去引用的 /user-icons 图标
     const orphanIcons = orphanIconsBetween(data, nextData, prefs);
     if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+    // 分页里的卡片没了，也要从「最近使用」缓存里清掉
+    setRecent(
+      removeRecentByIds(removingTabs.flatMap((t) => t.items.map((it) => it.id)))
+    );
 
     // 3) 再处理磁盘上的副本
     //

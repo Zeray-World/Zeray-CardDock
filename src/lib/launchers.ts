@@ -1322,6 +1322,28 @@ export function pushRecent(item: LauncherItem): RecentEntry[] {
   return next;
 }
 
+/**
+ * 从最近使用里移除指定卡片（删卡 / 删分页成功后调用）。
+ *
+ * 为什么单独做：最近使用只存 localStorage，卡片删掉后记录不会自己消失。
+ * 界面渲染时虽然会按当前卡片列表过滤，但缓存里的死链会一直留着 ——
+ * 一旦别处（或以后改版）直接读这份缓存，已删除的卡片就又会冒出来。
+ * 所以在删除成功时顺手把缓存也对齐，返回新的列表给 setState 用。
+ */
+export function removeRecentByIds(ids: Iterable<string>): RecentEntry[] {
+  const drop = new Set(ids);
+  const prev = readRecentSync();
+  if (!drop.size) return prev;
+  const next = prev.filter((e) => !drop.has(e.id));
+  if (next.length === prev.length) return prev;
+  try {
+    localStorage.setItem(RECENT_LS_KEY, JSON.stringify(next));
+  } catch {
+    /* 配额满就只改内存 */
+  }
+  return next;
+}
+
 /* ------------------------------------------------------------------ */
 /*                    重复路径检测（添加卡片时用）                       */
 /* ------------------------------------------------------------------ */
