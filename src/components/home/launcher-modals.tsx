@@ -826,7 +826,7 @@ export function ProgramModal({
       motionPreset="scale"
       initialFocusRef={pathRef}
     >
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="16px" fontWeight="bold">
           {mode === "create" ? "添加" : "编辑"}
@@ -1265,7 +1265,7 @@ export function PageModal({
       motionPreset="scale"
       initialFocusRef={nameRef}
     >
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="16px" fontWeight="bold">
           {mode === "create" ? "添加分页" : "编辑分页"}
@@ -1501,7 +1501,7 @@ export function DeletePageModal({ isOpen, nodes, onClose, onDelete }: DeletePage
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="md" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="16px" fontWeight="bold">
           {confirming ? "确认删除" : "删除分页"}
@@ -1736,7 +1736,7 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="sm" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="15px">{title}</ModalHeader>
         <ModalCloseButton

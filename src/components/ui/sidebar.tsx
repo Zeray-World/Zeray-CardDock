@@ -200,7 +200,8 @@ function NavButton({ item, isActive, isDropTarget, hoverBg, iconColor, activeIco
             position="absolute"
             top="-2px"
             right="-2px"
-            colorScheme="purple"
+            bg="rgba(var(--z-accent-rgb), 0.18)"
+            color="var(--z-accent)"
             fontSize="8px"
             px={1}
             py={0}
@@ -226,8 +227,8 @@ function NavButton({ item, isActive, isDropTarget, hoverBg, iconColor, activeIco
             minW="15px"
             textAlign="center"
             borderRadius="full"
-            bg="rgba(124,92,255,0.92)"
-            color="#fff"
+            bg="var(--z-accent)"
+            color="var(--z-on-accent)"
             fontWeight="bold"
             lineHeight="14px"
             pointerEvents="none"

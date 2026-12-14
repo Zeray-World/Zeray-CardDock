@@ -46,78 +46,67 @@ export function useThemeSurface() {
     ? "linear-gradient(160deg, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.02) 42%, rgba(255,255,255,0) 60%)"
     : "none";
 
-  // 浅色模式下，毛玻璃和纯色都是亮底 → 文字必须用深色
+  // 浅色模式：三套皮肤（液态玻璃/毛玻璃/纯色）都是亮底 → 文字统一用深色
   const darkInkOnLight = useColorModeValue(true, false);
-  const lightSurface = darkInkOnLight && !isLiquid;
+  const lightSurface = darkInkOnLight;
 
   /* ---------------- 卡片（中间的启动器卡片） ---------------- */
-  // ⚠️ 液态玻璃不能只铺一层主题色：主题色一旦偏浅（青、黄、粉），
-  // 半透明叠在亮色壁纸上就会变成一块发白的板子，白字直接看不清
-  // （实测过一次，整屏卡片全糊）。所以在主题色渐变**下面**再垫一层
-  // 深色/浅色底，保证文字永远有对比度。
-  const darkBase = "linear-gradient(180deg, rgba(9,12,20,0.74) 0%, rgba(9,12,20,0.84) 100%)";
-  const lightBase = "linear-gradient(180deg, rgba(255,255,255,0.82) 0%, rgba(255,255,255,0.90) 100%)";
+  // 液态玻璃 = **中性玻璃**：深色（浅色模式白色）半透明底 + 一层很淡的反光，
+  // 让壁纸透上来，但不会把卡片染成主题色。
+  // 为什么不用主题色铺底：主题色偏浅时（青/黄/粉）叠在亮色壁纸上会发白，
+  // 白字糊成一片；而且卡片被染成绿色/青色也不好看 —— 主题色只用在
+  // 描边、选中态、强调按钮这些「点」上，面保持中性。
+  const glassSheen =
+    "linear-gradient(160deg, rgba(255,255,255,0.10) 0%, rgba(255,255,255,0.02) 45%, rgba(255,255,255,0) 70%)";
+  const darkBase = "rgba(14,17,25,0.58)";
+  const darkBaseHover = "rgba(20,24,33,0.68)";
+  const lightBase = "rgba(255,255,255,0.50)";
+  const lightBaseHover = "rgba(255,255,255,0.66)";
 
   const cardBg = useColorModeValue(
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.46)} 0%, ${hexToRgba(accent, 0.34)} 55%, ${hexToRgba(accent, 0.40)} 100%), ${lightBase}`
+      ? `${glassSheen}, ${lightBase}`
       : isFrost
         ? "rgba(246,247,250,0.82)"
         : "#FFFFFF",
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.52)} 0%, ${hexToRgba(accent, 0.34)} 55%, ${hexToRgba(accent, 0.44)} 100%), ${darkBase}`
+      ? `${glassSheen}, ${darkBase}`
       : isFrost
-        ? "rgba(22,23,26,0.76)"
+        ? "rgba(22,23,26,0.66)"
         : "#191C22"
   );
 
   const cardBgHover = useColorModeValue(
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.58)} 0%, ${hexToRgba(accent, 0.44)} 55%, ${hexToRgba(accent, 0.52)} 100%), ${lightBase}`
+      ? `${glassSheen}, ${lightBaseHover}`
       : isFrost
         ? "rgba(246,247,250,0.92)"
         : "#FAFBFF",
     isLiquid
-      ? `linear-gradient(135deg, ${hexToRgba(accent, 0.62)} 0%, ${hexToRgba(accent, 0.44)} 55%, ${hexToRgba(accent, 0.54)} 100%), ${darkBase}`
+      ? `${glassSheen}, ${darkBaseHover}`
       : isFrost
-        ? "rgba(30,31,36,0.82)"
+        ? "rgba(30,31,36,0.76)"
         : "#21252D"
   );
 
   const cardBorder = useColorModeValue(
-    isLiquid
-      ? hexToRgba(accent, 0.45)
-      : isFrost
-        ? "rgba(20,32,48,0.14)"
-        : "rgba(20,32,48,0.12)",
-    isLiquid
-      ? hexToRgba(accent, 0.50)
-      : isFrost
-        ? "rgba(255,255,255,0.10)"
-        : "rgba(255,255,255,0.10)"
+    isFrost || !glassOn ? "rgba(20,32,48,0.14)" : "rgba(255,255,255,0.34)",
+    isFrost || !glassOn ? "rgba(255,255,255,0.10)" : "rgba(255,255,255,0.16)"
   );
 
   const cardBorderHover = useColorModeValue(
-    isLiquid ? hexToRgba(accent, 0.72) : "rgba(20,32,48,0.26)",
-    isLiquid ? hexToRgba(accent, 0.78) : "rgba(255,255,255,0.22)"
+    isFrost || !glassOn ? "rgba(20,32,48,0.26)" : "rgba(255,255,255,0.52)",
+    isFrost || !glassOn ? "rgba(255,255,255,0.22)" : "rgba(255,255,255,0.30)"
   );
 
   const cardShadow = useColorModeValue(
-    isLiquid
-      ? `0 12px 30px -20px ${hexToRgba(accent, 0.9)}, inset 0 1px 0 rgba(255,255,255,0.25)`
-      : "0 8px 22px -18px rgba(0,0,0,0.35), inset 0 1px 0 rgba(255,255,255,0.6)",
-    isLiquid
-      ? `0 12px 30px -20px ${hexToRgba(accent, 0.85)}, inset 0 1px 0 rgba(255,255,255,0.20)`
-      : "0 10px 24px -18px rgba(0,0,0,0.85), inset 0 1px 0 rgba(255,255,255,0.06)"
+    "0 10px 26px -20px rgba(10,20,40,0.35), inset 0 1px 0 rgba(255,255,255,0.65)",
+    "0 12px 30px -20px rgba(0,0,0,0.70), inset 0 1px 0 rgba(255,255,255,0.10)"
   );
 
   const cardShadowHover = useColorModeValue(
-    isLiquid
-      ? `0 22px 46px -20px ${hexToRgba(accent, 0.95)}, inset 0 1px 0 rgba(255,255,255,0.30)`
-      : "0 16px 34px -18px rgba(0,0,0,0.42), inset 0 1px 0 rgba(255,255,255,0.7)",
-    isLiquid
-      ? `0 22px 46px -20px ${hexToRgba(accent, 0.9)}, inset 0 1px 0 rgba(255,255,255,0.26)`
-      : "0 18px 38px -18px rgba(0,0,0,0.9), inset 0 1px 0 rgba(255,255,255,0.08)"
+    "0 18px 38px -20px rgba(10,20,40,0.45), inset 0 1px 0 rgba(255,255,255,0.75)",
+    "0 20px 44px -20px rgba(0,0,0,0.80), inset 0 1px 0 rgba(255,255,255,0.16)"
   );
 
   const cardText = useColorModeValue(lightSurface ? "#16202E" : "#FFFFFF", "#F5F8FF");
@@ -199,10 +188,26 @@ export function useThemeSurface() {
     isFrost ? "rgba(20,32,48,0.16)" : glassOn ? "rgba(255,255,255,0.22)" : "rgba(20,32,48,0.14)",
     isFrost ? "rgba(255,255,255,0.10)" : glassOn ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.10)"
   );
-  /** 弹窗面板：比卡片更实一点，保证长表单也能看清 */
+  /** 弹窗面板：比卡片稍实一点（长表单要看清），但仍然是透出壁纸的玻璃 */
   const modalBg = useColorModeValue(
-    isFrost ? "rgba(246,247,250,0.95)" : glassOn ? "rgba(255,255,255,0.90)" : "#FFFFFF",
-    isFrost ? "rgba(22,23,26,0.94)" : glassOn ? "rgba(16,19,28,0.88)" : "#191C22"
+    isFrost ? "rgba(246,247,250,0.88)" : glassOn ? "rgba(255,255,255,0.66)" : "#FFFFFF",
+    isFrost ? "rgba(22,23,26,0.74)" : glassOn ? "rgba(14,17,25,0.58)" : "#191C22"
+  );
+  /** 弹窗要更「磨砂」一点：模糊半径至少 18px，否则透出来的壁纸会糊住字 */
+  const modalBackdropFilter = !glassOn
+    ? "none"
+    : isFrost
+      ? `blur(${Math.max(18, blur)}px) saturate(0.72) brightness(1.06)`
+      : `blur(${Math.max(18, blur)}px) saturate(1.25)`;
+  /**
+   * 弹窗背后的遮罩。
+   * 以前写死 `rgba(6,10,20,0.62)`：压得太黑，弹窗本身的玻璃透出的是「黑」，
+   * 看起来就像一个不透明的黑框 —— 液态玻璃完全失效。
+   * 现在按皮肤给不同浓度：纯色模式最重（要盖住壁纸），玻璃模式最轻（要留住壁纸）。
+   */
+  const overlayBg = useColorModeValue(
+    isFrost || !glassOn ? "rgba(12,18,28,0.36)" : "rgba(12,18,28,0.22)",
+    !glassOn ? "rgba(3,6,12,0.58)" : isFrost ? "rgba(3,6,12,0.38)" : "rgba(3,6,12,0.26)"
   );
 
   return {
@@ -250,6 +255,8 @@ export function useThemeSurface() {
     panelBg,
     panelBorder,
     modalBg,
+    modalBackdropFilter,
+    overlayBg,
   };
 }
 
@@ -268,7 +275,11 @@ export function useThemeCssVars() {
   useEffect(() => {
     const root = document.documentElement;
     const set = (name: string, value: string) => root.style.setProperty(name, value);
+    const clean = t.accent.replace("#", "");
+    const rgbChannels = `${parseInt(clean.slice(0, 2), 16)}, ${parseInt(clean.slice(2, 4), 16)}, ${parseInt(clean.slice(4, 6), 16)}`;
     set("--z-accent", t.accent);
+    /** 主题色的 RGB 通道，供 `rgba(var(--z-accent-rgb), 0.24)` 这种任意透明度使用 */
+    set("--z-accent-rgb", rgbChannels);
     set("--z-accent-2", hexToRgba(t.accent, 0.82));
     set("--z-accent-soft", t.accentSoft);
     set("--z-accent-border", t.accentBorder);
@@ -278,9 +289,11 @@ export function useThemeCssVars() {
     set("--z-text-muted", t.cardTextMuted);
     set("--z-panel-bg", t.modalBg);
     set("--z-panel-border", t.cardBorder);
-    set("--z-backdrop", t.backdropFilter);
+    set("--z-backdrop", t.modalBackdropFilter);
     set("--z-field-bg", t.cardOverlayBg);
+    set("--z-field-bg-hover", t.cardOverlayBgHover);
     set("--z-field-border", t.cardOverlayBorder);
+    set("--z-overlay", t.overlayBg);
   }, [
     t.accent,
     t.onAccent,
@@ -290,9 +303,11 @@ export function useThemeCssVars() {
     t.cardTextSub,
     t.cardTextMuted,
     t.modalBg,
+    t.modalBackdropFilter,
     t.cardBorder,
     t.backdropFilter,
     t.cardOverlayBg,
     t.cardOverlayBorder,
+    t.overlayBg,
   ]);
 }

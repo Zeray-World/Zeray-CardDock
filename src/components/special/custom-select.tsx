@@ -216,7 +216,8 @@ export function CustomSelect({
                     {option.badge && (
                       <Badge
                         fontSize="0.55rem"
-                        colorScheme="purple"
+                        bg="rgba(var(--z-accent-rgb), 0.18)"
+                        color="var(--z-accent)"
                         variant="subtle"
                         px={1.5}
                         py={0.5}

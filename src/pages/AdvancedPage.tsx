@@ -873,12 +873,12 @@ export default function AdvancedPage() {
               leftIcon={
                 iconFilling ? <Spinner size="xs" /> : <RefreshCw size={13} />
               }
-              bg="rgba(124,92,255,0.20)"
-              color="#E7E0FF"
-              border="1px solid rgba(170,150,255,0.45)"
+              bg="rgba(var(--z-accent-rgb), 0.20)"
+              color="var(--z-text)"
+              border="1px solid var(--z-accent-border)"
               fontSize="12px"
               fontWeight="normal"
-              _hover={{ bg: "rgba(124,92,255,0.34)" }}
+              _hover={{ bg: "rgba(var(--z-accent-rgb), 0.34)" }}
               isDisabled={iconFilling}
               onClick={() => void handleFillIcons()}
             >
@@ -1033,7 +1033,8 @@ export default function AdvancedPage() {
                 </Text>
                 <Badge
                   fontSize="0.6rem"
-                  colorScheme="purple"
+                  bg="rgba(var(--z-accent-rgb), 0.18)"
+                  color="var(--z-accent)"
                   variant="subtle"
                   px={2}
                   py={0.5}
@@ -1053,12 +1054,12 @@ export default function AdvancedPage() {
                 px={3.5}
                 borderRadius="full"
                 leftIcon={<RotateCcw size={13} />}
-                bg="rgba(255,255,255,0.10)"
+                bg="var(--z-field-bg)"
                 color={labelColor}
-                border="1px solid rgba(255,255,255,0.16)"
+                border="1px solid var(--z-field-border)"
                 fontSize="12px"
                 fontWeight="normal"
-                _hover={{ bg: "rgba(255,255,255,0.18)" }}
+                _hover={{ bg: "var(--z-field-bg-hover)" }}
                 onClick={() => {
                   void reloadBackups();
                   setBackupsOpen(true);
@@ -1086,7 +1087,7 @@ export default function AdvancedPage() {
               用的就是你的图；没配的后缀仍然用系统默认图标（dll 是齿轮、txt 是文档图标，
               和资源管理器里一致）。
             </Text>
-            <Text fontSize="xs" color="rgba(185,165,255,0.85)" mt={1} lineHeight="tall">
+            <Text fontSize="xs" color="var(--z-accent)" mt={1} lineHeight="tall">
               注意：如果你在卡片上单独改过某一 张卡的图标，那张卡不会受影响，刷新也不会覆盖。
             </Text>
           </Box>
@@ -1094,7 +1095,7 @@ export default function AdvancedPage() {
           {/* 已配置的规则 */}
           {prefs.iconRules.length === 0 ? (
             <Box
-              border="1px dashed rgba(255,255,255,0.18)"
+              border="1px dashed var(--z-field-border)"
               borderRadius="12px"
               px={4}
               py={4}
@@ -1113,8 +1114,8 @@ export default function AdvancedPage() {
                     px={3}
                     py={2}
                     borderRadius="10px"
-                    bg="rgba(255,255,255,0.05)"
-                    border="1px solid rgba(255,255,255,0.10)"
+                    bg="var(--z-field-bg)"
+                    border="1px solid var(--z-field-border)"
                     spacing={3}
                   >
                     <Box
@@ -1122,7 +1123,7 @@ export default function AdvancedPage() {
                       h="26px"
                       borderRadius="7px"
                       overflow="hidden"
-                      bg="rgba(255,255,255,0.08)"
+                      bg="var(--z-field-bg)"
                       flexShrink={0}
                       display="grid"
                       placeItems="center"
@@ -1182,13 +1183,13 @@ export default function AdvancedPage() {
               px={3.5}
               borderRadius="full"
               leftIcon={<Plus size={13} />}
-              bg="rgba(124,92,255,0.24)"
+              bg="rgba(var(--z-accent-rgb), 0.24)"
               color={labelColor}
-              border="1px solid rgba(190,175,255,0.42)"
+              border="1px solid var(--z-accent-border)"
               fontSize="12px"
               fontWeight="normal"
               isLoading={iconBusy}
-              _hover={{ bg: "rgba(124,92,255,0.38)" }}
+              _hover={{ bg: "rgba(var(--z-accent-rgb), 0.38)" }}
               onClick={() => void handlePickIconForExt(iconExtDraft)}
               data-icon-rule-add="1"
             >
@@ -1221,12 +1222,12 @@ export default function AdvancedPage() {
                 h="30px"
                 px={3}
                 borderRadius="full"
-                bg="rgba(255,255,255,0.10)"
+                bg="var(--z-field-bg)"
                 color={labelColor}
-                border="1px solid rgba(255,255,255,0.16)"
+                border="1px solid var(--z-field-border)"
                 fontSize="12px"
                 fontWeight="normal"
-                _hover={{ bg: "rgba(255,255,255,0.18)" }}
+                _hover={{ bg: "var(--z-field-bg-hover)" }}
                 onClick={() => {
                   void (async () => {
                     const info = await getThumbnailCacheInfo();
@@ -1322,7 +1323,8 @@ export default function AdvancedPage() {
               </Text>
               <Badge
                 fontSize="0.6rem"
-                colorScheme="purple"
+                bg="rgba(var(--z-accent-rgb), 0.18)"
+                color="var(--z-accent)"
                 variant="subtle"
                 px={2}
                 py={0.5}
@@ -1378,12 +1380,13 @@ export default function AdvancedPage() {
         isCentered
         size="sm"
       >
-        <ModalOverlay bg="rgba(6,10,20,0.7)" backdropFilter="blur(6px)" />
+        <ModalOverlay bg="var(--z-overlay)" backdropFilter="var(--z-backdrop)" />
         <ModalContent
-          bg="rgba(16,20,30,0.96)"
-          border="1px solid rgba(255,255,255,0.12)"
+          bg="var(--z-panel-bg)"
+          border="1px solid var(--z-panel-border)"
           borderRadius="20px"
-          color="#F3F6FF"
+          color="var(--z-text)"
+          backdropFilter="var(--z-backdrop)"
           mx={4}
         >
           <ModalHeader fontSize="15px">
@@ -1391,9 +1394,9 @@ export default function AdvancedPage() {
               ? `把 ${deleteConfirm?.ids.length ?? 0} 份备份全删掉？`
               : `删除选中的 ${deleteConfirm?.ids.length ?? 0} 份备份？`}
           </ModalHeader>
-          <ModalCloseButton color="rgba(214,226,245,0.6)" borderRadius="full" />
+          <ModalCloseButton color="var(--z-text-sub)" borderRadius="full" />
           <ModalBody pb={2}>
-            <Text fontSize="12.5px" color="rgba(214,226,245,0.72)" lineHeight="tall">
+            <Text fontSize="12.5px" color="var(--z-text-sub)" lineHeight="tall">
               这些备份里的文件会被彻底删除，
               <Text as="span" color="#FFB0B0" fontWeight="semibold">
                 删了就找不回来
@@ -1406,8 +1409,8 @@ export default function AdvancedPage() {
               size="sm"
               variant="ghost"
               mr={2}
-              color="rgba(214,226,245,0.64)"
-              _hover={{ bg: "rgba(255,255,255,0.10)", color: "#F3F6FF" }}
+              color="var(--z-text-sub)"
+              _hover={{ bg: "var(--z-field-bg-hover)", color: "var(--z-text)" }}
               onClick={() => setDeleteConfirm(null)}
             >
               取消

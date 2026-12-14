@@ -4468,8 +4468,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 borderColor={t.controlBorder}
                 _placeholder={{ color: t.cardTextMuted }}
                 _hover={{ borderColor: t.cardBorderHover }}
-                _focus={{ borderColor: "rgba(120,150,255,0.7)", boxShadow: "none" }}
-                backdropFilter="blur(10px)"
+                _focus={{ borderColor: t.accentBorder, boxShadow: "none" }}
+                backdropFilter={t.backdropFilter}
                 borderRadius="xl"
                 fontSize="lg"
                 fontWeight="medium"
@@ -4490,9 +4490,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 icon={<LuX size={15} />}
                 size="sm"
                 borderRadius="full"
-                bg="rgba(255,255,255,0.14)"
-                color="#F2F3F7"
-                _hover={{ bg: "rgba(255,255,255,0.24)" }}
+                bg={t.controlBgHover}
+                color={t.controlText}
+                _hover={{ bg: t.controlBgHover }}
                 title="取消（Esc）"
                 onClick={handleCancel}
               />
@@ -4501,9 +4501,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 icon={<LuRotateCcw size={14} />}
                 size="sm"
                 borderRadius="full"
-                bg="rgba(255,255,255,0.14)"
-                color="#F2F3F7"
-                _hover={{ bg: "rgba(255,255,255,0.24)" }}
+                bg={t.controlBgHover}
+                color={t.controlText}
+                _hover={{ bg: t.controlBgHover }}
                 title="恢复自动问候"
                 onClick={handleReset}
               />
@@ -4545,7 +4545,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 fontSize="2xs"
                 fontWeight="normal"
                 flexShrink={0}
-                _hover={{ bg: "rgba(40,42,50,0.92)", borderColor: "rgba(255,255,255,0.40)" }}
+                _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
                 _active={{ transform: "scale(0.96)" }}
                 onClick={() => setIsEditing(true)}
               >
@@ -4970,9 +4970,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             px={3}
             py={2}
             borderRadius="14px"
-            bg="rgba(18,22,32,0.72)"
-            border="1px solid rgba(255,255,255,0.14)"
-            backdropFilter="blur(14px)"
+            bg={t.cardBg}
+            border="1px solid"
+            borderColor={t.cardBorder}
+            backdropFilter={t.backdropFilter}
             flexShrink={0}
           >
             <Text fontSize="12.5px" color={t.controlText} fontWeight="medium">
@@ -4985,9 +4986,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               px={3}
               borderRadius="full"
               variant="ghost"
-              color="rgba(232,238,255,0.82)"
+              color={t.controlText}
               leftIcon={<CheckCheck size={13} />}
-              _hover={{ bg: "rgba(255,255,255,0.12)", color: "#fff" }}
+              _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
               onClick={() =>
                 setSelectedIds(
                   selectedItems.length === items.length
@@ -5006,8 +5007,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               variant="ghost"
               color="rgba(255,190,210,0.9)"
               leftIcon={<Heart size={13} />}
-              _hover={{ bg: "rgba(255,90,120,0.22)", color: "#fff" }}
-              onClick={() => bulkFavorite(true)}
+              _hover={{ bg: "rgba(255,90,120,0.22)", color: "#fff" }}              onClick={() => bulkFavorite(true)}
             >
               收藏选中
             </Button>
@@ -5031,9 +5031,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               minW="28px"
               borderRadius="full"
               variant="ghost"
-              color="rgba(232,238,255,0.7)"
+              color={t.controlText}
               icon={<X size={13} />}
-              _hover={{ bg: "rgba(255,255,255,0.12)", color: "#fff" }}
+              _hover={{ bg: t.controlBgHover, color: t.controlTextHover }}
               onClick={() => setSelectedIds(new Set())}
             />
           </HStack>
@@ -5077,7 +5077,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         >
         {data === null ? (
           // 首帧：数据还在从磁盘读，别闪一个「没有程序」的空状态
-          <Flex align="center" justify="center" h="160px" color="rgba(235,242,255,0.55)">
+          <Flex align="center" justify="center" h="160px" color={t.cardTextSub}>
             <Text fontSize="13px">正在读取程序列表…</Text>
           </Flex>
         ) : (
@@ -5132,26 +5132,27 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                 </Box>
               ) : (
                 <Box
-                  border="1.5px dashed rgba(190,210,250,0.40)"
+                  border="1.5px dashed"
+                  borderColor={t.cardBorder}
                   borderRadius="20px"
-                  bg="rgba(18,22,32,0.55)"
-                  backdropFilter="blur(14px)"
+                  bg={t.cardBg}
+                  backdropFilter={t.backdropFilter}
                   px={6}
                   py={10}
                   textAlign="center"
                 >
                   <VStack spacing={2.5}>
-                    <Box color="rgba(220,235,255,0.75)">
+                    <Box color={t.cardTextSub}>
                       {activePage ? (
                         <LauncherIconView icon={activePage.icon} size={30} />
                       ) : (
                         <LayoutGrid size={30} />
                       )}
                     </Box>
-                    <Text fontSize="14px" fontWeight="medium" color="rgba(240,246,255,0.92)">
+                    <Text fontSize="14px" fontWeight="medium" color={t.cardText}>
                       {activePage ? `「${activePage.name}」还是空的` : "还没有分页"}
                     </Text>
-                    <HStack spacing={1.5} color="rgba(225,235,255,0.58)" fontSize="12.5px">
+                    <HStack spacing={1.5} color={t.cardTextMuted} fontSize="12.5px">
                       <Sparkles size={12} />
                       <Text>
                         点右上角「添加」—— 可以加单个程序或图片，也可以把一整个文件夹铺成卡片墙
@@ -5311,7 +5312,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                         borderColor={t.activeBorder}
                         color="#fff"
                         title={`还有 ${favRestCount} 个收藏，点开看全部`}
-                        _hover={{ bg: "rgba(140,110,255,0.82)" }}
+                        _hover={{ bg: t.activeBg, borderColor: t.accentBorder }}
                         onClick={() => setFavAllOpen(true)}
                         data-fav-more="1"
                       >
@@ -5700,26 +5701,27 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
       {/* ============ 全部收藏（点九宫格右下小箭头打开） ============ */}
       <Modal isOpen={favAllOpen} onClose={() => setFavAllOpen(false)} isCentered size="xl">
-        <ModalOverlay bg="rgba(6,10,20,0.66)" backdropFilter="blur(6px)" />
+        <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
         <ModalContent
-          bg="rgba(16,20,30,0.95)"
-          border="1px solid rgba(255,255,255,0.12)"
+          bg={t.modalBg}
+          border="1px solid"
+          borderColor={t.cardBorder}
           borderRadius="20px"
-          backdropFilter="blur(26px) saturate(1.3)"
+          backdropFilter={t.modalBackdropFilter}
           boxShadow="0 30px 80px -30px rgba(0,0,0,0.85)"
-          color="#F3F6FF"
+          color={t.cardText}
           mx={4}
         >
           <ModalHeader fontSize="15px">
             全部收藏
-            <Text as="span" fontSize="11.5px" fontWeight="normal" color="rgba(214,226,245,0.6)" ml={2}>
+            <Text as="span" fontSize="11.5px" fontWeight="normal" color={t.cardTextSub} ml={2}>
               {favorites.length} 个 · 只支持取消收藏，细致管理请跳回原分页
             </Text>
           </ModalHeader>
           <ModalCloseButton
-            color="rgba(214,226,245,0.6)"
+            color={t.cardTextSub}
             borderRadius="full"
-            _hover={{ bg: "rgba(255,255,255,0.12)", color: "#fff" }}
+            _hover={{ bg: t.cardOverlayBgHover, color: t.cardText }}
           />
           <ModalBody pb={4}>
             <Box

@@ -40,9 +40,9 @@ import { AlertTriangle, Check, Copy, Eye } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { LauncherItem } from "@/lib/launchers";
 
-const PANEL_BG = "rgba(16,20,30,0.97)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.62)";
+const PANEL_BG = "var(--z-panel-bg)";
+const TEXT_MAIN = "var(--z-text)";
+const TEXT_SUB = "var(--z-text-sub)";
 const DANGER = "#FF7A7A";
 
 export interface OpenFailure {
@@ -121,13 +121,13 @@ export function OpenFailureDialog({
 
   return (
     <Modal isOpen onClose={onClose} isCentered size="lg" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.72)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent
         mx={4}
         bg={PANEL_BG}
         border="1px solid rgba(255,122,122,0.38)"
         borderRadius="18px"
-        backdropFilter="blur(26px) saturate(1.3)"
+        backdropFilter="var(--z-backdrop)"
         boxShadow="0 30px 80px -30px rgba(0,0,0,0.95)"
         color={TEXT_MAIN}
         data-open-failure-dialog="1"
@@ -143,7 +143,7 @@ export function OpenFailureDialog({
         <ModalCloseButton
           color={TEXT_SUB}
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
         />
 
@@ -153,7 +153,7 @@ export function OpenFailureDialog({
               <Text fontSize="12.5px" color={TEXT_SUB} noOfLines={2} title={item.path}>
                 {item.name}
               </Text>
-              <Text fontSize="11px" color="rgba(214,226,245,0.42)" noOfLines={1} title={item.path}>
+              <Text fontSize="11px" color="var(--z-text-muted)" noOfLines={1} title={item.path}>
                 {item.path}
               </Text>
             </Box>
@@ -201,7 +201,7 @@ export function OpenFailureDialog({
               size="sm"
               variant="ghost"
               color={TEXT_SUB}
-              _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+              _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
               onClick={onClose}
             >
               关闭

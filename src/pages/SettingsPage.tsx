@@ -1389,7 +1389,8 @@ function AppearanceSettings() {
           <Badge
             ml={2}
             fontSize="0.6rem"
-            colorScheme="purple"
+            bg="rgba(var(--z-accent-rgb), 0.18)"
+            color="var(--z-accent)"
             variant="subtle"
             px={2}
             py={0.5}

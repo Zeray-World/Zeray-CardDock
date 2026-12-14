@@ -176,7 +176,7 @@ export function AddMenu({ isOpen, onClose, onPick, busy = null }: AddMenuProps) 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg" motionPreset="scale">
       {/* 遮罩跟着玻璃走：纯色模式不加模糊，玻璃模式才做背景虚化 */}
-      <ModalOverlay bg="rgba(4,8,16,0.55)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent bg="transparent" boxShadow="none" p={0} mx={4}>
         <LiquidGlassCard px={5} pt={4} pb={4} borderRadius="18px" color={textMain}>
           <Text fontSize="17px" fontWeight="bold" pb={1}>

@@ -392,7 +392,9 @@ export default function BatchPage() {
             <Button
               size="sm"
               leftIcon={<Play size={14} />}
-              colorScheme="purple"
+              bg="var(--z-accent)"
+              color="var(--z-on-accent)"
+              _hover={{ filter: "brightness(1.1)" }}
               borderRadius="full"
               px={5}
               isDisabled={!queue.length || busy}
@@ -461,9 +463,9 @@ export default function BatchPage() {
                         bg={
                           t.kind === "folder"
                             ? "rgba(255,255,255,0.10)"
-                            : "rgba(124,92,255,0.22)"
+                            : "rgba(var(--z-accent-rgb), 0.22)"
                         }
-                        color={t.kind === "folder" ? subColor : "rgba(200,185,255,0.95)"}
+                        color={t.kind === "folder" ? subColor : "var(--z-text)"}
                         flexShrink={0}
                       >
                         {t.kind === "folder" ? "整个目录" : "入口"}
@@ -536,8 +538,8 @@ export default function BatchPage() {
           position="fixed"
           inset={0}
           zIndex={1800}
-          bg="rgba(6,10,20,0.72)"
-          backdropFilter="blur(6px)"
+          bg="var(--z-overlay)"
+          backdropFilter="var(--z-backdrop)"
           display="flex"
           alignItems="center"
           justifyContent="center"
@@ -548,22 +550,22 @@ export default function BatchPage() {
             px={6}
             py={5}
             borderRadius="18px"
-            bg="rgba(16,20,30,0.97)"
-            border="1px solid rgba(255,255,255,0.14)"
+            bg="var(--z-panel-bg)"
+            border="1px solid var(--z-panel-border)"
             boxShadow="0 30px 80px -30px rgba(0,0,0,0.95)"
-            color="#F3F6FF"
+            color="var(--z-text)"
           >
             <HStack spacing={2.5} mb={1}>
               <RotateCcw
                 size={16}
-                color="#B9A5FF"
+                color="var(--z-accent)"
                 style={{ animation: "spin 1.2s linear infinite" }}
               />
               <Text fontSize="14px" fontWeight="semibold">
                 正在批量复制
               </Text>
             </HStack>
-            <Text fontSize="11.5px" color="rgba(214,226,245,0.62)" mb={3} lineHeight="tall">
+            <Text fontSize="11.5px" color="var(--z-text-sub)" mb={3} lineHeight="tall">
               复制期间请不要关闭程序。一个目录拷完后会自动开始下一个。
             </Text>
 
@@ -571,10 +573,10 @@ export default function BatchPage() {
             {progress && progress.active && (
               <>
                 <HStack justify="space-between" mb={1}>
-                  <Text fontSize="12px" color="#F3F6FF" noOfLines={1} flex={1}>
+                  <Text fontSize="12px" color="var(--z-text)" noOfLines={1} flex={1}>
                     {progress.label || "准备中…"}
                   </Text>
-                  <Text fontSize="11px" color="rgba(214,226,245,0.62)" flexShrink={0} ml={2}>
+                  <Text fontSize="11px" color="var(--z-text-sub)" flexShrink={0} ml={2}>
                     {progress.percent >= 0 ? `${progress.percent}%` : "…"}
                   </Text>
                 </HStack>
@@ -582,20 +584,20 @@ export default function BatchPage() {
                   value={progress.percent >= 0 ? progress.percent : 0}
                   size="sm"
                   borderRadius="full"
-                  bg="rgba(255,255,255,0.10)"
+                  bg="var(--z-field-bg)"
                   mb={1.5}
                   sx={{
                     "& > div": {
-                      background: "linear-gradient(90deg, #7C5CFF 0%, #B9A5FF 100%)",
+                      background: "linear-gradient(90deg, var(--z-accent) 0%, var(--z-accent-2) 100%)",
                     },
                   }}
                 />
                 <HStack justify="space-between" mb={3}>
-                  <Text fontSize="10.5px" color="rgba(214,226,245,0.5)" noOfLines={1}>
+                  <Text fontSize="10.5px" color="var(--z-text-muted)" noOfLines={1}>
                     {progress.doneFiles}/{progress.totalFiles} 个文件 ·{" "}
                     {humanBytes(progress.doneBytes)} / {humanBytes(progress.totalBytes)}
                   </Text>
-                  <Text fontSize="10.5px" color="rgba(214,226,245,0.5)" flexShrink={0} ml={2}>
+                  <Text fontSize="10.5px" color="var(--z-text-muted)" flexShrink={0} ml={2}>
                     {progress.speed > 0 ? `${humanBytes(progress.speed)}/s` : ""}
                     {/* ⚠️ eta 单位是**秒**（后端 (total-done)/speed），不能当字节格式化。
                         以前写的是 humanBytes(eta * 1024 * 1024)，于是「还要 60 秒」
@@ -608,7 +610,7 @@ export default function BatchPage() {
             )}
 
             {/* 总进度：第几个 / 共几个 */}
-            <Divider borderColor="rgba(255,255,255,0.10)" mb={2.5} />
+            <Divider borderColor="var(--z-field-border)" mb={2.5} />
             <VStack align="stretch" spacing={1} maxH="180px" overflowY="auto">
               {(running ?? []).map((r, i) => {
                 // ⚠️ 名字不能只从 queue 里找：复制成功后队列会被过滤掉成功项，
@@ -635,7 +637,7 @@ export default function BatchPage() {
                   <HStack key={r.id} spacing={2} fontSize="11px">
                     <Text
                       color={
-                        isActive ? "rgba(185,165,255,0.95)" : "rgba(214,226,245,0.75)"
+                        isActive ? "var(--z-accent)" : "var(--z-text-sub)"
                       }
                       minW="86px"
                       noOfLines={1}
@@ -673,8 +675,8 @@ export default function BatchPage() {
           position="fixed"
           inset={0}
           zIndex={1800}
-          bg="rgba(6,10,20,0.72)"
-          backdropFilter="blur(6px)"
+          bg="var(--z-overlay)"
+          backdropFilter="var(--z-backdrop)"
           display="flex"
           alignItems="center"
           justifyContent="center"
@@ -685,10 +687,10 @@ export default function BatchPage() {
             px={6}
             py={5}
             borderRadius="18px"
-            bg="rgba(16,20,30,0.97)"
-            border="1px solid rgba(255,255,255,0.14)"
+            bg="var(--z-panel-bg)"
+            border="1px solid var(--z-panel-border)"
             boxShadow="0 30px 80px -30px rgba(0,0,0,0.95)"
-            color="#F3F6FF"
+            color="var(--z-text)"
           >
             <HStack spacing={2} mb={2}>
               <AlertTriangle size={15} color="rgba(255,205,130,0.95)" />
@@ -696,11 +698,18 @@ export default function BatchPage() {
                 复制结束
               </Text>
             </HStack>
-            <Text fontSize="11.5px" color="rgba(214,226,245,0.62)" mb={3} lineHeight="tall">
+            <Text fontSize="11.5px" color="var(--z-text-sub)" mb={3} lineHeight="tall">
               成功的目录已进 library，**卡片会在你打开首页时自动建好**。
               失败的项还留在队列里，可以移除或修好后重试。
             </Text>
-            <Button size="sm" colorScheme="purple" onClick={closeResult} data-batch-result-close="1">
+            <Button
+              size="sm"
+              bg="var(--z-accent)"
+              color="var(--z-on-accent)"
+              _hover={{ filter: "brightness(1.1)" }}
+              onClick={closeResult}
+              data-batch-result-close="1"
+            >
               知道了
             </Button>
           </Box>

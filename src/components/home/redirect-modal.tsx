@@ -44,20 +44,20 @@ import {
 } from "@/lib/native-bridge";
 import { isCopiedItem, type LauncherItem } from "@/lib/launchers";
 
-const PANEL_BG = "rgba(16,20,30,0.95)";
-const PANEL_BORDER = "rgba(255,255,255,0.12)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.64)";
-const FIELD_BG = "rgba(255,255,255,0.06)";
-const FIELD_BORDER = "rgba(255,255,255,0.14)";
-const ACCENT = "#7C5CFF";
+const PANEL_BG = "var(--z-panel-bg)";
+const PANEL_BORDER = "var(--z-panel-border)";
+const TEXT_MAIN = "var(--z-text)";
+const TEXT_SUB = "var(--z-text-sub)";
+const FIELD_BG = "var(--z-field-bg)";
+const FIELD_BORDER = "var(--z-field-border)";
+const ACCENT = "var(--z-accent)";
 
 const panelProps = {
   bg: PANEL_BG,
   border: "1px solid",
   borderColor: PANEL_BORDER,
   borderRadius: "20px",
-  backdropFilter: "blur(26px) saturate(1.3)",
+  backdropFilter: "var(--z-backdrop)",
   boxShadow: "0 30px 80px -30px rgba(0,0,0,0.85)",
   color: TEXT_MAIN,
 } as const;
@@ -67,9 +67,9 @@ const fieldProps = {
   borderColor: FIELD_BORDER,
   color: TEXT_MAIN,
   borderRadius: "12px",
-  _placeholder: { color: "rgba(214,226,245,0.35)" },
-  _hover: { borderColor: "rgba(255,255,255,0.26)" },
-  _focus: { borderColor: ACCENT, boxShadow: "0 0 0 1px rgba(124,92,255,0.55)" },
+  _placeholder: { color: "var(--z-text-muted)" },
+  _hover: { borderColor: "var(--z-accent-border)" },
+  _focus: { borderColor: ACCENT, boxShadow: "0 0 0 1px var(--z-accent-border)" },
 } as const;
 
 /** 体积给人看的形式（弹窗里比较副本大小用） */
@@ -278,7 +278,7 @@ export function RedirectModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="16px" fontWeight="bold">
           重定向到新路径
@@ -290,7 +290,7 @@ export function RedirectModal({
           color={TEXT_SUB}
           bg="transparent"
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
           isDisabled={busy}
         />
@@ -300,8 +300,8 @@ export function RedirectModal({
             {/* 当前路径 → 新路径 的对照 */}
             <Box
               borderRadius="14px"
-              border="1px solid rgba(255,255,255,0.10)"
-              bg="rgba(255,255,255,0.04)"
+              border="1px solid var(--z-field-border)"
+              bg="var(--z-field-bg)"
               px={3}
               py={2.5}
             >
@@ -310,14 +310,14 @@ export function RedirectModal({
                   <Text fontSize="11px" color={TEXT_SUB} flexShrink={0} w="52px">
                     当前
                   </Text>
-                  <Text fontSize="11.5px" color="rgba(230,240,255,0.82)" wordBreak="break-all" lineHeight="tall">
+                  <Text fontSize="11.5px" color={TEXT_MAIN} wordBreak="break-all" lineHeight="tall">
                     {item?.path ?? ""}
                   </Text>
                 </HStack>
                 <HStack spacing={2} align="center">
                   <Box w="52px" flexShrink={0} />
-                  <ArrowRight size={12} color="rgba(190,175,255,0.9)" />
-                  <Text fontSize="11px" color="rgba(190,175,255,0.9)">
+                  <ArrowRight size={12} color="var(--z-accent)" />
+                  <Text fontSize="11px" color="var(--z-accent)">
                     {copied ? "会重新复制进程序目录" : "直接改成新路径"}
                   </Text>
                 </HStack>
@@ -360,12 +360,12 @@ export function RedirectModal({
                 h="40px"
                 px={3}
                 borderRadius="12px"
-                bg="rgba(255,255,255,0.10)"
+                bg="var(--z-field-bg)"
                 color={TEXT_MAIN}
                 border="1px solid"
-                borderColor="rgba(255,255,255,0.16)"
+                borderColor="var(--z-field-border)"
                 leftIcon={picking ? <Spinner size="xs" /> : <FileSearch size={13} />}
-                _hover={{ bg: "rgba(255,255,255,0.18)" }}
+                _hover={{ bg: "var(--z-field-bg-hover)" }}
                 onClick={() => void chooseFile()}
                 isDisabled={picking || busy}
               >
@@ -377,12 +377,12 @@ export function RedirectModal({
                 h="40px"
                 px={3}
                 borderRadius="12px"
-                bg="rgba(255,255,255,0.10)"
+                bg="var(--z-field-bg)"
                 color={TEXT_MAIN}
                 border="1px solid"
-                borderColor="rgba(255,255,255,0.16)"
+                borderColor="var(--z-field-border)"
                 leftIcon={picking ? <Spinner size="xs" /> : <FolderOpen size={13} />}
-                _hover={{ bg: "rgba(255,255,255,0.18)" }}
+                _hover={{ bg: "var(--z-field-bg-hover)" }}
                 onClick={() => void chooseFolder()}
                 isDisabled={picking || busy}
               >
@@ -490,7 +490,7 @@ export function RedirectModal({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={onClose}
             isDisabled={busy}
           >
@@ -501,9 +501,9 @@ export function RedirectModal({
             px={5}
             borderRadius="full"
             leftIcon={busy ? <Spinner size="xs" /> : <ArrowRight size={14} />}
-            bg={`linear-gradient(135deg, ${ACCENT} 0%, #5B3DF0 100%)`}
-            color="#fff"
-            boxShadow="0 8px 22px -10px rgba(124,92,255,0.95)"
+            bg={`linear-gradient(135deg, ${ACCENT} 0%, var(--z-accent-2) 100%)`}
+            color="var(--z-on-accent)"
+            boxShadow="0 8px 22px -10px var(--z-accent-soft)"
             _hover={{ filter: "brightness(1.08)" }}
             _active={{ transform: "scale(0.97)" }}
             onClick={submit}
@@ -551,14 +551,14 @@ export function RedirectConfirmDialog({
 }: RedirectConfirmProps) {
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="md" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.7)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="15px">确认替换程序内部的副本？</ModalHeader>
         <ModalCloseButton
           color={TEXT_SUB}
           bg="transparent"
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
           isDisabled={busy}
         />
@@ -640,7 +640,7 @@ export function RedirectConfirmDialog({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={onClose}
             isDisabled={busy}
           >

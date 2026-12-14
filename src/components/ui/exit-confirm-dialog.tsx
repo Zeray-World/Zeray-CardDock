@@ -57,7 +57,7 @@ export function ExitConfirmDialog({
 
   return (
     <Modal isOpen={isOpen} onClose={onCancel} isCentered motionPreset="none">
-      <ModalOverlay bg="rgba(4,8,16,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent bg="transparent" boxShadow="none" maxW="430px" p={0}>
         <LiquidGlassCard px={5} py={4.5} data-exit-dialog="1">
           <Text fontSize="15px" fontWeight="semibold" color={t.cardText} mb={1.5}>

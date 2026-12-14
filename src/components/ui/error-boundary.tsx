@@ -65,7 +65,13 @@ export class ErrorBoundary extends Component<Props, State> {
           <Code fontSize="xs" p={2} borderRadius="md" maxW="100%" overflowX="auto" whiteSpace="pre-wrap">
             {error.message}
           </Code>
-          <Button size="sm" onClick={this.reset} colorScheme="purple" variant="outline">
+          <Button
+            size="sm"
+            onClick={this.reset}
+            variant="outline"
+            borderColor="var(--z-accent-border)"
+            color="var(--z-accent)"
+          >
             重试
           </Button>
         </VStack>

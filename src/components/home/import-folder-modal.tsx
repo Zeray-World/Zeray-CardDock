@@ -43,11 +43,11 @@ import { useEffect, useMemo, useState } from "react";
 import type { TabSourceMode } from "@/lib/launchers";
 import { scanDir, type ScanDirResult } from "@/lib/native-bridge";
 
-const PANEL_BG = "rgba(16,20,30,0.96)";
-const PANEL_BORDER = "rgba(255,255,255,0.12)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.62)";
-const ACCENT = "#7C5CFF";
+const PANEL_BG = "var(--z-panel-bg)";
+const PANEL_BORDER = "var(--z-panel-border)";
+const TEXT_MAIN = "var(--z-text)";
+const TEXT_SUB = "var(--z-text-sub)";
+const ACCENT = "var(--z-accent)";
 const WARN = "#FFB84D";
 const DANGER = "#FF7A7A";
 
@@ -185,13 +185,13 @@ export function ImportFolderModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="xl" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.66)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent
         mx={4}
         bg={PANEL_BG}
         border={`1px solid ${PANEL_BORDER}`}
         borderRadius="18px"
-        backdropFilter="blur(26px) saturate(1.3)"
+        backdropFilter="var(--z-backdrop)"
         boxShadow="0 30px 80px -30px rgba(0,0,0,0.95)"
         color={TEXT_MAIN}
       >
@@ -204,7 +204,7 @@ export function ImportFolderModal({
         <ModalCloseButton
           color={TEXT_SUB}
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
         />
 
@@ -239,8 +239,8 @@ export function ImportFolderModal({
                 py={2.5}
                 mb={3}
                 borderRadius="12px"
-                bg="rgba(124,92,255,0.10)"
-                border="1px solid rgba(124,92,255,0.28)"
+                bg="rgba(var(--z-accent-rgb), 0.10)"
+                border="1px solid rgba(var(--z-accent-rgb), 0.28)"
                 data-import-summary="1"
               >
                 <Text fontSize="12px" color={TEXT_SUB}>
@@ -286,28 +286,28 @@ export function ImportFolderModal({
                       border="1px solid"
                       borderColor={
                         active
-                          ? "rgba(190,175,255,0.85)"
+                          ? "rgba(var(--z-accent-rgb), 0.85)"
                           : optDanger
                             ? "rgba(255,122,122,0.42)"
                             : optWarn
                               ? "rgba(255,184,77,0.42)"
-                              : "rgba(255,255,255,0.12)"
+                              : "var(--z-field-border)"
                       }
                       bg={
                         active
-                          ? "rgba(124,92,255,0.24)"
+                          ? "rgba(var(--z-accent-rgb), 0.24)"
                           : disabled
-                            ? "rgba(255,255,255,0.02)"
-                            : "rgba(255,255,255,0.045)"
+                            ? "transparent"
+                            : "var(--z-field-bg)"
                       }
                       opacity={disabled ? 0.42 : 1}
                       cursor={disabled ? "not-allowed" : "pointer"}
                       _hover={
                         disabled
                           ? {}
-                          : { bg: active ? "rgba(124,92,255,0.32)" : "rgba(255,255,255,0.09)" }
+                          : { bg: active ? "rgba(var(--z-accent-rgb), 0.32)" : "var(--z-field-border)" }
                       }
-                      _focusVisible={{ outline: "2px solid rgba(160,138,255,0.9)", outlineOffset: "1px" }}
+                      _focusVisible={{ outline: "2px solid var(--z-accent)", outlineOffset: "1px" }}
                       transition="all 0.15s ease"
                       data-import-mode={opt.mode}
                     >
@@ -416,12 +416,12 @@ export function ImportFolderModal({
                   px={3.5}
                   py={2.5}
                   borderRadius="12px"
-                  bg="rgba(185,165,255,0.10)"
-                  border="1px solid rgba(185,165,255,0.30)"
+                  bg="rgba(var(--z-accent-rgb), 0.10)"
+                  border="1px solid rgba(var(--z-accent-rgb), 0.30)"
                   spacing={2.5}
                   data-import-copy-notice="1"
                 >
-                  <Box color="#B9A5FF" flexShrink={0}>
+                  <Box color="var(--z-accent)" flexShrink={0}>
                     <CheckCircle2 size={14} />
                   </Box>
                   <Box flex={1}>
@@ -440,8 +440,8 @@ export function ImportFolderModal({
                   px={3.5}
                   py={2.5}
                   borderRadius="12px"
-                  bg="rgba(255,255,255,0.045)"
-                  border="1px solid rgba(255,255,255,0.10)"
+                  bg="var(--z-field-bg)"
+                  border="1px solid var(--z-field-border)"
                   spacing={2.5}
                 >
                   <Box color={ACCENT} flexShrink={0}>
@@ -452,7 +452,17 @@ export function ImportFolderModal({
                       size="sm"
                       isChecked={remember}
                       onChange={(e) => setRemember(e.target.checked)}
-                      colorScheme="purple"
+                      sx={{
+                        "& .chakra-checkbox__control": {
+                          borderColor: "var(--z-field-border)",
+                          bg: "transparent",
+                          _checked: {
+                            bg: "var(--z-accent)",
+                            borderColor: "var(--z-accent)",
+                            color: "var(--z-on-accent)",
+                          },
+                        },
+                      }}
                       data-import-remember="1"
                     >
                       <Text fontSize="12px" color={TEXT_MAIN}>
@@ -476,7 +486,7 @@ export function ImportFolderModal({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg)", color: TEXT_MAIN }}
             onClick={onClose}
           >
             取消
@@ -485,8 +495,8 @@ export function ImportFolderModal({
             size="sm"
             px={5}
             borderRadius="full"
-            bg="linear-gradient(135deg, rgba(124,92,255,0.95) 0%, rgba(91,61,240,0.92) 100%)"
-            color="#fff"
+            bg="linear-gradient(135deg, var(--z-accent) 0%, var(--z-accent-2) 100%)"
+            color="var(--z-on-accent)"
             isDisabled={!canConfirm}
             _hover={{ filter: "brightness(1.1)" }}
             _disabled={{ opacity: 0.42, cursor: "not-allowed" }}

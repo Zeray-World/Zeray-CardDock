@@ -65,11 +65,11 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EntryCandidate } from "@/lib/native-bridge";
 
-const PANEL_BG = "rgba(16,20,30,0.97)";
-const PANEL_BORDER = "rgba(255,255,255,0.12)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.62)";
-const ACCENT = "#B9A5FF";
+const PANEL_BG = "var(--z-panel-bg)";
+const PANEL_BORDER = "var(--z-panel-border)";
+const TEXT_MAIN = "var(--z-text)";
+const TEXT_SUB = "var(--z-text-sub)";
+const ACCENT = "var(--z-accent)";
 const WARN = "rgba(255,205,130,0.95)";
 
 /** 用户最终的选择 */
@@ -238,7 +238,7 @@ export function EntryPickerModal({
       motionPreset="scale"
       scrollBehavior="inside"
     >
-      <ModalOverlay bg="rgba(6,10,20,0.68)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent
         mx={4}
         bg={PANEL_BG}
@@ -266,7 +266,7 @@ export function EntryPickerModal({
           color={TEXT_SUB}
           bg="transparent"
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
         />
 
@@ -296,13 +296,13 @@ export function EntryPickerModal({
               placeholder="搜文件名或扩展名，比如 start / .bat"
               h="34px"
               borderRadius="10px"
-              bg="rgba(255,255,255,0.06)"
-              border="1px solid rgba(255,255,255,0.12)"
+              bg="var(--z-field-bg)"
+              border="1px solid var(--z-field-border)"
               color={TEXT_MAIN}
               fontSize="12.5px"
-              _placeholder={{ color: "rgba(214,226,245,0.4)" }}
-              _hover={{ borderColor: "rgba(255,255,255,0.2)" }}
-              _focus={{ borderColor: "rgba(160,138,255,0.7)", boxShadow: "none" }}
+              _placeholder={{ color: "var(--z-text-muted)" }}
+              _hover={{ borderColor: "var(--z-field-border)" }}
+              _focus={{ borderColor: "var(--z-accent)", boxShadow: "none" }}
               data-entry-search="1"
             />
           </InputGroup>
@@ -339,7 +339,7 @@ export function EntryPickerModal({
               {filtered.length === 0 ? (
                 <Box
                   borderRadius="14px"
-                  border="1px dashed rgba(255,255,255,0.20)"
+                  border="1px dashed var(--z-field-border)"
                   px={4}
                   py={6}
                   textAlign="center"
@@ -373,9 +373,9 @@ export function EntryPickerModal({
                           py={1.5}
                           borderRadius="8px"
                           spacing={1.5}
-                          _hover={{ bg: "rgba(255,255,255,0.06)" }}
+                          _hover={{ bg: "var(--z-field-bg)" }}
                           _focusVisible={{
-                            outline: "2px solid rgba(160,138,255,0.9)",
+                            outline: "2px solid var(--z-accent)",
                             outlineOffset: "1px",
                           }}
                           data-entry-group={g.kind}
@@ -394,7 +394,7 @@ export function EntryPickerModal({
                             px={1.5}
                             py="0px"
                             borderRadius="full"
-                            bg="rgba(255,255,255,0.10)"
+                            bg="var(--z-field-bg)"
                             color={TEXT_SUB}
                           >
                             {list.length}
@@ -425,23 +425,23 @@ export function EntryPickerModal({
                                   textAlign="left"
                                   border="1px solid"
                                   borderColor={
-                                    active ? "rgba(160,138,255,0.65)" : "transparent"
+                                    active ? "var(--z-accent-border)" : "transparent"
                                   }
                                   bg={
                                     active
-                                      ? "rgba(124,92,255,0.20)"
-                                      : "rgba(255,255,255,0.025)"
+                                      ? "rgba(var(--z-accent-rgb), 0.20)"
+                                      : "var(--z-field-bg)"
                                   }
                                   _hover={{
                                     bg: active
-                                      ? "rgba(124,92,255,0.28)"
-                                      : "rgba(255,255,255,0.08)",
+                                      ? "rgba(var(--z-accent-rgb), 0.28)"
+                                      : "var(--z-field-bg-hover)",
                                     borderColor: active
-                                      ? "rgba(190,175,255,0.8)"
-                                      : "rgba(255,255,255,0.14)",
+                                      ? "var(--z-accent-border)"
+                                      : "var(--z-field-border)",
                                   }}
                                   _focusVisible={{
-                                    outline: "2px solid rgba(160,138,255,0.9)",
+                                    outline: "2px solid var(--z-accent)",
                                     outlineOffset: "1px",
                                   }}
                                   data-entry-item={c.rel}
@@ -525,7 +525,7 @@ export function EntryPickerModal({
           )}
         </ModalBody>
 
-        <Divider borderColor="rgba(255,255,255,0.10)" />
+        <Divider borderColor="var(--z-field-border)" />
 
         <ModalFooter pt={3} gap={2} flexWrap="wrap">
           {/* 左边：整目录 / 手动选 / 取消 */}
@@ -533,7 +533,7 @@ export function EntryPickerModal({
             size="sm"
             variant="ghost"
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={onClose}
             data-entry-action="cancel"
           >
@@ -543,10 +543,10 @@ export function EntryPickerModal({
             size="sm"
             leftIcon={<FolderOpen size={14} />}
             variant="outline"
-            borderColor="rgba(124,92,255,0.45)"
-            bg="rgba(124,92,255,0.10)"
-            color="rgba(220,210,255,0.95)"
-            _hover={{ bg: "rgba(124,92,255,0.22)" }}
+            borderColor="var(--z-accent-border)"
+            bg="rgba(var(--z-accent-rgb), 0.10)"
+            color="var(--z-text)"
+            _hover={{ bg: "rgba(var(--z-accent-rgb), 0.22)" }}
             onClick={() => onPick({ kind: "folder", mode: "now" })}
             data-entry-action="folder-now"
             title="不选入口，卡片点一下直接打开这个目录（素材库、模型库选这个）"
@@ -564,7 +564,7 @@ export function EntryPickerModal({
             size="sm"
             variant="ghost"
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={() => onPick({ kind: "manual" })}
             data-entry-action="manual"
             title={
@@ -585,8 +585,8 @@ export function EntryPickerModal({
               size="sm"
               leftIcon={<Link2 size={14} />}
               bg={ACCENT}
-              color="#0F1220"
-              _hover={{ bg: "#CBB9FF" }}
+              color="var(--z-on-accent)"
+              _hover={{ filter: "brightness(1.12)" }}
               onClick={() => pickThen("now")}
               data-entry-action="link"
               title="不复制：卡片指向原文件，工作目录 = 所在文件夹；原文件挪走或删除后卡片失效"
@@ -614,8 +614,8 @@ export function EntryPickerModal({
                 size="sm"
                 leftIcon={<PlayCircle size={14} />}
                 bg={ACCENT}
-                color="#0F1220"
-                _hover={{ bg: "#CBB9FF" }}
+                color="var(--z-on-accent)"
+                _hover={{ filter: "brightness(1.12)" }}
                 onClick={() => pickThen("now")}
                 data-entry-action="now"
                 title="立刻把这个目录复制进程序目录"

@@ -34,18 +34,18 @@ import { LauncherIconView } from "@/components/home/launcher-icons";
 import type { BackupItem } from "@/lib/native-bridge";
 import type { LauncherItem } from "@/lib/launchers";
 
-const PANEL_BG = "rgba(16,20,30,0.95)";
-const PANEL_BORDER = "rgba(255,255,255,0.12)";
-const TEXT_MAIN = "#F3F6FF";
-const TEXT_SUB = "rgba(214,226,245,0.64)";
-const ACCENT = "#7C5CFF";
+const PANEL_BG = "var(--z-panel-bg)";
+const PANEL_BORDER = "var(--z-panel-border)";
+const TEXT_MAIN = "var(--z-text)";
+const TEXT_SUB = "var(--z-text-sub)";
+const ACCENT = "var(--z-accent)";
 
 const panelProps = {
   bg: PANEL_BG,
   border: "1px solid",
   borderColor: PANEL_BORDER,
   borderRadius: "20px",
-  backdropFilter: "blur(26px) saturate(1.3)",
+  backdropFilter: "var(--z-backdrop)",
   boxShadow: "0 30px 80px -30px rgba(0,0,0,0.85)",
   color: TEXT_MAIN,
 } as const;
@@ -80,7 +80,7 @@ export function MoveToPageModal({ isOpen, item, targets, onClose, onMove }: Move
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="md" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="15px">
           移动到其它分页
@@ -92,7 +92,7 @@ export function MoveToPageModal({ isOpen, item, targets, onClose, onMove }: Move
           color={TEXT_SUB}
           bg="transparent"
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
         />
         <ModalBody pb={2}>
@@ -113,13 +113,13 @@ export function MoveToPageModal({ isOpen, item, targets, onClose, onMove }: Move
                     px={3}
                     py={2}
                     borderRadius="11px"
-                    bg={active ? "rgba(124,92,255,0.28)" : "rgba(255,255,255,0.05)"}
+                    bg={active ? "rgba(var(--z-accent-rgb), 0.28)" : "var(--z-field-bg)"}
                     border="1px solid"
-                    borderColor={active ? "rgba(190,175,255,0.6)" : "rgba(255,255,255,0.10)"}
+                    borderColor={active ? "rgba(var(--z-accent-rgb), 0.60)" : "var(--z-field-border)"}
                     color={TEXT_MAIN}
                     cursor="pointer"
                     transition="all 0.15s ease"
-                    _hover={{ bg: "rgba(255,255,255,0.12)" }}
+                    _hover={{ bg: active ? "rgba(var(--z-accent-rgb), 0.36)" : "var(--z-field-bg-hover)" }}
                     onClick={() => setPicked(key)}
                   >
                     <Text fontSize="9.5px" color={TEXT_SUB} flexShrink={0}>
@@ -144,7 +144,7 @@ export function MoveToPageModal({ isOpen, item, targets, onClose, onMove }: Move
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={onClose}
           >
             取消
@@ -153,8 +153,8 @@ export function MoveToPageModal({ isOpen, item, targets, onClose, onMove }: Move
             size="sm"
             px={5}
             borderRadius="full"
-            bg={`linear-gradient(135deg, ${ACCENT} 0%, #5B3DF0 100%)`}
-            color="#fff"
+            bg={`linear-gradient(135deg, ${ACCENT} 0%, var(--z-accent-2) 100%)`}
+            color="var(--z-on-accent)"
             _hover={{ filter: "brightness(1.08)" }}
             isDisabled={!picked}
             onClick={() => {
@@ -261,10 +261,10 @@ export function HealthCheckModal({
               px={2.5}
               py={1.5}
               borderRadius="10px"
-              bg={active ? "rgba(124,92,255,0.22)" : "rgba(255,255,255,0.04)"}
+              bg={active ? "rgba(var(--z-accent-rgb), 0.22)" : "var(--z-field-bg)"}
               border="1px solid"
-              borderColor={active ? "rgba(190,175,255,0.5)" : "rgba(255,255,255,0.08)"}
-              _hover={{ bg: "rgba(255,255,255,0.10)" }}
+              borderColor={active ? "rgba(var(--z-accent-rgb), 0.50)" : "var(--z-field-border)"}
+              _hover={{ bg: "var(--z-field-bg-hover)" }}
               onClick={() => toggle(key)}
               textAlign="left"
             >
@@ -274,12 +274,12 @@ export function HealthCheckModal({
                 flexShrink={0}
                 borderRadius="4px"
                 border="1.4px solid"
-                borderColor={active ? "#fff" : "rgba(255,255,255,0.45)"}
-                bg={active ? "#fff" : "transparent"}
+                borderColor={active ? "var(--z-accent)" : "var(--z-text-muted)"}
+                bg={active ? "var(--z-accent)" : "transparent"}
                 align="center"
                 justify="center"
               >
-                {active && <Check size={10} color="#2A54C8" strokeWidth={3.4} />}
+                {active && <Check size={10} color="var(--z-on-accent)" strokeWidth={3.4} />}
               </Flex>
               <Box minW={0} flex={1}>
                 <Text fontSize="12px" color={TEXT_MAIN} noOfLines={1}>
@@ -298,14 +298,14 @@ export function HealthCheckModal({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="15px">全量体检</ModalHeader>
         <ModalCloseButton
           color={TEXT_SUB}
           bg="transparent"
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
         />
         <ModalBody pb={2}>
@@ -372,7 +372,7 @@ export function HealthCheckModal({
             variant="ghost"
             mr="auto"
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={() => setSelected(new Set(issues.map((i) => i.itemId)))}
             isDisabled={running || !issues.length}
           >
@@ -383,7 +383,7 @@ export function HealthCheckModal({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={onClose}
           >
             关闭
@@ -461,7 +461,7 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="lg" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.70)" backdropFilter="blur(8px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalBody pt={4} pb={2}>
           <HStack spacing={2.5}>
@@ -501,14 +501,14 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
               placeholder="搜索程序名 / 路径 / 分页名…（↑↓ 选择，回车启动，Ctrl+回车去原分页）"
               fontSize="13.5px"
               color={TEXT_MAIN}
-              _placeholder={{ color: "rgba(214,226,245,0.35)" }}
+              _placeholder={{ color: "var(--z-text-muted)" }}
             />
             <Text fontSize="10.5px" color={TEXT_SUB} flexShrink={0}>
               ESC 关闭
             </Text>
           </HStack>
 
-          <Box h="1px" bg="rgba(255,255,255,0.10)" my={3} />
+          <Box h="1px" bg="var(--z-field-border)" my={3} />
 
           <VStack align="stretch" spacing={0.5} maxH="360px" overflowY="auto" pr={1}>
             {filtered.length === 0 ? (
@@ -525,8 +525,8 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
                     px={2.5}
                     py={2}
                     borderRadius="10px"
-                    bg={isActive ? "rgba(124,92,255,0.26)" : "transparent"}
-                    _hover={{ bg: "rgba(255,255,255,0.10)" }}
+                    bg={isActive ? "rgba(var(--z-accent-rgb), 0.26)" : "transparent"}
+                    _hover={{ bg: "var(--z-field-bg-hover)" }}
                     cursor="pointer"
                     onMouseEnter={() => setCursor(i)}
                     onMouseDown={(e) => {
@@ -542,13 +542,13 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
                       align="center"
                       justify="center"
                       borderRadius="7px"
-                      bg="rgba(255,255,255,0.14)"
+                      bg="var(--z-field-bg)"
                       overflow="hidden"
                     >
                       {h.item.icon ? (
                         <LauncherIconView icon={h.item.icon} size={17} />
                       ) : (
-                        <Text fontSize="11px" fontWeight="bold" color="#DCE9FF">
+                        <Text fontSize="11px" fontWeight="bold" color="var(--z-text)">
                           {(Array.from(h.item.name)[0] ?? "?").toUpperCase()}
                         </Text>
                       )}
@@ -657,7 +657,7 @@ export function BackupsPanel({
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} isCentered size="xl" motionPreset="scale">
-      <ModalOverlay bg="rgba(6,10,20,0.62)" backdropFilter="blur(6px)" />
+      <ModalOverlay bg="var(--z-overlay)" backdropFilter={`var(--z-backdrop)`} />
       <ModalContent {...panelProps} mx={4}>
         <ModalHeader fontSize="15px">
           备份
@@ -669,7 +669,7 @@ export function BackupsPanel({
           color={TEXT_SUB}
           bg="transparent"
           borderRadius="full"
-          _hover={{ bg: "rgba(255,255,255,0.12)", color: TEXT_MAIN }}
+          _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
           _focus={{ boxShadow: "none" }}
         />
         <ModalBody pb={2}>
@@ -699,9 +699,9 @@ export function BackupsPanel({
                     px={2.5}
                     py={2}
                     borderRadius="11px"
-                    bg={active ? "rgba(124,92,255,0.22)" : "rgba(255,255,255,0.04)"}
+                    bg={active ? "rgba(var(--z-accent-rgb), 0.22)" : "var(--z-field-bg)"}
                     border="1px solid"
-                    borderColor={active ? "rgba(190,175,255,0.5)" : "rgba(255,255,255,0.08)"}
+                    borderColor={active ? "rgba(var(--z-accent-rgb), 0.50)" : "var(--z-field-border)"}
                   >
                     <Box
                       as="button"
@@ -710,21 +710,21 @@ export function BackupsPanel({
                       flexShrink={0}
                       borderRadius="4px"
                       border="1.4px solid"
-                      borderColor={active ? "#fff" : "rgba(255,255,255,0.45)"}
-                      bg={active ? "#fff" : "transparent"}
+                      borderColor={active ? "var(--z-accent)" : "var(--z-text-muted)"}
+                      bg={active ? "var(--z-accent)" : "transparent"}
                       display="grid"
                       placeItems="center"
                       onClick={() => toggle(it.id)}
                       aria-label={active ? "取消选择" : "选择"}
                     >
-                      {active && <Check size={10} color="#2A54C8" strokeWidth={3.4} />}
+                      {active && <Check size={10} color="var(--z-on-accent)" strokeWidth={3.4} />}
                     </Box>
                     <Box minW={0} flex={1}>
                       <HStack spacing={2}>
                         <Text fontSize="12.5px" color={TEXT_MAIN} noOfLines={1} fontWeight="medium">
                           {it.name}
                         </Text>
-                        <Text fontSize="10px" color="rgba(190,175,255,0.9)" flexShrink={0}>
+                        <Text fontSize="10px" color="var(--z-accent)" flexShrink={0}>
                           {REASON_LABEL[it.reason] ?? it.reason}
                         </Text>
                       </HStack>
@@ -743,8 +743,8 @@ export function BackupsPanel({
                       h="26px"
                       borderRadius="full"
                       variant="ghost"
-                      color="rgba(200,220,255,0.8)"
-                      _hover={{ bg: "rgba(255,255,255,0.14)", color: "#fff" }}
+                      color="var(--z-text-sub)"
+                      _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
                       icon={<FolderOpen size={13} />}
                       onClick={() => onOpenDir(it)}
                     />
@@ -784,7 +784,7 @@ export function BackupsPanel({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             isDisabled={items.length === 0 || !!busyId}
             onClick={() => setSelected(new Set(items.map((i) => i.id)))}
           >
@@ -795,7 +795,7 @@ export function BackupsPanel({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             isDisabled={items.length === 0 || !!busyId}
             onClick={() =>
               setSelected((prev) => {
@@ -815,7 +815,7 @@ export function BackupsPanel({
             variant="ghost"
             mr={2}
             color={TEXT_SUB}
-            _hover={{ bg: "rgba(255,255,255,0.10)", color: TEXT_MAIN }}
+            _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
             onClick={onClose}
           >
             关闭
