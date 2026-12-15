@@ -72,11 +72,10 @@ import {
   MAX_QUEUE_SIZE,
   PENDING_CARDS_READY,
   clearPendingCards,
+  loadBatchQueue,
   loadPendingCards,
   makeBatchTask,
-  readBatchQueueSync,
   saveBatchQueue,
-  type BatchTask,
 } from "@/lib/batch-queue";
 import { flog, flogAsync } from "@/lib/debug-log";
 import { EntryPickerModal, type EntryPickResult } from "@/components/home/entry-picker-modal";
@@ -801,8 +800,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     bytesPartial?: boolean;
   } | null>(null);
   const [copying, setCopying] = useState(false);
-  /** 批量队列（存盘，关程序不丢） */
-  const [batchQueue, setBatchQueue] = useState<BatchTask[]>(() => readBatchQueueSync());
 
   /**
    * 「导入目录」向导：用户选了目录后先扫描再让他决定怎么加（见
@@ -2790,7 +2787,13 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }
       const entry = result.kind === "entry" ? result.entry : null;
       const task = makeBatchTask(sourceDir, entry, picker?.bytes ?? 0);
-      const next = [...batchQueue, task];
+      // ⚠️ 必须**当场从 store 读最新队列**，不能用首页挂载时缓存的那份。
+      //    首页是常驻挂载的（切到设置只是 display:none），而队列会在
+      //    「设置 → 批量」里被移除/清空/跑完一批后删项；用旧快照拼 `[...旧, task]`
+      //    再整份 saveBatchQueue，会把已经删掉、甚至已经复制完成的任务全部写回来
+      //    （再点开始复制就重复拷一遍大目录）。读-改-写走 loadBatchQueue → saveBatchQueue。
+      const current = await loadBatchQueue();
+      const next = [...current, task];
       if (next.length > MAX_QUEUE_SIZE) {
         toast({
           title: "队列满了",
@@ -2802,7 +2805,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         return;
       }
       const saved = await saveBatchQueue(next);
-      setBatchQueue(saved);
       flog("batch:enqueue", {
         sourceDir,
         entry: entry?.rel ?? "(整个目录)",
@@ -3195,15 +3197,40 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       //    但**目标是目录时必须复制**：不复制的话卡片存的是原始目录的绝对路径，
       //    换台电脑就废了，而且带不上 isDir 标记（点一下会去启动/预览）——确认过的 Bug。
       if (!copied && !value.isDir) {
-        const next = patchItemAt(data, owner, (it) => ({
+        // ⚠️ 基底用 dataRef 的最新数据（不是闭包 data）：弹窗打开期间自动刷新
+        //    或其它操作可能已经落盘，用旧快照展开会把它们整体回滚。
+        const latest = dataRef.current ?? data;
+        // ⚠️ 目标形态必须按新路径重算：
+        //    「一整个文件夹 → 引用」建的文件夹卡（isDir:true, copied 未设）也会走到
+        //    这条分支。以前只改了 path/name，isDir 仍是 true、kind 仍是 file、图标还是
+        //    文件夹图标 → 卡片指向一个 exe，点一下却走「打开所在文件夹」而不是启动程序。
+        const nextKind: LauncherItem["kind"] = isExecutablePath(wantNew) ? "program" : "file";
+        // 文件夹图标只对目录有意义，换成文件后清掉；目标是 exe 时顺手抽个图标
+        let newIcon: string | undefined = item.isDir ? undefined : item.icon;
+        if (/\.exe$/i.test(wantNew)) {
+          const ic = await extractProgramIcon(wantNew);
+          if (ic.ok && ic.url) newIcon = ic.url;
+        }
+        const next = patchItemAt(latest, owner, (it) => ({
           ...it,
           path: wantNew,
           name: value.name || it.name,
-          // 换了路径就不再是"程序目录里的副本"
+          icon: newIcon,
+          kind: nextKind,
+          // 换了路径就不再是"程序目录里的副本"/目录卡
           copied: undefined,
           originalPath: undefined,
+          isDir: undefined,
+          containerPath: undefined,
         }));
-        await persist(next);
+        const saved = await persist(next);
+        if (!saved.ok) {
+          // 写盘失败绝不能提示「已重定向」：弹窗留着并显示错误，卡片按原样保留
+          setRedirectError(
+            saved.message || "程序列表.json 写入失败，卡片没有被改动"
+          );
+          return;
+        }
         setRedirectTarget(null);
         setRedirectConfirm(null);
         toast({
@@ -3426,8 +3453,13 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // ── 最后：旧副本移进备份 ──
     let note = "";
     if (isLibraryPath(oldPath) && normalizeStoredPath(oldPath) !== normalizeStoredPath(newPath)) {
-      // 引用判断用**刚落盘的那份**（finalData），而不是发起时的旧 data
-      const inUse = isLibraryPathUsedByOthers(finalData, oldPath, owner);
+      // 引用判断用**刚落盘的那份**（finalData），而不是发起时的旧 data。
+      // 旧副本里已经不含当前卡片自己（它的 path 在上一步已改成 newPath），
+      // 所以这里把 index 置成 -1、不按位置跳过任何卡片，避免并发改动后跳过相邻卡。
+      const inUse = isLibraryPathUsedByOthers(finalData, oldPath, {
+        ...owner,
+        index: -1,
+      });
       if (inUse) {
         note = "；旧副本仍被别的卡片使用，已保留";
       } else {
@@ -3449,9 +3481,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         //    早就考虑了 `===` 这一支，这里漏了 —— 两处口径必须一致。
         const dirKey = normalizeStoredPath(dirPath ?? "");
         const fileKey = normalizeStoredPath(oldPath);
+        // ⚠️ 必须遍历**刚落盘的 finalData**，不能用发起时的旧闭包 data：
+        //    复制大目录要几十秒，期间用户可能新增了引用旧副本目录的卡片；
+        //    用旧 data 会判成「没人用」→ 整个旧目录被移进 backups → 那张新卡直接失效。
         const dirInUse =
           dirPath !== null &&
-          data.pages.some((p) =>
+          finalData.pages.some((p) =>
             p.tabs.some((t) =>
               t.items.some((it) => {
                 if (it.id === item.id) return false;
@@ -3934,11 +3969,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           ) {
             continue;
           }
-          if (!prefs.autoBackup) continue;
-          const b = await backupPath(target, "delete", it.name, {
-            archive: backupArchiveOf(prefs),
-          });
-          if (b.ok) handled.push(key);
+          if (prefs.autoBackup) {
+            const b = await backupPath(target, "delete", it.name, {
+              archive: backupArchiveOf(prefs),
+            });
+            if (b.ok) handled.push(key);
+          } else {
+            // 关掉自动备份 = 用户明确要求直接删：和单卡/批量删除同一口径，
+            // 否则体检清理后 library 里的副本既不备份也不删除，永久留在磁盘上。
+            const r = await deleteLibraryPaths([target]);
+            if (r.ok) handled.push(key);
+          }
         }
       })();
     });

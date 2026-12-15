@@ -607,6 +607,13 @@ def _walk_archive_entries(src: Path):
 
 
 def _create_zip_archive(src: Path, arc: Path) -> None:
+    # ⚠️ 任何一个文件没能写进压缩包，整份压缩都必须算失败（抛 OSError）。
+    #    以前这里是「记一条日志然后继续」，压缩包缺文件却照样返回成功 →
+    #    backup_path 紧接着把源目录 rmtree 掉：被占用/无权限的文件既不在备份里、
+    #    原件也被删了，**永久丢失**，界面还提示「已移到备份（可还原）」。
+    #    现在把跳过的文件收集起来，最后统一抛错；backup_path 的 except 会清掉
+    #    半成品备份目录并返回失败，源文件一个都不动。
+    skipped: list[tuple[str, str]] = []
     with zipfile.ZipFile(str(arc), "w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
         if src.is_dir():
             # 保留空目录条目：有些项目/游戏依赖空目录（logs、save 之类），
@@ -621,21 +628,40 @@ def _create_zip_archive(src: Path, arc: Path) -> None:
                     try:
                         zf.write(str(fp), _archive_rel(fp, base))
                     except OSError as exc:
-                        # 单个文件被占用/消失不该让整份备份失败，但要留下日志
-                        log(f"[备份] 压缩跳过 {fp}：{exc}")
+                        skipped.append((str(fp), str(exc)))
+                        log(f"[备份] 压缩失败（文件无法写入压缩包）：{fp}：{exc}")
         else:
             zf.write(str(src), src.name)
+    if skipped:
+        preview = "；".join(f"{p}（{e}）" for p, e in skipped[:3])
+        raise OSError(
+            f"有 {len(skipped)} 个文件没能写进压缩包，已中止备份（源文件未动）：{preview}"
+        )
 
 
 def _create_7z_py7zr(src: Path, arc: Path) -> None:
     import py7zr  # 只有找到后端时才会走到这里
 
+    # 同 _create_zip_archive：跳过文件 = 备份不完整，必须抛错让调用方放弃删源
+    skipped: list[tuple[str, str]] = []
+    written = 0
     with py7zr.SevenZipFile(str(arc), "w") as zf:
         for fp, rel in _walk_archive_entries(src):
             try:
                 zf.write(str(fp), rel)
+                written += 1
             except OSError as exc:
-                log(f"[备份] 7z 跳过 {fp}：{exc}")
+                skipped.append((str(fp), str(exc)))
+                log(f"[备份] 7z 写入失败（文件无法写入压缩包）：{fp}：{exc}")
+    if skipped:
+        preview = "；".join(f"{p}（{e}）" for p, e in skipped[:3])
+        raise OSError(
+            f"有 {len(skipped)} 个文件没能写进 7z 压缩包，已中止备份（源文件未动）：{preview}"
+        )
+    if src.is_dir() and written == 0:
+        # 空目录（或只有空子目录）：py7zr 这条路径只会写文件，压缩包里没有任何条目，
+        # 还原时会报「备份里没有内容」。宁可拒绝备份也不能压缩完把源删掉。
+        raise OSError("目录里没有可压缩的文件（空目录），无法生成可还原的 7z 备份")
 
 
 def _create_7z_external(src: Path, arc: Path, tool: dict) -> None:

@@ -111,7 +111,16 @@ export function useAddProgress() {
       timerRef.current = setInterval(() => {
         void getCopyProgress()
           .then((p) => {
-            if (!p.active && p.percent < 0) return;
+            // ⚠️ 只认「正在复制」的快照（active=true）。
+            //    后端 _copy_progress_finish 只把 active 置 False，done/total 仍留着，
+            //    上一次复制完成后 get_copy_progress 会一直返回 percent=100。
+            //    以前这里只跳过 `!active && percent<0`，于是：
+            //      · 上一次复制留下的 100% 会被当成当前进度 → 灵动岛立刻 100%，
+            //        右侧还显示上一次的目录名；
+            //      · push() 只增不减，percentRef 被顶到 100 后，本次复制/建卡阶段
+            //        的 update() 全部被 Math.max 钳在 100% → 整段进度卡死。
+            //    非 active 的旧快照一律忽略：复制结束后的收尾由调用方 finish() 负责。
+            if (!p.active) return;
             const total = totalTasksRef.current;
             // 批量任务的 label 形如 "[2/5] 游戏名"：取出当前是第几个 / 共几个
             const m = /^\[(\d+)\/(\d+)\]\s*(.*)$/.exec(p.label || "");
