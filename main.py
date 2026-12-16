@@ -1270,6 +1270,66 @@ mimetypes.add_type("text/css", ".css")
 #    耦合在一起会在启动早期互相递归。
 LOG_FILE = APP_DIR / "main.log"
 
+# ---- 开机自启（HKCU Run 键，不依赖第三方库）-------------------------------
+_AUTOSTART_RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_AUTOSTART_VALUE_NAME = "Zeray-CardDock"
+
+
+def _autostart_command(minimized_start: bool = False) -> str:
+    """开机自启要执行的命令行。
+
+    打包成 exe 时 sys.executable 就是程序自己；源码运行时优先用 pythonw.exe
+    （登录后拉起不弹黑框），没有就退回当前解释器，并带上 启动.py。
+    minimized_start=True 时追加 --autostart，启动后直接收进托盘。
+    """
+    if getattr(sys, "frozen", False):
+        base = f'"{sys.executable}"'
+    else:
+        launcher = APP_DIR / "启动.py"
+        exe = Path(sys.executable)
+        pythonw = exe.with_name("pythonw.exe")
+        if pythonw.is_file():
+            exe = pythonw
+        base = f'"{exe}" "{launcher}"'
+    return f"{base} --autostart" if minimized_start else base
+
+
+def read_autostart_command() -> str | None:
+    """读 Run 键里的自启命令；未开启 / 非 Windows 返回 None。"""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _AUTOSTART_RUN_KEY) as key:
+            value, _kind = winreg.QueryValueEx(key, _AUTOSTART_VALUE_NAME)
+        return value if isinstance(value, str) and value.strip() else None
+    except OSError:
+        return None
+
+
+def write_autostart(enable: bool, command: str) -> bool:
+    """写入 / 删除自启项，返回是否成功。"""
+    if os.name != "nt":
+        return False
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, _AUTOSTART_RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            if enable:
+                winreg.SetValueEx(key, _AUTOSTART_VALUE_NAME, 0, winreg.REG_SZ, command)
+            else:
+                try:
+                    winreg.DeleteValue(key, _AUTOSTART_VALUE_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    except OSError as exc:
+        log(f"[自启] 写入开机自启失败：{exc}")
+        return False
+
 
 def log(msg: str) -> None:
     """打印日志，同时追加到项目根 main.log。
@@ -1795,6 +1855,8 @@ class Api:
         # 拖动：后台线程 + 起点（光标 x/y、窗口 x/y）
         self._drag_thread: threading.Thread | None = None
         self._drag_origin: tuple[int, int, int, int] | None = None
+        # 开机自启带 --autostart 时，原生初始化完成后直接收进托盘
+        self._start_minimized = False
 
     # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
     # 为什么要放在根目录：
@@ -1984,7 +2046,7 @@ class Api:
         任何一步失败都不会破坏原文件。
 
         ⚠️ 临时文件名必须**每进程唯一**（带 pid），不能固定叫 `.tmp`：
-           同时开两个 ZerayUI 实例时（UAC 提权瞬间会有两个、或者用户手滑双击两次），
+           同时开两个 Zeray-CardDock 实例时（UAC 提权瞬间会有两个、或者用户手滑双击两次），
            两个进程会抢同一个 `程序列表.json.tmp` —— 实测直接抛
            `[WinError 32] 另一个程序正在使用此文件`，这次保存整个失败，
            而前端那边用户的操作已经在内存里生效了。
@@ -2162,14 +2224,6 @@ class Api:
         return {"ok": True, "exists": True, "bytes": size, "healthy": True,
                 "quarantinePath": "", "message": ""}
 
-    def get_data_paths(self) -> dict:
-        """告诉前端数据文件在哪，方便界面里显示「数据存这里」。"""
-        return {
-            "launchers": str(APP_DIR / "程序列表.json"),
-            "settings": str(APP_DIR / "设置.json"),
-            "project_root": str(APP_DIR),
-        }
-
     # ---- 背景资源（图片 / 视频）：复制到程序目录，避免依赖原文件 ----------
     def pick_background_file(self, kind: str = "image") -> dict:
         """弹出原生文件对话框选一张背景图 / 一个背景视频。
@@ -2334,7 +2388,7 @@ class Api:
         路径会悬空 —— 前端只拿文件名走 /user-backgrounds/* 路由，文件不在当前项目
         的 backgrounds/ 里就 404，表现为「背景无声消失」。
         （2026-12-13 实测：设置.json 里留着已删除的
-         ZerayUI-NexBox\\backgrounds\\Win11Pro_*.mp4，不管 exe 还是 启动.py
+         Zeray-CardDock\\backgrounds\\Win11Pro_*.mp4，不管 exe 还是 启动.py
          启动背景都是黑的，用户只能删掉重新上传。）
 
         返回 {"ok", "results": [{stored, exists, path, healed}]}：
@@ -3131,6 +3185,9 @@ class Api:
                 log(f"[窗口] 设置最大化边界失败：{exc}")
             self._apply_window_icon()
             self._build_tray()
+            if self._start_minimized:
+                # 开机自启 + 勾了「开机最小化启动」：窗口刚建好就收进托盘
+                self.minimize_to_tray()
 
         for _ in range(20):
             if self._gui_invoke(_setup):
@@ -3437,6 +3494,39 @@ class Api:
             return False
         log(f"[窗口] 关闭行为已保存：{value}")
         return True
+
+    # ---- 开机自启（设置 → 通用）----------------------------------------
+    def check_nexbox_auto_start(self) -> dict:
+        """查询开机自启状态。
+
+        返回 {"ok", "supported", "enabled", "minimizedStart", "message"}。
+        非 Windows 时 supported=False，前端据此禁用开关并提示「不支持」。
+        """
+        if os.name != "nt":
+            return {"ok": True, "supported": False, "enabled": False,
+                    "minimizedStart": False, "message": "当前系统不支持开机自启"}
+        command = read_autostart_command()
+        return {
+            "ok": True,
+            "supported": True,
+            "enabled": bool(command),
+            "minimizedStart": bool(command and "--autostart" in command),
+            "message": "",
+        }
+
+    def set_nexbox_auto_start(self, enable: bool = False, minimizedStart: bool = False) -> dict:
+        """写入 / 删除 HKCU Run 自启项。"""
+        if os.name != "nt":
+            return {"ok": False, "enabled": False, "message": "当前系统不支持开机自启"}
+        want = bool(enable)
+        mini = bool(minimizedStart) if want else False
+        command = _autostart_command(mini)
+        if not write_autostart(want, command):
+            return {"ok": False, "enabled": bool(read_autostart_command()),
+                    "message": "写入开机自启失败，请检查杀毒软件或权限设置"}
+        log(f"[自启] 开机自启已{'开启' if want else '关闭'}"
+            + ("（开机最小化启动）" if mini else ""))
+        return {"ok": True, "enabled": want, "message": ""}
 
     # ---- 系统用户名（首页问候语「晚上好，XXX」用）-----------------------
     def get_system_username(self) -> str:
@@ -6074,11 +6164,14 @@ class Api:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="ZerayUI 桌面壳")
+    parser = argparse.ArgumentParser(description="Zeray-CardDock 桌面壳")
     parser.add_argument("--dev", action="store_true", help="加载 Vite 开发服务器")
     parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
     parser.add_argument("--width", type=int, default=1280, help="窗口宽度")
     parser.add_argument("--height", type=int, default=820, help="窗口高度")
+    parser.add_argument(
+        "--autostart", action="store_true", help="开机自启模式（启动后收进托盘）"
+    )
     args = parser.parse_args()
 
     try:
@@ -6115,11 +6208,12 @@ def main() -> int:
                 "本次启动将读不到之前保存的设置（主题/壁纸/问候语等）。"
             )
             log(
-                f"[提示] 关掉另一个 ZerayUI 实例后重新启动，会回到固定端口，"
+                f"[提示] 关掉另一个 Zeray-CardDock 实例后重新启动，会回到固定端口，"
                 "之前的设置会重新生效（数据没丢，只是换了 origin）。"
             )
 
     api = Api()
+    api._start_minimized = bool(args.autostart)
     window = webview.create_window(
         APP_TITLE,
         url,

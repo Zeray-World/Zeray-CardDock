@@ -25,7 +25,6 @@ import { getContrastColor } from "@/lib/color-utils";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { store } from "@/lib/store";
 import { getGreeting } from "@/lib/greetings";
-import { invoke } from "@tauri-apps/api/core";
 import {
   LuPencil,
   LuCheck,
@@ -55,6 +54,7 @@ import {
   backupPath,
   checkPathsExist,
   deleteIconAssets,
+  getSystemUsername,
   type EntryCandidate,
 } from "@/lib/native-bridge";
 import {
@@ -486,7 +486,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           if (ls && ls.trim()) {
             usernameRef.current = ls.trim();
           } else {
-            usernameRef.current = await invoke<string>("get_system_username");
+            usernameRef.current = await getSystemUsername();
           }
         }
       } catch {
@@ -577,7 +577,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             usernameRef.current = custom.trim();
           } else {
             const ls = localStorage.getItem("nexbox_home_username");
-            usernameRef.current = ls && ls.trim() ? ls.trim() : await invoke<string>("get_system_username");
+          usernameRef.current = ls && ls.trim() ? ls.trim() : await getSystemUsername();
           }
         } catch {
           usernameRef.current = "";
@@ -1198,14 +1198,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     } finally {
       consumingRef.current = false;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, activePage?.id, activeTab?.id]);
 
   // ① 首次数据就绪时消费一次（覆盖「上次没消费完就退出了」的情况）
   useEffect(() => {
     if (!data) return;
     void consumePendingCards();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data !== null]);
 
   // ② 批量页复制完会派发事件 —— 这是主路径（首页常驻，不能靠重挂载）

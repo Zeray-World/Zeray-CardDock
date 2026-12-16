@@ -33,8 +33,6 @@ import {
   Gauge,
   Settings,
 } from "lucide-react";
-import { emit as tauriEmit } from "@tauri-apps/api/event";
-
 export type IslandStatus = "success" | "error" | "info" | "warning" | "loading" | "blue";
 
 /** 预设语义图标键，按页面/操作类型区分（如电源计划→闪电） */
@@ -245,93 +243,6 @@ let idSeed = 0;
 // getSnapshot 必须返回缓存引用（仅 store 变化时替换），否则 useSyncExternalStore 会无限重渲染
 let cachedSnapshot: { item: IslandItem | null; revision: number } = { item: null, revision: 0 };
 
-/* ------------------------------------------------------------------ */
-/* 跨窗口协议：把灵动岛搬到独立的桌面透明窗口（label=dynamic-island）。  */
-/* 状态真源永远在主窗口（队列 / 自动关闭计时 / 持久基线一行不改），      */
-/* 桌面窗口只是「纯渲染器」：                                           */
-/*   主窗口 store 每次变更 → emit("island:snapshot") 推可序列化快照；    */
-/*   桌面窗口的悬停 / 点击 → emit("island:cmd") 回传，由主窗口 store 执行。 */
-/* ReactNode 图标与 onClick/onCloseComplete 回调无法序列化，因此：       */
-/*   图标回退为 status/iconKey 渲染；回调留在主窗口按 id 查找并触发。    */
-/* ------------------------------------------------------------------ */
-
-/** 当前是否运行在桌面灵动岛独立窗口内 */
-export const IS_ISLAND_WINDOW =
-  typeof window !== "undefined" && window.location.pathname === "/dynamic-island";
-
-/**
- * 外部渲染开关：由「用户意图」与「桌面窗口存活」两个信号共同决定，两者都在本模块内收敛，
- * 避免设置页与桥接组件各持一份状态互相覆盖。
- *
- * ⚠️ `externalRequested` 目前**只写不读**，这是有意的：
- *   原逻辑是 `externalRequested || islandWindowAlive`，但本项目是纯 UI 外壳版，
- *   并没有创建第二个 pywebview 窗口 —— 一拨开关就隐藏主岛、桌面窗口又不存在，
- *   结果是所有灵动岛提示彻底消失且无法自愈。
- *   现在判定只认 `islandWindowAlive`（见 applyIslandMode），
- *   `externalRequested` 保留下来只为一件事：**当作"用户想要它"的意图记录**，
- *   将来真的实现了桌面岛窗口时直接接回去。所以这里显式标注为有意保留。
- */
-let externalRequested = false;
-let islandWindowAlive = false;
-let ignoreAliveUntil = 0;
-let remoteMode = false;
-
-function applyIslandMode() {
-  // 关键：只有当「桌面岛窗口真的存活」时才隐藏主窗口内嵌岛。
-  //
-  // 原逻辑是 externalRequested || islandWindowAlive —— 用户一拨开关就隐藏主岛，
-  // 但本项目（纯 UI 外壳版）并没有创建第二个 pywebview 窗口，
-  // 结果就是「主窗口藏了、桌面窗口不存在」，所有灵动岛提示彻底消失且无法自愈。
-  //
-  // 现在改为只认存活信号：没有真实桌面窗口时，开关拨了也保持主岛可见，
-  // 用户至少还能看到提示（设置页会提示该能力当前不可用）。
-  const next = islandWindowAlive;
-  // 必须「值真变了」才广播：桥接组件的 watchdog 每秒都会调 setIslandWindowAlive，
-  // 无守卫会导致每秒一次重渲染 + 每秒一次快照外发（封面可能几百 KB）
-  if (next === remoteMode) return;
-  remoteMode = next;
-  // remoteMode 是普通模块变量、不是 React 状态：内嵌岛的 visibility 在渲染期才读取它，
-  // 不通知订阅者则开关拨动后不会重渲染，要等到下一次 store 变更（如鼠标悬停）才生效。
-  // emit() 重建 cachedSnapshot 并通知订阅者 → 两个方向都立即生效；
-  // 它内部已带「remoteMode 为真时推快照」，开启瞬间顺带把当前内容送到桌面窗口。
-  emit();
-}
-
-/** 用户开关（设置页/启动恢复）：关闭时立即抹掉存活标记，
- *  并丢弃短时间内还在路上的心跳（否则主窗口要等心跳超时才重新显示提示） */
-export function setIslandExternalRequested(value: boolean) {
-  // 写入意图记录（当前不参与判定，见上方 externalRequested 的说明）
-  externalRequested = value;
-  if (!value) {
-    islandWindowAlive = false;
-    ignoreAliveUntil = Date.now() + 1500;
-  }
-  applyIslandMode();
-}
-
-/** 桌面窗口心跳状态（true 仅在刚过关闭的短暂窗口期被丢弃；false 永远立即生效） */
-export function setIslandWindowAlive(value: boolean) {
-  if (value && Date.now() < ignoreAliveUntil) return;
-  islandWindowAlive = value;
-  applyIslandMode();
-}
-
-/** 桌面窗口的「光标已离开岛体」钩子：由页面在开启鼠标穿透前调用，
- *  补上被穿透吞掉的 mouseleave（否则悬停时开启穿透 → 永远收不到 extend） */
-let islandIdleHook: (() => void) | null = null;
-export function setIslandIdleHook(fn: (() => void) | null) {
-  islandIdleHook = fn;
-}
-
-/** 桌面窗口 → 主窗口的命令回传 */
-type IslandCmd =
-  | { op: "hold" | "extend" | "close"; id: string }
-  | { op: "click"; id: string; shouldClose: boolean };
-
-function sendIslandCmd(cmd: IslandCmd) {
-  void tauriEmit("island:cmd", cmd).catch((e) => console.error("[Island] cmd emit failed:", e));
-}
-
 function emit() {
   cachedSnapshot = { item: current, revision };
   for (const l of listeners) l();
@@ -362,8 +273,6 @@ function buildItem(options: IslandOptions): IslandItem {
 }
 
 function show(options: IslandOptions) {
-  // 桌面岛窗口只做渲染，不接受本地写入（内容一律由主窗口快照驱动）
-  if (IS_ISLAND_WINDOW) return;
   const next = buildItem(options);
   // 每次内容变更都递增：current 为 null 时也要让渲染端感知「有新内容」，
   // 否则 dismiss 交叠期新 show 会因 revision 未变被 effect 忽略 → 岛失步/消失
@@ -382,7 +291,6 @@ function update(id: string, options: IslandOptions) {
 
 /** 显示持久基线（无自动关闭）。若当前正显示普通提示则不覆盖，等待其关闭后由 close() 恢复 */
 function showPersistent(options: IslandOptions) {
-  if (IS_ISLAND_WINDOW) return;
   const next = buildItem({ ...options, duration: null });
   pending = next;
   if (!current) {
@@ -404,7 +312,6 @@ function showPersistent(options: IslandOptions) {
  * 当前正显示普通提示时仅暂存 pending，待其关闭后恢复。
  */
 function updatePersistent(id: string, options: IslandOptions, animate = true) {
-  if (IS_ISLAND_WINDOW) return;
   if (!pending || pending.id !== id) return;
   const next = { ...pending, ...options, id };
   pending = next;
@@ -418,7 +325,6 @@ function updatePersistent(id: string, options: IslandOptions, animate = true) {
 
 /** 关闭持久基线：清除 pending；若正显示基线则淡出，否则不影响当前普通提示 */
 function closePersistent(id: string) {
-  if (IS_ISLAND_WINDOW) return;
   if (!pending || pending.id !== id) return;
   pending = null;
   if (current?.id === id) {
@@ -429,11 +335,6 @@ function closePersistent(id: string) {
 }
 
 function close(id: string) {
-  // 桌面岛窗口：关闭由主窗口真源决定，这里只回传命令（改本地 current 会与快照失步）
-  if (IS_ISLAND_WINDOW) {
-    sendIslandCmd({ op: "close", id });
-    return;
-  }
   if (!current || current.id !== id) return;
   if (current.timer) clearTimeout(current.timer);
   const cb = current.onCloseComplete;
@@ -449,7 +350,6 @@ function close(id: string) {
 }
 
 function closeAll() {
-  if (IS_ISLAND_WINDOW) return;
   if (current?.timer) clearTimeout(current.timer);
   // 清空普通提示后恢复持久基线；当前已是基线或无变化时不重复触发动画
   if (pending && current?.id !== pending.id) {
@@ -469,15 +369,11 @@ function isActive(id: string) {
 
 /** 悬停展开时暂停自动关闭 */
 function hold(id: string) {
-  if (IS_ISLAND_WINDOW) {
-    sendIslandCmd({ op: "hold", id });
-    return;
-  }
   if (!current || current.id !== id) return;
   if (current.timer) clearTimeout(current.timer);
   current.timer = undefined;
-  // 安全网：桌面岛窗口的 extend 回传可能因鼠标穿透切换、窗口被遮挡等原因而丢失，
-  // 一旦丢失提示就永远不会自己收起。这里额外挂一个充分长的兜底计时（仅普通提示）。
+  // 安全网：悬停展开时暂停自动关闭，但万一 mouseleave 丢了（如窗口失焦），
+  // 额外挂一个充分长的兜底计时（仅普通提示），避免提示永远不收起。
   if (typeof current.duration === "number" && current.duration > 0) {
     current.timer = setTimeout(() => close(current.id), current.duration + 30000);
   }
@@ -485,10 +381,6 @@ function hold(id: string) {
 
 /** 移开后恢复自动关闭计时 */
 function extend(id: string) {
-  if (IS_ISLAND_WINDOW) {
-    sendIslandCmd({ op: "extend", id });
-    return;
-  }
   if (!current || current.id !== id) return;
   if (current.timer) clearTimeout(current.timer);
   if (typeof current.duration === "number" && current.duration > 0) {
@@ -688,7 +580,7 @@ function SemanticIcon({ iconKey }: { iconKey: IconKey }) {
 const EXPANDED_WIDTH = 320;
 const COLLAPSED_HEIGHT = 30;
 
-/** 岛体外层容器 id：桌面岛窗口轮询光标位置时据此算可交互矩形（做鼠标穿透判定） */
+/** 岛体外层容器 id（自动化测试与调试定位用） */
 export const ISLAND_HOST_DOM_ID = "nexbox-dynamic-island-host";
 
 export function DynamicIslandHost() {
@@ -699,9 +591,7 @@ export function DynamicIslandHost() {
   const { liquidGlassEnabled, islandLiquidGlassEnabled, islandGlassMode } = useBackground();
   const { svgSupported } = useLiquidGlassRefraction();
   // 总开关 + 灵动岛子开关（设置页液态玻璃卡片内，默认关闭）同时打开才启用玻璃。
-  // 桌面岛窗口强制不用玻璃：backdrop-filter 只采样本 WebView 表面，透明窗口背后是
-  // 桌面 → 采不到任何内容，只能用不透明胶囊底色（pillBg）呈现
-  const islandGlassOn = !IS_ISLAND_WINDOW && liquidGlassEnabled && islandLiquidGlassEnabled;
+  const islandGlassOn = liquidGlassEnabled && islandLiquidGlassEnabled;
   // 真实液态玻璃：SVG 位移折射，环境不支持时自动退化成毛玻璃
   const islandGlassReal = islandGlassOn && islandGlassMode === "real" && svgSupported;
   // 毛玻璃：纯模糊磨砂，不吃 SVG 滤镜
@@ -900,14 +790,6 @@ export function DynamicIslandHost() {
     const it = itemRef.current;
     const id = it?.id;
     if (!it || !id) return;
-    if (IS_ISLAND_WINDOW) {
-      // 桌面岛窗口：展开/收起动画就地跑，关闭与自定义点击以命令回传给真源。
-      // shouldClose：折叠态、非持久且主窗口没挂自定义 onClick 时才是「点击关闭」。
-      sendIslandCmd({ op: "click", id, shouldClose: !expandedRef.current && !it.persistent && !it.hasClick });
-      if (expandedRef.current) run(playCollapse);
-      else if (it.persistent) run(playExpand);
-      return;
-    }
     if (it.onClick) {
       it.onClick();
       return;
@@ -922,18 +804,6 @@ export function DynamicIslandHost() {
       close(id);
     }
   }, [run, playCollapse, playExpand]);
-
-  // 桌面岛窗口：开启鼠标穿透前由页面通知「光标已离开」，补上被穿透吞掉的 mouseleave，
-  // 否则悬停中直接穿透 → 主窗口永远收不到 extend → 提示永不自动收起
-  useEffect(() => {
-    if (!IS_ISLAND_WINDOW) return;
-    setIslandIdleHook(() => {
-      const id = itemRef.current?.id;
-      if (expandedRef.current) run(playCollapse);
-      if (id) extend(id);
-    });
-    return () => setIslandIdleHook(null);
-  }, [run, playCollapse]);
 
   useEffect(() => {
     if (item) {
@@ -959,13 +829,8 @@ export function DynamicIslandHost() {
     }
   }, [item, revision, run, playAppear, playReplace, playDismiss]);
 
-  // 桌面岛窗口底下就是真实桌面：半透明底色会直接透出桌面内容（看起来像没加载完），
-  // 而 CSS backdrop-filter 在透明窗口里又采不到桌面像素，所以直接用不透明实色。
-  // 主窗口内嵌岛去掉 blur 后把透明度从 0.9/0.88 提到 0.96/0.95，补偿原本的通透感
-  const pillBg = useColorModeValue(
-    IS_ISLAND_WINDOW ? "#ffffff" : "rgba(255,255,255,0.96)",
-    IS_ISLAND_WINDOW ? "#141414" : "rgba(20,20,20,0.95)"
-  );
+  // 非玻璃模式去掉 blur 后把透明度从 0.9/0.88 提到 0.96/0.95，补偿原本的通透感
+  const pillBg = useColorModeValue("rgba(255,255,255,0.96)", "rgba(20,20,20,0.95)");
   const glassBg = useColorModeValue("rgba(255,255,255,0.10)", "rgba(12,12,12,0.22)");
   // 真实液态玻璃：SVG 位移折射 + 轻模糊 + 提饱和；折射强度/边缘带在 liquid-glass-svg-filter.tsx 顶部可调
   const glassBackdrop = `url(#${ISLAND_FILTER_ID}) blur(2px) saturate(1.35)`;
@@ -1000,12 +865,6 @@ export function DynamicIslandHost() {
   const detailDesc =
     displayed?.title && displayed?.description ? displayed.description : undefined;
 
-  // 外部桌面窗口模式下隐藏内嵌岛：用 visibility 而不是 return null。
-  // 整棵树被卸载的话，隐藏期间 framer-motion 的 controls 处于未绑定状态（动画全部空跑），
-  // 关掉开关重新挂回来时会停在 initial 的 opacity:0 上 → 主窗口内什么都不显示；
-  // 而 visibility:hidden 保留布局（auto 宽度仍可测量）且不吃鼠标事件，切回来就是即时正确状态。
-  const hiddenByRemote = remoteMode && !IS_ISLAND_WINDOW;
-
   return (
     <div
       id={ISLAND_HOST_DOM_ID}
@@ -1019,7 +878,7 @@ export function DynamicIslandHost() {
         display: "flex",
         alignItems: "center",
         pointerEvents: "none",
-        visibility: hiddenByRemote ? "hidden" : "visible",
+        visibility: "visible",
       }}
     >
       <motion.div

@@ -87,7 +87,6 @@ _F_ARGS = 0x00000020          # 有 COMMAND_LINE_ARGUMENTS
 _F_ICON = 0x00000040          # 有 ICON_LOCATION
 _F_UNICODE = 0x00000080       # StringData 是 UTF-16LE
 _F_FORCE_NO_LINKINFO = 0x00000100
-_F_ENV_TARGET = 0x00000200    # 目标来自环境变量
 _F_RUN_AS_USER = 0x00002000   # 快捷方式勾了「以管理员身份运行」
 
 # LinkInfo 里的 VolumeIDAndLocalBasePath / CommonNetworkRelativeLinkAndPathSuffix

@@ -1,12 +1,12 @@
 """
-ZerayUI 依赖一键安装
+Zeray-CardDock 依赖一键安装
 ====================
 
 双击运行（或在命令行执行 `python 安装依赖.py`）即可装齐本项目需要的 Python 依赖。
 
 为什么需要这个脚本
 ------------------
-ZerayUI 是「Python 后端 + React 前端」的桌面应用：
+Zeray-CardDock 是「Python 后端 + React 前端」的桌面应用：
   - Python 侧需要 pywebview（开原生窗口）和 Pillow（生成缩略图）
   - 前端侧需要 Node.js + pnpm（构建 dist/）
 
@@ -32,7 +32,6 @@ ZerayUI 是「Python 后端 + React 前端」的桌面应用：
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import shutil
 import subprocess
@@ -201,7 +200,7 @@ def probe_mirror(url: str, timeout: int = 6) -> float | None:
     try:
         req = urllib.request.Request(
             url if url.endswith("/") else url + "/",
-            headers={"User-Agent": "ZerayUI-installer/1.0"},
+            headers={"User-Agent": "Zeray-CardDock-installer/1.0"},
         )
         t0 = time.time()
         with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -437,7 +436,7 @@ def final_check() -> bool:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="ZerayUI 依赖一键安装",
+        description="Zeray-CardDock 依赖一键安装",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="示例：\n"
         "  python 安装依赖.py\n"
@@ -453,7 +452,7 @@ def main() -> int:
     parser.add_argument("--skip-frontend", action="store_true", help="跳过前端（Node/pnpm）检查")
     args = parser.parse_args()
 
-    title("ZerayUI 依赖一键安装")
+    title("Zeray-CardDock 依赖一键安装")
 
     # 1) Python 环境
     if not check_python():
@@ -499,7 +498,7 @@ def main() -> int:
         return 1
 
     title("全部完成")
-    say("  下一步：双击 `启动.py` 打开 ZerayUI。")
+    say("  下一步：双击 `启动.py` 打开 Zeray-CardDock。")
     say("")
     say("  如果启动时报错，日志在（便携版：就在程序根目录）：")
     say(f"      {Path(__file__).resolve().parent / 'main.log'}")

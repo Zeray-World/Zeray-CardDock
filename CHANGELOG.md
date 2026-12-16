@@ -22,6 +22,22 @@
   副本留在磁盘上变成无主文件。
 - **重定向收尾按最新落盘数据判断旧副本占用**：复制期间新增的引用卡不会再被误删
   旧目录；旧副本引用判断也不再按旧下标跳过相邻卡片。
+- **开机自启真正生效**：后端新增 `check_nexbox_auto_start` / `set_nexbox_auto_start`
+  （HKCU Run 键），设置页改为走 `native.call` 而不是不存在的 Tauri 命令；新增
+  `--autostart` 启动参数，「开机最小化启动」勾选后登录直接收进托盘。
+- **首页默认问候语拿到真实系统用户名**：新增 `getSystemUsername()` 桥接，不再走
+  只返回 `"User"` 的 mock。
+- **紧凑阈值输入框失焦真正收敛**：清空/非法值恢复显示为已保存值，合法值夹紧到
+  10~2000 后写盘。
+- **删除「节约内存（实验性）」僵尸功能**：后端从来没有 `set_memory_saving_mode`，
+  开关只是调了个不存在的命令，整块删除并同步文档。
+- **清理死代码与配置残留**：删除无人消费的 `app-startup-context.tsx`、灵动岛跨窗口
+  协议与 `/dynamic-island` 透明窗残留、永不触发的 `window-visibility-changed` 监听、
+  零引用 `Api.get_data_paths`、死导出/死常量、不可达的 `browser-mock` 假处理器、
+  未用依赖 `@tauri-apps/plugin-opener` 与坏 `lint` 脚本、死资源
+  `public/logo/Chinesew.webp`、过期副本 `维护文档(2).md`。
+- **文档与品牌统一**：README / 使用说明 / 维护文档的 `ZerayUI-NexBox` 旧目录名、
+  过期日志路径与已删功能说明全部更新，安装脚本与用户可见提示统一为 Zeray-CardDock。
 
 ## [1.1.5] - 2026-12-14
 

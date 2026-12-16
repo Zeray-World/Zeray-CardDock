@@ -14,7 +14,6 @@ import { I18nextProvider } from "react-i18next";
 import i18n from "./lib/i18n";
 import { BackgroundProvider } from "./contexts/background-context";
 import { ThemeColorProvider } from "./contexts/theme-color-context";
-import { AppStartupProvider } from "./contexts/app-startup-context";
 import { FontProvider } from "./contexts/font-context";
 import { ThemeModeProvider } from "./contexts/theme-mode-context";
 import { LiquidGlassSvgFilter } from "./components/special/liquid-glass-svg-filter";
@@ -52,20 +51,18 @@ function Root() {
         <I18nextProvider i18n={i18n}>
           <ChakraProvider theme={theme}>
             <BrowserRouter>
-              <AppStartupProvider>
-                <BackgroundProvider>
-                  <ThemeColorProvider>
-                    <FontProvider>
-                      <LiquidGlassSvgFilter />
-                      <ThemeModeProvider>
-                        <ErrorBoundary area="主界面">
-                          <App />
-                        </ErrorBoundary>
-                      </ThemeModeProvider>
-                    </FontProvider>
-                  </ThemeColorProvider>
-                </BackgroundProvider>
-              </AppStartupProvider>
+              <BackgroundProvider>
+                <ThemeColorProvider>
+                  <FontProvider>
+                    <LiquidGlassSvgFilter />
+                    <ThemeModeProvider>
+                      <ErrorBoundary area="主界面">
+                        <App />
+                      </ErrorBoundary>
+                    </ThemeModeProvider>
+                  </FontProvider>
+                </ThemeColorProvider>
+              </BackgroundProvider>
             </BrowserRouter>
           </ChakraProvider>
         </I18nextProvider>

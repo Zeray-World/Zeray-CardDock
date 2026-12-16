@@ -676,7 +676,6 @@ export function ProgramModal({
         : { ...EMPTY_FORM, copy: copyDefault }
     );
     // 故意只依赖 isOpen / mode / copyDefault（原始值）：开着期间绝不重置表单
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, mode, copyDefault]);
 
   const patch = (v: Partial<ProgramForm>) => setForm((prev) => ({ ...prev, ...v }));
@@ -1244,7 +1243,6 @@ export function PageModal({
         : { name: "", icon: "preset:grid", scope: defaultScope }
     );
     // 故意只依赖 isOpen：打开瞬间初始化一次即可，开着期间绝不重置
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   const submit = () => {

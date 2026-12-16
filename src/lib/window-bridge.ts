@@ -21,7 +21,6 @@ type PywebviewApi = {
   cancel_exit?: () => Promise<unknown>;
   get_close_behavior?: () => Promise<string>;
   set_close_behavior?: (behavior: string) => Promise<boolean>;
-  ping?: () => Promise<string>;
 };
 
 declare global {

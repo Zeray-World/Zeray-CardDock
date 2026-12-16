@@ -35,7 +35,6 @@ import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { LiquidGlassMenuItem } from "@/components/special/liquid-glass-menu-item";
 import { ThemeSwitch } from "@/components/special/theme-switch";
 import { CustomSelect } from "@/components/special/custom-select";
-import { invoke } from "@tauri-apps/api/core";
 import { useSearchParams } from "react-router-dom";
 import AdvancedPage from "@/pages/AdvancedPage";
 import BatchPage from "@/pages/BatchPage";
@@ -57,6 +56,8 @@ import {
   getAppIcon,
   setAppIcon,
   resetAppIcon,
+  getAutoStart,
+  setAutoStart as applyAutoStart,
 } from "@/lib/native-bridge";
 
 // 纯 UI 外壳版：通用 / 外观 / 高级 / 批量 / 关于
@@ -139,17 +140,18 @@ function GeneralSettings() {
         void win.setCloseBehavior(cb as "ask" | "close" | "minimize");
       }
     })();
-    // undefined = 后端没有这个能力（浏览器/UI 演示环境），不等于「功能已关闭」。
-    // 以前 mock 恒返回 false，开关永远显示「关闭」，用户打开也只弹成功 toast，
+    // null = 后端没有这个能力（浏览器预览环境），不等于「功能已关闭」。
+    // 以前调的是不存在的 Tauri 命令，开关永远显示「关闭」，用户打开也只弹成功 toast，
     // 实际上 Run 键根本没写进去 —— 静默伪成功比报错更糟。
-    invoke<boolean | undefined>("check_nexbox_auto_start")
-      .then((enabled) => {
-        if (enabled === undefined) {
+    getAutoStart()
+      .then((status) => {
+        if (!status || !status.supported) {
           setAutoStartUnavailable(true);
           setAutoStart(false);
         } else {
           setAutoStartUnavailable(false);
-          setAutoStart(Boolean(enabled));
+          setAutoStart(Boolean(status.enabled));
+          if (status.minimizedStart) setMinimizedStart(true);
         }
       })
       .catch(() => {
@@ -311,7 +313,7 @@ function GeneralSettings() {
         title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
         description: t(
           "settings.generalSettings.autoStartUnavailableHint",
-          "需要在桌面版（继电管理器）里运行本程序，浏览器预览模式没有写注册表的能力"
+          "需要在桌面版里运行本程序，浏览器预览模式没有写注册表的能力"
         ),
         status: "warning",
         duration: 4200,
@@ -331,17 +333,17 @@ function GeneralSettings() {
         .catch(() => {});
     }
 
-    invoke<unknown>("set_nexbox_auto_start", { enable: newValue, minimizedStart: newValue ? minimizedStart : false })
+    applyAutoStart(newValue, newValue ? minimizedStart : false)
       .then((ret) => {
-        // undefined = 走的是 browser-mock 的动作类兜底，实际什么都没写。
+        // null = 后端不可用，实际什么都没写。
         // 以前这里照样 setAutoStart + 绿 toast，属于「静默伪成功」。
-        if (ret === undefined) {
+        if (!ret || !ret.ok) {
           setAutoStartUnavailable(true);
           toast({
             title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
             description: t(
               "settings.generalSettings.autoStartUnavailableHint",
-              "需要在桌面版（继电管理器）里运行本程序，浏览器预览模式没有写注册表的能力"
+              "需要在桌面版里运行本程序，浏览器预览模式没有写注册表的能力"
             ),
             status: "warning",
             duration: 4200,
@@ -387,7 +389,18 @@ function GeneralSettings() {
       .catch(() => {});
 
     if (autoStart) {
-      invoke<unknown>("set_nexbox_auto_start", { enable: true, minimizedStart: newValue })
+      applyAutoStart(true, newValue)
+        .then((ret) => {
+          if (ret && !ret.ok) {
+            toast({
+              title: t("settings.generalSettings.autoStartError", "开机自启设置失败"),
+              description: ret.message || t("settings.generalSettings.autoStartErrorHint", "请尝试以管理员身份运行后再试"),
+              status: "error",
+              duration: 4000,
+              isClosable: true,
+            });
+          }
+        })
         .catch((err) => {
           const errMsg = typeof err === "string"
             ? err
@@ -447,7 +460,7 @@ function GeneralSettings() {
                 <Text fontSize="xs" color={subLabelColor} mt={1}>
                   {t(
                     "settings.generalSettings.autoStartUnavailableHint",
-                    "需要在桌面版（继电管理器）里运行本程序，浏览器预览模式没有写注册表的能力"
+                    "需要在桌面版里运行本程序，浏览器预览模式没有写注册表的能力"
                   )}
                 </Text>
               )}

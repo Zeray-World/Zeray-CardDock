@@ -1,11 +1,11 @@
-// 浏览器环境下的 Tauri API 模拟层
+// 浏览器环境下的 Tauri store 模拟层
 // 必须在 main.tsx 的第一行 import，保证在 App 及其依赖图求值之前完成 mock 注册
 // （ES 模块按 import 声明顺序求值，若写在 main.tsx 内部则会被 import 提升导致失效）
 //
-// 目标：让纯 UI 版本在没有 Rust 后端时也能完整渲染。
-// 原则：列表类返回 []，状态类返回带默认字段的对象，动作类返回 undefined。
+// 目标：没有 Rust 后端时让 `@tauri-apps/plugin-store`（设置持久化）照常工作。
+// 真实后端能力统一走 `src/lib/native-bridge.ts` 的 `native.call()`，不经过这里。
 
-import { mockIPC, mockWindows, mockConvertFileSrc } from "@tauri-apps/api/mocks";
+import { mockIPC } from "@tauri-apps/api/mocks";
 import { MAGIC_EMPTY, shouldReturnMagic } from "./magic-empty";
 import { hasNative, loadAppData, saveAppData, dataStatus } from "./native-bridge";
 
@@ -280,69 +280,6 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
     }, 100);
   };
 
-
-  /** 游戏模式状态：前端会读 effective_preset / presets */
-  const fakeGameMode = {
-    enabled: false,
-    active_preset: null,
-    effective_preset: null,
-    preset: "balanced",
-    auto_preset: false,
-    presets: [
-      { id: "game", name: "游戏模式", icon: "gamepad" },
-      { id: "balanced", name: "平衡模式", icon: "scale" },
-      { id: "battery", name: "最佳续航", icon: "battery" },
-      { id: "performance", name: "最佳性能", icon: "zap" },
-    ],
-  };
-
-  /** 悬浮窗设置：结构对齐 app-startup-context 的 OverlaySettings */
-  const fakeOverlay = {
-    display_items: [],
-    custom_items: [],
-    opacity: 0.9,
-    style: "default",
-    font: "MiSans",
-    font_size: 14,
-    item_width: 120,
-    font_color: "#ffffff",
-    _version: 4,
-    position_x: null,
-    position_y: null,
-    vertical_position_x: null,
-    vertical_position_y: null,
-    delta_password_maps: [],
-  };
-
-  /** 悬浮窗硬件数据：HardwarePage 会读 gpu_sensors / active_gpu_index 等字段 */
-  const fakeOverlayHardware = {
-    fps: 0,
-    cpu_usage: 0,
-    cpu_load: 0,
-    cpu_temp: 0,
-    cpu_clock: 0,
-    cpu_power: 0,
-    gpu_usage: 0,
-    gpu_load: 0,
-    gpu_temp: 0,
-    gpu_clock: 0,
-    gpu_power: 0,
-    gpu_memory_usage: 0,
-    memory_usage: 0,
-    memory_used: 0,
-    memory_total: 0,
-    network_up: 0,
-    network_down: 0,
-    gpu_sensors: [],
-    active_gpu_index: 0,
-    disk_usage: 0,
-    disk_read: 0,
-    disk_write: 0,
-  };
-
-  mockWindows("main");
-  mockConvertFileSrc("windows");
-
   mockIPC(
     async (cmd, args) => {
       // 设置类命令先等「设置.json」读进来再走。
@@ -402,238 +339,10 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
           return;
       }
 
-      // ── 系统 ──────────────────────────────────────────────────
-      switch (cmd) {
-        case "get_system_locale":
-          return "zh";
-        case "get_system_username":
-          return "User";
-        case "get_all_sensors":
-          return [];
-        case "clear_hardware_data":
-        case "start_advert_hr_listen":
-        case "main_window_ready":
-        case "minimize_to_tray":
-        case "show_window":
-        case "exit_app":
-        case "restart_app":
-        case "is_autostart_mode":
-          return undefined;
-      }
-
-      // ── 游戏模式 ───────────────────────────────────────────────
-      if (cmd.startsWith("game_mode_")) return fakeGameMode;
-
-      // ── 广告 / 公告 / 社区 ─────────────────────────────────────
-      if (cmd === "get_ads") return { splash: [], banner: [], list: [], home: [] };
-      if (cmd === "get_ad_image") return null;
-      if (cmd === "get_announcements") return { version: 1, announce_list: [] };
-      if (cmd === "get_thanks") return [];
-      if (cmd === "get_qq_groups") return [];
-      if (cmd === "get_community_tools") return [];
-      if (cmd === "get_community_download_dir") return "";
-      if (cmd === "invalidate_community_cache") return undefined;
-      if (cmd === "get_gitcode_login_status") return { logged_in: false, username: null, avatar: null };
-      if (cmd === "get_gitcode_avatar_data") return null;
-      if (cmd === "get_random_image") return null;
-
-      // ── 悬浮窗 / 准星 / 滤镜热键 ───────────────────────────────
-      if (cmd === "get_overlay_current_settings") return fakeOverlay;
-      if (cmd === "get_overlay_hardware_data") return fakeOverlayHardware;
-      if (cmd === "get_overlay_panel_status") return { running: false };
-      if (cmd === "get_crosshair_status")
-        return {
-          enabled: false,
-          style: "cross",
-          size: 12,
-          thickness: 2,
-          gap: 4,
-          color: "#00ff00",
-          outline: true,
-          outline_color: "#000000",
-          outline_thickness: 1,
-          dot: false,
-          dot_size: 2,
-          opacity: 1,
-          monitor_index: 0,
-        };
-      if (cmd === "get_crosshair_settings")
-        return {
-          enabled: false,
-          style: "cross",
-          size: 12,
-          thickness: 2,
-          gap: 4,
-          color: "#00ff00",
-          outline: true,
-          outline_color: "#000000",
-          outline_thickness: 1,
-          dot: false,
-          dot_size: 2,
-          opacity: 1,
-          monitor_index: 0,
-        };
-      if (cmd === "get_crosshair_displays") return [];
-      if (cmd === "get_filter_settings" || cmd === "get_custom_filter_settings") return { enabled: false, presets: [] };
-      if (cmd === "get_filter_presets" || cmd === "get_user_filter_presets" || cmd === "get_icc_presets") return [];
-      if (cmd === "get_filter_hotkey" || cmd === "get_overlay_hotkey" || cmd === "get_crosshair_hotkey") return "";
-      if (cmd === "get_autoclicker_hotkey") return "";
-      if (cmd === "get_music_prev_hotkey") return "";
-      if (cmd === "get_music_next_hotkey") return "";
-      if (cmd === "get_music_playpause_hotkey") return "";
-      if (cmd === "get_lyrics_btn_hotkey") return "";
-      if (cmd === "get_hotkeys_enabled_cmd") return false;
-      if (/^get_.*_hotkey_enabled$/.test(cmd)) return false;
-      if (/^get_.*_hotkey$/.test(cmd)) return "";
-      if (cmd === "restore_filter_state") return undefined;
-
-      // ── 外设 / 进程 / 磁盘 ─────────────────────────────────────
-      if (cmd === "get_peripheral_drivers" || cmd === "get_peripheral_status") return [];
-      if (cmd === "get_process_list" || cmd === "list_running_processes") return [];
-      if (cmd === "get_process_icons") return {};
-      if (cmd === "get_drive_list" || cmd === "scan_drives") return [];
-      if (cmd === "get_gpu_list" || cmd === "get_gpu_options") return [];
-      if (cmd === "get_displays" || cmd === "get_screen_modes") return [];
-      if (cmd === "get_startup_items" || cmd === "scan_startup_items") return [];
-      if (cmd === "scan_context_menu_items") return [];
-      if (cmd === "scan_services") return [];
-      if (cmd === "scan_registry_tweaks" || cmd === "get_isolation_rules") return [];
-      if (cmd === "get_builtin_power_plans" || cmd === "get_system_power_plans") return [];
-      if (cmd === "get_ntp_servers" || cmd === "get_speedtest_servers") return [];
-      if (cmd === "get_eq_presets") return [];
-      if (cmd === "get_thirdparty_tools" || cmd === "get_app_icons") return [];
-      if (cmd === "get_game_optimize_configs") return [];
-      if (cmd === "get_game_auto_optimize_status") return [];
-      if (cmd === "check_game_optimize_admin") return true;
-      if (cmd === "feature_flags_status")
-        return {
-          supported: true,
-          os_build: 22631,
-          is_admin: true,
-          boot_pending: false,
-          dictionary_count: 0,
-          change_stamp: 0,
-        };
-      if (cmd === "feature_flags_query") return [];
-      if (cmd === "get_saved_rules") return [];
-      if (cmd === "get_power_advanced_settings") return { settings: [] };
-      if (cmd === "get_pagefile_status")
-        // 全部置 0：读不到真实页面文件状态时不要编数字（原来写的 32GB/40GB 是本机值）
-        return {
-          physical_memory_mb: 0,
-          total_virtual_memory_mb: 0,
-          pagefile_size_mb: 0,
-          drives: [],
-          recommendation: null,
-        };
-      if (cmd === "get_game_start_clean_config") return { enabled: false };
-      if (cmd === "test_dns_latency") return { latency_ms: 12, responder: "223.5.5.5", via_interface: null };
-      if (cmd === "get_public_ip") return "";
-      if (cmd === "get_steam_user_avatars") return [];
-      if (cmd === "get_steam_inventory")
-        return {
-          source: "none",
-          steam_running: false,
-          current_user: null,
-          stats: {
-            total: 0,
-            installed: 0,
-            total_playtime_minutes: 0,
-            total_size: 0,
-            game_count: 0,
-          },
-          games: [],
-          error: null,
-        };
-      if (cmd === "anticheat_get_groups") return [];
-      if (cmd === "anticheat_get_auto_detect_status") return { enabled: false, groups: [] };
-      if (cmd === "scan_storage_items" || cmd === "get_storage_sizes") return { items: [], categories: [], total_size: 0 };
-      if (cmd === "scan_junk_categories") return { categories: [], total_size: 0 };
-      if (cmd === "get_steam_all_data")
-        return {
-          install_info: { installed: false, install_path: "", is_running: false },
-          users: [],
-          libraries: [],
-          games: [],
-          accounts: [],
-          recent: [],
-        };
-      if (cmd === "get_disk_health_info") return { disks: [], total_count: 0, healthy_count: 0, warning_count: 0, unhealthy_count: 0 };
-      if (cmd === "get_process_affinity") return { pid: 0, name: "", affinity_mask: 0, cores: [] };
-      if (cmd === "get_network_tweak_states") return {};
-      if (cmd === "check_network_tweak_states") return [];
-      if (cmd === "get_injected_resolutions") return [];
-      if (cmd === "get_cpu_rename_info") return { current: null, available: [] };
-      if (cmd === "get_affinity_topology" || cmd === "get_cpu_topology")
-        return {
-          cpu_name: "",
-          total_physical_cores: 16,
-          total_logical_processors: 32,
-          has_hybrid_architecture: false,
-          physical_cores: [],
-          system_affinity_mask: 0xffffffff,
-          has_e_cores: false,
-          default_mask: 0xffffffff,
-          cores: [],
-          groups: [],
-        };
-      // 内存类查询一律返回 0（= 未接入真实后端），**不要填具体数字**。
-      // 以前这里写的是 37% / 32GB 之类的演示值，换台机器（8GB 笔记本）
-      // 会显示「32GB、用了 37%」，用户真以为软件读到了硬件，实则纯编造。
-      // 0 在界面上会显示成「—」，语义诚实：读不到就是读不到。
-      if (cmd === "get_memory_status")
-        return { usage_percent: 0, used: 0, total: 0, available: 0 };
-      if (cmd === "get_detailed_memory_status")
-        return {
-          usage_percent: 0,
-          used: 0,
-          total: 0,
-          available: 0,
-          cached: 0,
-          physical_total: 0,
-          physical_used: 0,
-          physical_available: 0,
-          virtual_total: 0,
-          virtual_used: 0,
-          virtual_available: 0,
-          working_set_total: 0,
-          working_set_used: 0,
-          working_set_available: 0,
-        };
-      if (cmd === "get_disk_status")
-        return {
-          usage_percent: 50,
-          used_gb: 512.4,
-          total_gb: 1024.0,
-          free_gb: 511.6,
-          drive: "C:",
-          name: "C:",
-          file_system: "NTFS",
-          disk_type: "SSD",
-        };
-      if (cmd === "get_runtime_statuses") return {};
-      if (cmd === "get_vac_repair_status") return null;
-      if (cmd === "get_df_stats_cached_data") return null;
-      if (cmd === "get_delta_passwords") return [];
-      if (cmd === "get_laptop_power_lock_status") return { locked: false };
-      if (cmd === "get_memory_limit_status") return null;
-      if (cmd === "get_isolation_state") return null;
-
-      // ── 下载器 ─────────────────────────────────────────────────
-      if (cmd === "accel_list" || cmd === "accel_scan_unfinished") return [];
-      if (cmd === "accel_get_save_dir") return "";
-      if (cmd === "cmd_list_pair_requests" || cmd === "cmd_list_paired_devices" || cmd === "cmd_transfer_list") return [];
-      if (cmd === "cmd_transfer_unsaved_count") return 0;
-      if (cmd === "cmd_get_remote_access") return { enabled: false };
-      if (cmd === "cmd_get_clipboard_sync") return false;
-      if (cmd === "cmd_get_proxy_port") return 0;
-      if (cmd === "cmd_get_remote_access") return { enabled: false };
-
       // ── 权限 / 状态查询（返回布尔）─────────────────────────────
-      // ⚠️ 这里不能恒返回 false：false 是「查询成功，结果为否」的确定答案，
+      // 这里不能恒返回 false：false 是「查询成功，结果为否」的确定答案，
       // 调用方会把「后端根本没有这个能力」误当成「功能是关着的」。
-      // 尤其 check_nexbox_auto_start 这种，桌面上会永远显示「已关闭」，
-      // 用户打开开关也只是 pseudo-success。返回 undefined 让调用方走「不可用」分支。
+      // 返回 undefined 让调用方走「不可用」分支。
       if (/^(is_|check_|has_)/.test(cmd)) return undefined;
 
       // ── 未显式 mock 的查询类命令：返回"万能空值代理" ──────────
@@ -648,6 +357,6 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
       // 纯 UI 演示无需真实副作用，直接当作成功
       return undefined;
     },
-    { shouldMockEvents: true },
+    { shouldMockEvents: true }
   );
 }

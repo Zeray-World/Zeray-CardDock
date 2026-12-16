@@ -1,4 +1,4 @@
-# ZerayUI
+# Zeray-CardDock
 
 A Windows desktop **app launcher**: organize your frequently used programs, images, videos and documents into paged card grids, and open them with a single click.
 
@@ -67,7 +67,7 @@ After the card is created:
 | --- | --- |
 | General | Greetings (multiple / rotation / sequential or random), autostart, close-button behavior, default start page, nav position, sidebar labels |
 | Appearance | Theme color, wallpapers (image / video), fonts, liquid glass / frosted glass |
-| Advanced | How non-program files open, whether adding copies to the app folder, always-on-top, memory saving (experimental) |
+| Advanced | How non-program files open, whether adding copies to the app folder, always-on-top, backup management |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
 | About | App name & origin info |
 
@@ -87,11 +87,10 @@ icon / name / favorite / badge are all preserved, and the original file can be d
 > Card data lives in `程序列表.json` (pages & cards); theme / wallpaper / greetings / nav order live in `设置.json`.
 > Both are at the project root and travel with the folder (`localStorage` is only a first-paint cache, not the authority).
 
-> **About "old data shows up on first launch"**: WebView localStorage is stored in the fixed system folder
-> `%LOCALAPPDATA%\ZerayUI\EBWebView`, which is **shared by every copy of the app on the same machine**.
-> If you ran another ZerayUI before, stale theme / recents may be read back on first launch. Fresh machines don't have this issue.
-> To experience this copy from scratch on your own machine: close all ZerayUI windows, delete `%LOCALAPPDATA%\ZerayUI`, then relaunch
-> (note: this also resets the other instance's settings).
+> **About "old data shows up on first launch"**: WebView2 data (localStorage / session) is stored in
+> `.webview_data/` inside the app folder, so it travels with the folder and is not shared between copies.
+> If you want to start this copy from scratch, close the app, delete `.webview_data/` and relaunch
+> (the authoritative settings / launcher data live in `设置.json` / `程序列表.json`, so they are not lost).
 
 ---
 
@@ -123,7 +122,7 @@ python 启动.py
 ## Project layout (key parts)
 
 ```
-ZerayUI/
+Zeray-CardDock/
 ├─ main.py                    ← pywebview window + js_api + local static server (SPA fallback, file routes)
 ├─ 启动.py                    ← smart launcher (dependency check / on-demand build / open window)
 ├─ 安装依赖.py                ← one-click install of pywebview / Pillow (auto-picks a mirror)
@@ -134,7 +133,7 @@ ZerayUI/
 │  ├─ App.tsx                 ← routes: home is persistent + /settings
 │  ├─ pages/HomePage.tsx      ← greeting + elevation + page tabs + card grid + buttons
 │  ├─ pages/SettingsPage.tsx  ← settings shell (General / Appearance / Advanced / Batch / About)
-│  ├─ pages/AdvancedPage.tsx  ← advanced tab (launcher options / always-on-top / memory saving)
+│  ├─ pages/AdvancedPage.tsx  ← advanced tab (launcher options / always-on-top / backup management)
 │  ├─ pages/BatchPage.tsx     ← batch copy queue
 │  ├─ components/home/        ← cards, icon library, dialogs, built-in viewer
 │  ├─ lib/launchers.ts        ← page & card data model + persistence (程序列表.json)
@@ -155,7 +154,7 @@ These features were **removed from the code** (not hidden), because a launcher d
 
 | Removed | Why |
 | --- | --- |
-| Hardware info page (CPU / RAM / disk / GPU) | Only the splash summary ever used `agent/hardware.py` |
+| Hardware info page (CPU / RAM / disk / GPU) | Hardware page and `agent/hardware.py` were removed entirely |
 | Network speed test page | Same |
 | PawnIO driver install | No page needs temperature / fan data anymore |
 | Cache clearing / data reset | No session or cache directories left to clear |

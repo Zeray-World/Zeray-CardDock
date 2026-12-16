@@ -10,7 +10,6 @@ import { FloatingScrollbar } from "./floating-scrollbar";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { backgroundAssetUrl } from "@/lib/native-bridge";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
@@ -321,9 +320,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   // 播放/暂停现在统一由下面那个 [showDynamicBg, videoSrc] 的 effect 负责，已删除。
 
   // 窗口最小化 / 隐藏到托盘时自动暂停动态背景视频，减少 CPU 占用；
-  // 恢复显示后自动继续播放。双保险：
-  //   1) 标准 Web API visibilitychange（覆盖最小化场景）
-  //   2) Rust 端 window-visibility-changed 事件（覆盖隐藏到托盘等 visibilitychange 不可靠的场景）
+  // 恢复显示后自动继续播放。标准 Web API visibilitychange 覆盖最小化场景。
   useEffect(() => {
     /**
      * 窗口可见性变化：隐藏时暂停视频、恢复时继续播放。
@@ -377,19 +374,8 @@ export function MainLayout({ children }: MainLayoutProps) {
     const onVisibilityChange = () => applyVisibility(!document.hidden);
     document.addEventListener("visibilitychange", onVisibilityChange);
 
-    let unlisten: UnlistenFn | undefined;
-    let disposed = false;
-    listen<boolean>("window-visibility-changed", (e) => {
-      applyVisibility(e.payload);
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-
     return () => {
-      disposed = true;
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      unlisten?.();
     };
   }, []);
 

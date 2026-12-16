@@ -166,6 +166,9 @@ def main() -> int:
     parser.add_argument("--rebuild", action="store_true", help="强制重新构建后再启动")
     parser.add_argument("--dev", action="store_true", help="开发模式（连 Vite 开发服务器）")
     parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
+    parser.add_argument(
+        "--autostart", action="store_true", help="开机自启模式（启动后收进托盘）"
+    )
     args = parser.parse_args()
 
     log("=" * 52)
@@ -254,6 +257,8 @@ def main() -> int:
         cmd.append("--dev")
     if args.debug:
         cmd.append("--debug")
+    if args.autostart:
+        cmd.append("--autostart")
 
     try:
         return subprocess.call(cmd, cwd=str(APP_DIR))

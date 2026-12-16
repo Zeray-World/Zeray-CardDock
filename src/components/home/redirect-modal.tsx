@@ -273,7 +273,6 @@ export function RedirectModal({
     }, 600);
     return () => window.clearTimeout(probeTimer.current);
     // probe 用的是闭包里的 copied/name，这里只在路径变化时重跑就够了
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sourcePath]);
 
   return (

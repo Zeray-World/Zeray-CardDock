@@ -56,14 +56,7 @@ from pathlib import Path
 # SIIGBF（IShellItemImageFactory::GetImage 的标志位，来自 Windows SDK shobjidl.h）
 SIIGBF_RESIZETOFIT = 0x00       # 等比缩放到给定尺寸内（默认，最常用）
 SIIGBF_BIGGERSIZEOK = 0x01      # 允许返回比请求更大的图
-SIIGBF_MEMORYONLY = 0x02        # 只用内存里已有的，不触发生成
 SIIGBF_ICONONLY = 0x04          # 只要图标，不要缩略图
-SIIGBF_THUMBNAILONLY = 0x08     # 只要缩略图，没有就失败（不要退回图标）
-SIIGBF_INCACHEONLY = 0x10       # 只从缓存取
-SIIGBF_CROPTOSQUARE = 0x20      # 裁剪成正方形
-SIIGBF_WIDETHUMBNAILS = 0x40    # 宽图优先
-SIIGBF_ICONBACKGROUND = 0x80    # 给图标加背景（透明 png 上看着更清楚）
-SIIGBF_SCALEUP = 0x100          # 小图也放大到请求尺寸
 
 # IShellItemImageFactory 的 IID：{bcc18b79-ba16-442f-80c4-8a59c30c463b}
 _IID_ISHELLITEMIMAGEFACTORY = (

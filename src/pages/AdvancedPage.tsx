@@ -5,13 +5,14 @@
  *   1. 程序启动器 —— 打开方式 / 添加时复制 / 卡片密度 / 一键补图标
  *   2. 删除与重定向备份 —— 开关 + 备份面板（还原 / 打开路径 / 勾选删 / 全删）
  *   3. 主窗口置顶 —— 真实 Win32 SetWindowPos
- *   4. 节约内存（实验性）—— 缩到托盘时销毁主窗口
  *
  * 已经删掉的（别再往回加）：
  *   - **PawnIO 驱动安装**：硬件页没了，温度/风扇也不再展示，留着只会让用户
  *     点了半天不知道在给什么东西装驱动。
  *   - **清除缓存 / 清除数据**：本程序已经没有 Agent 会话、没有需要重建的缓存目录，
  *     这套「重置」逻辑失去意义；用户想清直接删项目根的两个 JSON 就行。
+ *   - **节约内存（实验性）**：前端原本只是调一个后端不存在的
+ *     `set_memory_saving_mode`，开关看起来生效实际什么都没做（僵尸功能）。
  */
 
 import {
@@ -33,7 +34,6 @@ import {
   Spinner,
   useColorModeValue,
 } from "@chakra-ui/react";
-import { invoke } from "@tauri-apps/api/core";
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
@@ -75,9 +75,6 @@ import {
 } from "@/lib/launchers";
 import { clearThumbnailMemo } from "@/hooks/use-thumbnail";
 import { RefreshCw, RotateCcw, Plus, X } from "lucide-react";
-
-/** 节约内存（实验性）开关的持久化键（store 为权威，localStorage 做首帧镜像） */
-const MEMORY_SAVING_KEY = "memory-saving-mode";
 
 /**
  * 把卡片数据里指向缩略图缓存的 icon 清掉，返回清了多少张。
@@ -577,45 +574,6 @@ export default function AdvancedPage() {
     }
   };
 
-  // ── 节约内存（实验性）：缩小到托盘销毁主窗口 ──
-  // 销毁会释放主窗口 WebView2 进程树（约 100~200MB），托盘恢复时由后端重建；
-  // 音乐播放中后端自动回退为仅隐藏。
-  const [memorySavingEnabled, setMemorySavingEnabled] = useState(
-    () => localStorage.getItem(MEMORY_SAVING_KEY) === "true"
-  );
-
-  useEffect(() => {
-    store
-      .get<boolean>(MEMORY_SAVING_KEY)
-      .then((v) => {
-        if (v != null) {
-          const enabled = Boolean(v);
-          setMemorySavingEnabled(enabled);
-          localStorage.setItem(MEMORY_SAVING_KEY, String(enabled));
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  const handleMemorySavingToggle = () => {
-    const newValue = !memorySavingEnabled;
-    setMemorySavingEnabled(newValue);
-    localStorage.setItem(MEMORY_SAVING_KEY, String(newValue));
-    store.set(MEMORY_SAVING_KEY, newValue).then(() => store.save());
-    invoke("set_memory_saving_mode", { enabled: newValue }).catch((e) => {
-      console.error("[MemorySaving] 设置失败:", e);
-      setMemorySavingEnabled(!newValue);
-      localStorage.setItem(MEMORY_SAVING_KEY, String(!newValue));
-      toast({
-        title: t("settings.advanced.error", "操作失败"),
-        description: String(e),
-        status: "error",
-        duration: 3000,
-        isClosable: true,
-      });
-    });
-  };
-
   return (
     <Box>
       <Text fontSize="lg" fontWeight="bold" mb={6} color={titleColor}>
@@ -838,6 +796,7 @@ export default function AdvancedPage() {
                     // 回退到当前已保存的值，不写入
                     return;
                   }
+                  patchPrefs({ compactThreshold: Math.min(2000, Math.max(10, Math.round(n))) });
                 }}
               />
               <ThemeSwitch
@@ -1309,41 +1268,6 @@ export default function AdvancedPage() {
             isChecked={alwaysOnTop}
             isDisabled={ontopBusy}
             onChange={() => void handleAlwaysOnTopToggle()}
-          />
-        </HStack>
-      </LiquidGlassCard>
-
-      {/* 节约内存（实验性） */}
-      <LiquidGlassCard mb={4} px={4} py={3} boxShadow="sm">
-        <HStack justify="space-between">
-          <Box flex={1}>
-            <HStack spacing={2} align="center">
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                {t("settings.advanced.memorySavingTitle", "节约内存（缩小到托盘时销毁窗口）")}
-              </Text>
-              <Badge
-                fontSize="0.6rem"
-                bg="rgba(var(--z-accent-rgb), 0.18)"
-                color="var(--z-accent)"
-                variant="subtle"
-                px={2}
-                py={0.5}
-                borderRadius="full"
-              >
-                BETA
-              </Badge>
-            </HStack>
-            <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-              {t(
-                "settings.advanced.memorySavingDesc",
-                "实验性：缩小到托盘时关闭主窗口以大幅释放内存，点击托盘图标重新载入（恢复需短暂加载并回到默认启动页）；音乐播放中会自动改为普通隐藏"
-              )}
-            </Text>
-          </Box>
-          <ThemeSwitch
-            size="md"
-            isChecked={memorySavingEnabled}
-            onChange={handleMemorySavingToggle}
           />
         </HStack>
       </LiquidGlassCard>

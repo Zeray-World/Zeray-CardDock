@@ -2,8 +2,6 @@
 
 import { Box } from "@chakra-ui/react";
 import { useEffect, useRef, useState } from "react";
-import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-
 /**
  * MR 动态背景（独立背景模式）。
  *
@@ -310,15 +308,6 @@ export function MRBackground({ blur = 0, colors }: { blur?: number; colors: MRBa
       else handleResume();
     };
 
-    let unlisten: UnlistenFn | undefined;
-    listen<boolean>("window-visibility-changed", (e) => {
-      if (e.payload) handleResume();
-      else handlePause();
-    }).then((fn) => {
-      if (disposed) fn();
-      else unlisten = fn;
-    });
-
     document.addEventListener("visibilitychange", onVisibilityChange);
 
     if (!document.hidden) startLoop();
@@ -328,7 +317,6 @@ export function MRBackground({ blur = 0, colors }: { blur?: number; colors: MRBa
       stopLoop();
       window.removeEventListener("resize", resize);
       document.removeEventListener("visibilitychange", onVisibilityChange);
-      unlisten?.();
       gl!.deleteBuffer(buffer);
       gl!.deleteProgram(program);
       // 不调用 loseContext()：StrictMode 下二次挂载可复用同一上下文

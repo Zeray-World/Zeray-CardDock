@@ -5,8 +5,8 @@
  * 后端能力都挂在 window.pywebview.api 上，这里做统一封装。
  *
  * 用法：
- *   const r = await native.call("get_cache_size");
- *   const r = await native.call("install_pawnio_driver");
+ *   const r = await native.call("is_admin");
+ *   const r = await native.call("check_nexbox_auto_start");
  *
  * 浏览器调试时（无 pywebview）返回 null，调用方自行降级。
  */
@@ -217,7 +217,7 @@ export async function deleteBackgroundAsset(
 
 /* ---- 会话 / 设置持久化（存项目根目录的 JSON 文件）---- */
 // 为什么不用 localStorage 当权威存储：
-//   localStorage 埋在 %LOCALAPPDATA%\<app>\EBWebView\Default\Local Storage\leveldb 里，
+//   localStorage 埋在 项目根 .webview_data\EBWebView\Default\Local Storage\leveldb 里，
 //   是个用户看不懂、也搬不走的二进制文件；而「会话」是用户最想自己掌控的数据。
 //   改成项目根目录的 会话记录.json / 设置.json 之后，能直接看、直接备份、直接拷走。
 
@@ -298,7 +298,7 @@ export async function dataStatus(kind: AppDataKind): Promise<DataStatus> {
 /**
  * 把背景文件的绝对路径转成能直接给 `<img src>` / CSS `url()` 用的 URL。
  *
- * 背景文件存在 `%LOCALAPPDATA%\ZerayUI\backgrounds\`，不在 `dist/` 里，
+ * 背景文件存在 `程序根 backgrounds\`，不在 `dist/` 里，
  * 后端专门为它开了一条 `/user-backgrounds/*` 路由（见 main.py 的 QuietHandler）。
  *
  * ⚠️ 前缀必须是 `user-backgrounds`，**不能是 `backgrounds`** ——
@@ -1237,4 +1237,37 @@ export interface ElevateResult {
 export async function restartAsAdmin(): Promise<ElevateResult> {
   const r = await native.call<ElevateResult>("restart_as_admin");
   return r ?? { ok: false, message: "当前不在桌面环境，无法提权" };
+}
+
+/* ---- 开机自启（设置 → 通用） ---- */
+export interface AutoStartStatus {
+  ok: boolean;
+  /** 当前系统是否支持（非 Windows 为 false） */
+  supported: boolean;
+  enabled: boolean;
+  minimizedStart: boolean;
+  message: string;
+}
+
+/** 查询开机自启状态；后端不可用时返回 null（前端据此禁用开关并提示「不支持」）。 */
+export async function getAutoStart(): Promise<AutoStartStatus | null> {
+  return native.call<AutoStartStatus>("check_nexbox_auto_start");
+}
+
+/** 写入 / 删除开机自启项；后端不可用时返回 null。 */
+export async function setAutoStart(
+  enable: boolean,
+  minimizedStart = false
+): Promise<{ ok: boolean; enabled: boolean; message: string } | null> {
+  return native.call<{ ok: boolean; enabled: boolean; message: string }>(
+    "set_nexbox_auto_start",
+    enable,
+    minimizedStart
+  );
+}
+
+/* ---- 系统用户名（首页默认问候语用） ---- */
+export async function getSystemUsername(): Promise<string> {
+  const r = await native.call<string>("get_system_username");
+  return typeof r === "string" && r.trim() ? r.trim() : "User";
 }
