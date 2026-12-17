@@ -167,10 +167,9 @@ export function RedirectModal({
         setInfo(null);
         setSpace(null);
         setProbeUnverified(true);
-        if (!name.trim()) {
-          const base = path.split(/[\\/]/).pop() ?? "";
-          setName(base.replace(/\.[^.]+$/, ""));
-        }
+        const base = path.split(/[\\/]/).pop() ?? "";
+        const fallbackName = base.replace(/\.[^.]+$/, "");
+        setName((prev) => (prev.trim() ? prev : fallbackName));
         return;
       }
 
@@ -180,6 +179,13 @@ export function RedirectModal({
       setIsDir(!!r.isDir);
       if (!r.exists) {
         setLocalError(r.message || "这个路径不存在，请重新选择");
+        setSpace(null);
+        return;
+      }
+      // 库内路径不支持重定向：前端没有「绝对路径 → library 相对路径」的换算，
+      // 放行会在复制分支里又复制出一份 (2) 副本（或把非复制卡存成绝对路径）。
+      if (r.inLibrary) {
+        setLocalError("新路径已经在程序目录里了，重定向不支持指向库内文件，请选择程序目录外的路径");
         setSpace(null);
         return;
       }
@@ -195,10 +201,11 @@ export function RedirectModal({
       } else {
         setSpace(null);
       }
-      // 名字默认跟新路径走（用户没手动改过才覆盖）
-      if (!name.trim()) {
-        setName(r.isDir ? r.name : r.name.replace(/\.[^.]+$/, ""));
-      }
+      // 名字默认跟新路径走（用户没手动改过才覆盖）。
+      // 用函数式 setState 读最新值：探测是异步的，闭包里的 name 可能是发起探测时的旧值，
+      // 若用户在探测返回前手动填了显示名，用旧闭包判断会把它覆盖回文件名。
+      const fallbackName = r.isDir ? r.name : r.name.replace(/\.[^.]+$/, "");
+      setName((prev) => (prev.trim() ? prev : fallbackName));
     } finally {
       if (seq === probeSeqRef.current) setChecking(false);
     }
@@ -413,7 +420,7 @@ export function RedirectModal({
               <VStack align="stretch" spacing={1.5}>
                 <Text fontSize="11.5px" color={TEXT_SUB}>
                   新路径：{info.isDir ? "目录" : "文件"} · {human(info.bytes)}
-                  {info.inLibrary ? " · 已在程序目录里（不会重复复制）" : ""}
+                  {info.inLibrary ? " · 已在程序目录里" : ""}
                 </Text>
                 {space && (
                   <HStack spacing={1.5} color={space.enough ? "rgba(160,235,190,0.9)" : "#FFB0B0"} fontSize="11.5px">

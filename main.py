@@ -4882,11 +4882,18 @@ class Api:
         # 目标在源里面时必须拒绝：用户完全可能在「复制目录」里选中程序自己的目录，
         # 那样 copytree 会一边复制一边把新生成的目录也枚举进来，磁盘被塞满前不会停。
         try:
-            lib_root = _user_library_dir().resolve()
+            lib_dir = _user_library_dir()
+            lib_root = lib_dir.resolve()
             src_root = src.resolve()
         except OSError as exc:
             return {**empty, "message": f"读取路径失败：{exc}"}
-        if lib_root == src_root or _is_within(lib_root, src_root):
+        # ⚠️ 必须同时按字面路径和 resolve 后的路径判断：
+        #    library 做成 junction 指向别的盘时（mklink /J），
+        #    resolve 后 lib_root 在 D:\gameslib，不在 C:\app 下 → 只查 resolve 会放过
+        #    “复制程序根目录/上级目录”，copytree 跟随 junction 把副本递归拷进自己。
+        lib_literal = Path(os.path.abspath(str(lib_dir)))
+        src_literal = Path(os.path.abspath(str(src)))
+        if _is_within(lib_literal, src_literal) or _is_within(lib_root, src_root):
             return {**empty, "message": "不能复制程序自己的目录（library 就在它里面），请选别的文件夹"}
 
         dst = None
@@ -4929,10 +4936,13 @@ class Api:
                 # 这种不能让它把卡片指到副本外面去
                 cand = (dst / want).resolve()
                 if _is_within(cand, dst.resolve()) and cand.is_file():
+                    # rel/path 用字面路径算：library 是 junction 时 resolve 会跑到
+                    # 程序目录外，_rel_to_app 返回空串 → 卡片变成打不开的目录卡
+                    literal = Path(os.path.abspath(str(dst / want)))
                     entry = {
                         "name": cand.stem or cand.name,
-                        "path": str(cand),
-                        "rel": _rel_to_app(cand),
+                        "path": str(literal),
+                        "rel": _rel_to_app(literal),
                     }
                 else:
                     log(f"[文件库] 入口不在副本里或不是文件，已忽略：{want}")
@@ -5011,6 +5021,15 @@ class Api:
             src = _resolve_app_path(raw)
             if src is None:
                 return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "路径无效"}
+            # restoreRel 用字面路径算：library 是 junction 时 src 已 resolve 到程序目录外，
+            # _rel_to_app(src) 返回空串 → 还原时嵌套路径被扔回 library 根目录。
+            try:
+                literal_src = Path(raw)
+                if not literal_src.is_absolute():
+                    literal_src = APP_DIR / literal_src
+                restore_rel = _rel_to_app(literal_src)
+            except (OSError, ValueError):
+                restore_rel = _rel_to_app(src)
             if not src.exists():
                 return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": "源不存在"}
             try:
@@ -5128,7 +5147,7 @@ class Api:
                         "createdAt": int(time.time() * 1000),
                         "bytes": size,
                         "kind": src_kind,
-                        "restoreRel": _rel_to_app(src),
+                        "restoreRel": restore_rel,
                         "archive": True,
                         "archiveFormat": fmt,
                         "archiveName": inner_name,
@@ -5198,7 +5217,7 @@ class Api:
                     "bytes": size,
                     "kind": "dir" if inner.is_dir() else "file",
                     # 还原时回到 library 下原来那一层
-                    "restoreRel": _rel_to_app(src),
+                    "restoreRel": restore_rel,
                 },
             )
             log(f"[备份] 已备份 {src} -> {dest_dir}（{_human_bytes(size)}，原因：{reason}）")

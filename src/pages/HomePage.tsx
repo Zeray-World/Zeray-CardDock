@@ -1323,6 +1323,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }));
       const saved = await persist(next);
       if (!saved.ok) {
+        // persist 已经先 setData(next) 做了乐观更新；写盘失败必须回滚内存，
+        // 否则界面上的卡片与提示「仍是修改前的内容」不一致，下次成功写盘还会把它带上去。
+        setData(latest);
+        dataRef.current = latest;
         toast({
           title: "修改没有保存",
           description: `程序列表.json 写入失败（${saved.message || "原因未知"}），卡片仍是修改前的内容。`,
@@ -1776,6 +1780,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
       const saved = await persist(finalData);
       if (!saved.ok) {
+        // 写盘失败回滚内存，卡片保持原样指向原位置
+        setData(latest);
+        dataRef.current = latest;
         toast({
           title: "复制结果没能保存",
           description:
@@ -2047,6 +2054,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     }
     const count = selectedItems.length;
     const removed = selectedItems;
+    const beforeBulkDelete = dataRef.current ?? data;
     const next = patchTab(activeTab.id, (tab) => ({
       ...tab,
       items: tab.items.filter((it) => !selectedIds.has(it.id)),
@@ -2073,6 +2081,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       // 「卡片还在、文件没了」，是最坏的一种不一致。
       const saved = await persist(next);
       if (!saved.ok) {
+        // 写盘失败回滚内存：不能界面卡片已经消失、提示却说「删除没有完成」
+        setData(beforeBulkDelete);
+        dataRef.current = beforeBulkDelete;
         toast({
           title: "删除没有完成",
           description:
@@ -2548,6 +2559,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       //      · 用户在 B 这次没勾「记住」→ 保留原来的 A（否则 B 的卡会被 A 的刷新删掉）
       //    两种情况下，B 的这批卡片都记进 `ignored`（用 B 的路径形式存），
       //    防止旧 source 的刷新把它们当"目录里没了"删掉。
+      // 用于结果提示文案；真正落盘用的 source 在 patchTab 里从最新 tab.source 计算
       const oldSource = activeTab.source;
 
       // ⚠️ 用户中途点了「取消」时**不能**绑源目录。
@@ -2569,42 +2581,46 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       //    —— 两套路径根本对不上，会把所有副本卡判成「目录里没了」然后整批删掉。
       const copiedMode = target.copyIntoLibrary === true;
 
-      let source: TabSource | undefined;
-      if (cancelled || copiedMode) {
-        // 取消 / 复制模式：不动 source；如果旧源存在，把这次加的卡记进它的 ignored
-        // （防止旧源的刷新把这批"不属于它"的卡当垃圾删掉）
-        source = oldSource?.dir
-          ? addIgnored(oldSource, result.items.map((it) => it.path))
-          : undefined;
-      } else if (choice.remember) {
-        source = {
-          dir: target.path,
-          mode: choice.mode,
-          autoRefresh: true,
-          lastSyncAt: Date.now(),
-        };
-      } else {
-        // 不勾「记住」：保留原有 source（可能是上一个目录，也可能没有）
-        source = oldSource;
-      }
-
       // 如果换源了（或原本就有别的源），把这次导入的卡片路径记进新 source 的
       // ignored 里吗？不需要 —— 换源后它们**属于**新源目录，刷新时会正常匹配。
       // 但如果**没换源**而原有 source 是另一个目录，这批卡片对旧源来说就是
       // "目录里不该有的东西"，必须记进 ignored，否则旧源的刷新会删掉它们。
       const replacingSource =
         !copiedMode && !!choice.remember && !!oldSource?.dir && oldSource.dir !== target.path;
-      if (!cancelled && !copiedMode && !choice.remember && oldSource?.dir && oldSource.dir !== target.path) {
-        // 保留旧源 + 这批卡不属于旧源 → 全部记进删除记忆（= 刷新别管它们）
-        const forgedPaths = result.items.map((it) => it.path);
-        source = addIgnored(oldSource, forgedPaths);
-      }
 
-      const next = patchTab(activeTab.id, (tab) => ({
-        ...tab,
-        items: [...tab.items, ...result.items],
-        source: source ?? tab.source,
-      }));
+      const next = patchTab(activeTab.id, (tab) => {
+        // source 必须在 patchTab 回调里以**最新的 tab.source** 为基底算：
+        // 导入可能持续很久，期间用户删卡/移动卡写入的 ignored 不能用导入开始时的
+        // activeTab.source 旧快照覆盖（否则下次刷新被删卡片会复活 / 源绑定被回滚）。
+        const latestSource = tab.source;
+        let nextSource: TabSource | undefined;
+        if (cancelled || copiedMode) {
+          // 取消 / 复制模式：不动 source；如果旧源存在，把这次加的卡记进它的 ignored
+          // （防止旧源的刷新把这批"不属于它"的卡当垃圾删掉）
+          nextSource = latestSource?.dir
+            ? addIgnored(latestSource, result.items.map((it) => it.path))
+            : undefined;
+        } else if (choice.remember) {
+          nextSource = {
+            dir: target.path,
+            mode: choice.mode,
+            autoRefresh: true,
+            lastSyncAt: Date.now(),
+          };
+        } else {
+          // 不勾「记住」：保留原有 source（可能是上一个目录，也可能没有）
+          nextSource = latestSource;
+        }
+        if (!cancelled && !copiedMode && !choice.remember && latestSource?.dir && latestSource.dir !== target.path) {
+          // 保留旧源 + 这批卡不属于旧源 → 全部记进删除记忆（= 刷新别管它们）
+          nextSource = addIgnored(latestSource, result.items.map((it) => it.path));
+        }
+        return {
+          ...tab,
+          items: [...tab.items, ...result.items],
+          source: nextSource ?? tab.source,
+        };
+      });
 
       if (!next) {
         addProgress.finish(false, "目标分页已不存在");
@@ -3270,10 +3286,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // 曾经在加「删除记忆」时把 a) 换成只做 b)，结果：点删除后提示「已删除」、
     // 卡片却还在列表里，而且因为记了 ignored，刷新也不会再清理它 ——
     // 用户表现为"删除功能坏了，卡永远删不掉"（两个独立测试都复现到）。
+    const beforeDelete = dataRef.current ?? data;
     const withoutItem = patchItemAt(data, owner, () => null);
     const nextWithMemory = rememberTabDeletion(withoutItem, owner, [item]);
     const saved = await persist(nextWithMemory);
     if (!saved.ok) {
+      // persist 已先更新内存；写盘失败要回滚，否则卡片从界面消失但提示「没有删除」
+      setData(beforeDelete);
+      dataRef.current = beforeDelete;
       setPendingDelete(null);
       toast({
         title: "卡片没有删除",
@@ -3417,7 +3437,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         }));
         const saved = await persist(next);
         if (!saved.ok) {
-          // 写盘失败绝不能提示「已重定向」：弹窗留着并显示错误，卡片按原样保留
+          // 写盘失败绝不能提示「已重定向」：回滚内存并保留弹窗显示错误，卡片按原样保留
+          setData(latest);
+          dataRef.current = latest;
           setRedirectError(
             saved.message || "程序列表.json 写入失败，卡片没有被改动"
           );
@@ -3645,6 +3667,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     //    旧副本已经被移进 backups」—— 点开就是失效卡，而用户只看到一句
     //    "已重定向"（以前这里完全不看 persist 的返回值）。
     if (!savedRedirect.ok) {
+      // 写盘失败回滚内存，卡片继续指向旧路径
+      setData(latest);
+      dataRef.current = latest;
       toast({
         title: "重定向没有保存",
         description:
@@ -3926,9 +3951,18 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
                   tabs: p.tabs.map((t) => {
                     if (t.id !== tab.id) return t;
                     if (tabChangedDuringRefresh) {
-                      // 刷新期间这个分页被改过：只更新 source 的时间戳，
-                      // items 保留用户改后的版本（宁可这次刷新白扫，也不覆盖用户改动）
-                      return { ...t, source: stats.source ?? t.source };
+                      // 刷新期间这个分页被改过：items 保留用户改后的版本，source 也不能用
+                      // 刷新开始时的旧快照覆盖（否则期间写进 ignored 的删除记忆 / 换源会被回滚）；
+                      // 只把 lastSyncAt 更新成这次刷新时间。
+                      if (!stats.source) return t;
+                      if (!t.source) return { ...t, source: stats.source };
+                      return {
+                        ...t,
+                        source: {
+                          ...t.source,
+                          lastSyncAt: stats.source.lastSyncAt ?? t.source.lastSyncAt,
+                        },
+                      };
                     }
                     return {
                       ...t,
@@ -4140,6 +4174,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         }
       }
     }
+    const beforeHealthCleanup = dataRef.current ?? data;
     const next: LauncherData = {
       ...data,
       pages: data.pages.map((p) => ({
@@ -4161,6 +4196,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     void persist(next).then((saved) => {
       setHealthOpen(false);
       if (!saved.ok) {
+        // 写盘失败回滚内存，避免卡片已从界面消失却提示「删除没有完成」
+        setData(beforeHealthCleanup);
+        dataRef.current = beforeHealthCleanup;
         toast({
           title: "删除没有完成",
           description:

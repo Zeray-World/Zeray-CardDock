@@ -4,6 +4,44 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.8] - 2026-12-17
+
+### 修复
+
+- **library 为 junction 时的复制保护**（`main.py` `copy_folder_to_library`）：
+  以前只比较 `resolve()` 后的路径，junction 指向别的盘时 `library` 解析到程序目录外，
+  「复制程序根目录 / 上级目录」会绕过拦截，copytree 跟随 junction 把副本递归拷进自己。
+  现在同时按字面路径和 resolve 路径判断，正确拒绝并提示。
+- **library 为 junction 时入口相对路径丢失**（`main.py` `copy_folder_to_library`）：
+  入口文件用 `resolve()` 后的路径算 `_rel_to_app` 恒为空串，卡片退化成打不开的目录卡。
+  改为用字面路径计算 `rel` / `path`，junction 场景也能得到 `library\<目录>\<入口>`。
+- **library 为 junction 时备份还原位置错误**（`main.py` `backup_path`）：
+  `restoreRel` 改用字面路径计算；嵌套路径（如 `library\游戏\bin\game.exe`）备份后
+  还原回原位，不再被扔回 `library` 根目录。
+- **刷新收尾覆盖最新 source**（`HomePage.tsx`）：刷新期间分页被改过时，以前把 `source`
+  整体换成刷新开始时的旧快照，会丢掉期间写入的 `ignored` 删除记忆甚至回滚换源；
+  现在只把 `lastSyncAt` 更新到最新 `source` 上。
+- **导入收尾覆盖最新 source**（`HomePage.tsx` `handleImportConfirm`）：长耗时导入结束后
+  不再用导入开始时的 `activeTab.source` 旧快照覆盖最新 `tab.source`，而是以 `patchTab`
+  回调里的最新 `source` 为基底计算 ignored / 换源。
+- **写盘失败回滚内存**（`HomePage.tsx`）：`persist()` 先乐观 `setData(next)`，失败时不回滚，
+  导致删卡 / 批量删 / 编辑 / 重定向 / 复制进库 / 体检清理失败后界面已变但提示「没有改动」，
+  下次成功写盘还会把失败操作静默提交。现在这些分支在 `saved.ok === false` 时恢复失败前快照
+  （与「删除分页」原有回滚保持一致）。
+- **重定向到库内路径**（`redirect-modal.tsx`）：`inLibrary` 时明确提示不支持并禁用「下一步」，
+  避免复制型卡片又复制出一份 `(2)` 副本、非复制卡写入绝对路径后脱离库管理。
+- **重定向显示名被探测覆盖**（`redirect-modal.tsx`）：异步探测返回时改用函数式
+  `setName(prev => ...)`，不会把用户在探测期间手动填写的显示名覆盖回文件名。
+
+### 验证
+
+- `tsc -p tsconfig.json --noEmit` 0 错误、`python -m py_compile` 通过、`pnpm build` 成功。
+- junction 场景脚本（临时 `mklink /J` 构造 `app\library -> real_lib`）验证：
+  复制程序目录 / 上级目录被拒绝；复制目录选入口后 `entry.rel = library\srcproj\bin\run.bat`
+  且文件存在；zip 备份后 `restoreRel` 保留嵌套路径并成功还原到原位置。
+- 已知但未修（非严重）：快捷方式展开缓存对「首次解析时目标不存在」的负结果按 lnk mtime 缓存，
+  目标恢复后需重启程序才重新识别；问候语轮播在编辑草稿时可能重置草稿。
+
 ## [1.1.7] - 2026-12-17
 
 ### 修复

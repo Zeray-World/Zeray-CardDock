@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.7";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.8";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,23 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "1.1.8",
+    date: "2026-12-17",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "library 为 junction 时，复制自身 / 上级目录会被正确拦截，不再把副本递归拷进自己。",
+          "library 为 junction 时，复制目录选入口、嵌套路径备份还原都能保留正确相对路径。",
+          "刷新 / 导入目录期间用户删卡、移动卡或换源产生的删除记忆与源绑定，不再被旧快照覆盖。",
+          "程序列表写盘失败时回滚内存中的修改，卡片不会从界面消失却提示「没有删除 / 没有改动」。",
+          "重定向目标选到程序目录内的路径时明确提示不支持，避免重复复制出 (2) 副本或写入绝对路径。",
+          "重定向探测返回时不再覆盖用户手动填写的显示名称。",
+        ],
+      },
+    ],
+  },
   {
     version: "1.1.7",
     date: "2026-12-17",
