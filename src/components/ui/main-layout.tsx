@@ -13,9 +13,13 @@ import { backgroundAssetUrl } from "@/lib/native-bridge";
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
+import { StarAskDialog } from "./star-ask-dialog";
 import { deriveSplashColors } from "@/lib/color-utils";
 import { useEscBack } from "@/hooks/use-esc-back";
 import { useThemeCssVars } from "@/hooks/use-theme-surface";
+import { launchStats, openUrl } from "@/lib/native-bridge";
+import { APP_REPO_URL } from "@/config/app-info";
+import { useDynamicIsland } from "./dynamic-island";
 
 export function useNavPosition() {
   const [navPosition, setNavPosition] = useState<"left" | "top">("left");
@@ -49,6 +53,7 @@ interface MainLayoutProps {
 }
 
 export function MainLayout({ children }: MainLayoutProps) {
+  const toast = useDynamicIsland("settings");
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
   const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled, mrColorMode, mrCustomColor } = useBackground();
   const { config } = useThemeColor();
@@ -66,6 +71,52 @@ export function MainLayout({ children }: MainLayoutProps) {
   // 自绘关闭按钮和 Alt+F4 / 任务栏关闭统一走这里。
   const [exitOpen, setExitOpen] = useState(false);
   const [exitMinPref, setExitMinPref] = useState(false);
+
+  // ---- 启动次数 & 求 Star 弹窗 ----
+  // 每次启动（MainLayout 只在应用启动时挂载一次）向后端记一次 on_launch：
+  // 后端在 3 / 20 / 100 次且用户未点过「点过啦」/ 项目链接时返回 shouldShow=true。
+  // 用 ref 防止 StrictMode 下 effect 双跑导致一次启动记两次。
+  const [starAskCount, setStarAskCount] = useState(0);
+  const starLaunchRecorded = useRef(false);
+
+  useEffect(() => {
+    if (starLaunchRecorded.current) return;
+    starLaunchRecorded.current = true;
+    void (async () => {
+      const r = await launchStats("on_launch");
+      if (r && r.ok && r.shouldShow && r.milestone > 0) {
+        setStarAskCount(r.milestone);
+      }
+    })();
+  }, []);
+
+  const handleStarLater = useCallback(() => {
+    setStarAskCount(0);
+    void launchStats("later");
+  }, []);
+
+  const handleStarDone = useCallback(() => {
+    setStarAskCount(0);
+    void launchStats("done");
+  }, []);
+
+  const handleStarOpenRepo = useCallback(() => {
+    void (async () => {
+      const r = await openUrl(APP_REPO_URL);
+      if (!r.ok) {
+        toast({
+          title: "打开链接失败",
+          description: r.message || "请检查系统默认浏览器设置",
+          status: "error",
+          duration: 3500,
+          isClosable: true,
+        });
+        return;
+      }
+      setStarAskCount(0);
+      void launchStats("opened");
+    })();
+  }, [toast]);
 
   useEffect(() => {
     (async () => {
@@ -575,6 +626,13 @@ export function MainLayout({ children }: MainLayoutProps) {
         initialMinimize={exitMinPref}
         onCancel={handleExitCancel}
         onConfirm={handleExitConfirm}
+      />
+      <StarAskDialog
+        isOpen={starAskCount > 0}
+        count={starAskCount}
+        onLater={handleStarLater}
+        onDone={handleStarDone}
+        onOpenRepo={handleStarOpenRepo}
       />
     </Box>
   );

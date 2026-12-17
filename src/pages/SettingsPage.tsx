@@ -20,6 +20,7 @@ import {
   LuPlus,
   LuRotateCcw,
   LuLayers,
+  LuChevronDown,
 } from "react-icons/lu";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
@@ -58,7 +59,15 @@ import {
   resetAppIcon,
   getAutoStart,
   setAutoStart as applyAutoStart,
+  openUrl,
 } from "@/lib/native-bridge";
+import {
+  APP_VERSION,
+  APP_AUTHOR,
+  APP_REPO_URL,
+  currentRelease,
+  previousRelease,
+} from "@/config/app-info";
 
 // 纯 UI 外壳版：通用 / 外观 / 高级 / 批量 / 关于
 // ⚠️ 顺序有意义：用户明确要求「批量放在关于的前面，把关于排在最后」。
@@ -2148,10 +2157,13 @@ function AppearanceSettings() {
 function AboutSettings() {
   const { t } = useTranslation();
   const { getActiveColor } = useThemeColor();
+  const toast = useDynamicIsland("settings");
   const titleColor = useColorModeValue("gray.800", "#ffffff");
   const labelColor = useColorModeValue("gray.700", "#ffffff");
   const subLabelColor = useColorModeValue("gray.500", "#ffffff");
   const inputBg = useColorModeValue("white", "whiteAlpha.200");
+  const linkColor = "#3B82F6";
+  const [versionExpanded, setVersionExpanded] = useState(false);
 
   // 应用名称（与标题栏共用同一个存储键）
   const [appName, setAppName] = useState("Zeray-CardDock");
@@ -2251,6 +2263,23 @@ function AboutSettings() {
     setNoticeText(restored);
     setNoticeDraft(restored);
   };
+
+  /** 打开项目 GitHub（后端用系统默认浏览器打开；失败弹提示） */
+  const openProjectRepo = async () => {
+    const r = await openUrl(APP_REPO_URL);
+    if (!r.ok) {
+      toast({
+        title: "打开链接失败",
+        description: r.message || "请检查系统默认浏览器设置",
+        status: "error",
+        duration: 3500,
+        isClosable: true,
+      });
+    }
+  };
+
+  const curRelease = currentRelease();
+  const prevRelease = previousRelease();
 
   return (
     <Box>
@@ -2408,6 +2437,122 @@ function AboutSettings() {
         <Text fontSize="2xs" color={subLabelColor} mt={1}>
           界面基于 NexBox（GPL-3.0）移植
         </Text>
+
+        {/* 项目作者 / 项目链接 */}
+        <VStack spacing={1} mt={4} align="center">
+          <Text fontSize="12px" color={labelColor} data-about-author="1">
+            项目作者：<Text as="span" fontWeight="semibold">{APP_AUTHOR}</Text>
+          </Text>
+          <HStack spacing={1} justify="center" align="center">
+            <Text fontSize="12px" color={subLabelColor}>
+              项目链接:
+            </Text>
+            <a
+              href={APP_REPO_URL}
+              onClick={(e) => {
+                e.preventDefault();
+                void openProjectRepo();
+              }}
+              style={{
+                color: linkColor,
+                fontSize: "12px",
+                fontWeight: 500,
+                textDecoration: "underline",
+                textUnderlineOffset: "2px",
+                cursor: "pointer",
+              }}
+              data-about-repo-link="1"
+              title={APP_REPO_URL}
+            >
+              {APP_REPO_URL}
+            </a>
+          </HStack>
+        </VStack>
+
+        {/* 当前版本 + 展开对比上一版本；点版本号打开 GitHub 项目 */}
+        <Box mt={4} data-about-version-block="1">
+          <HStack spacing={1.5} justify="center" align="center">
+            <Text fontSize="12px" color={subLabelColor}>
+              当前版本:
+            </Text>
+            <a
+              href={APP_REPO_URL}
+              onClick={(e) => {
+                e.preventDefault();
+                void openProjectRepo();
+              }}
+              style={{
+                color: linkColor,
+                fontSize: "12px",
+                fontWeight: 600,
+                textDecoration: "underline",
+                textUnderlineOffset: "2px",
+                cursor: "pointer",
+              }}
+              data-about-version="1"
+              title={`在 GitHub 打开 ${APP_REPO_URL}`}
+            >
+              {APP_VERSION}
+            </a>
+            <Box
+              as="button"
+              aria-label={versionExpanded ? "收起版本对比" : "展开版本对比"}
+              aria-expanded={versionExpanded}
+              onClick={() => setVersionExpanded((v) => !v)}
+              display="inline-flex"
+              alignItems="center"
+              justifyContent="center"
+              w="20px"
+              h="20px"
+              borderRadius="full"
+              color={subLabelColor}
+              cursor="pointer"
+              _hover={{ color: labelColor, bg: "var(--z-field-bg-hover)" }}
+              transition="transform 0.2s ease, background 0.15s ease"
+              transform={versionExpanded ? "rotate(180deg)" : "rotate(0deg)"}
+              data-about-version-toggle="1"
+            >
+              <LuChevronDown size={14} />
+            </Box>
+          </HStack>
+
+          {versionExpanded && (
+            <Box
+              mt={2}
+              px={4}
+              py={3}
+              borderRadius="14px"
+              bg="var(--z-field-bg)"
+              border="1px solid var(--z-field-border)"
+              textAlign="left"
+              data-about-version-panel="1"
+            >
+              <Text fontSize="12px" fontWeight="semibold" color={labelColor} mb={1}>
+                本版本（{curRelease.version}）对比上一版本（{prevRelease?.version ?? "无"}）的更新：
+              </Text>
+              {curRelease.sections.map((sec) => (
+                <Box key={sec.title} mt={1.5}>
+                  <Text fontSize="11px" color={getActiveColor()} fontWeight="semibold" mb={0.5}>
+                    {sec.title}
+                  </Text>
+                  <VStack align="stretch" spacing={0.5}>
+                    {sec.items.map((line, i) => (
+                      <Text key={i} fontSize="11px" color={labelColor} lineHeight="tall">
+                        · {line}
+                      </Text>
+                    ))}
+                  </VStack>
+                </Box>
+              ))}
+              {prevRelease && (
+                <Text fontSize="10.5px" color={subLabelColor} mt={2}>
+                  上一版本（{prevRelease.version}，{prevRelease.date}）的主要更新：
+                  {prevRelease.sections.flatMap((s) => s.items).slice(0, 2).join("；")}
+                </Text>
+              )}
+            </Box>
+          )}
+        </Box>
       </LiquidGlassCard>
     </Box>
   );

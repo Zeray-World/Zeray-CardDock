@@ -4,7 +4,25 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [未发布]
+## [1.1.6] - 2026-12-17
+
+### 新增
+
+- **关于页：项目作者与项目链接**：设置 → 关于新增「项目作者：Zeray」和蓝色可点击的
+  项目链接 `https://github.com/Zeray-World/Zeray-CardDock`，点击用系统默认浏览器打开
+  （后端 `open_url`，仅允许 http/https）。
+- **关于页：当前版本与版本对比**：显示「当前版本: 1.1.6」，点版本号打开 GitHub 项目，
+  点旁边的展开按钮查看本版本对比上一版本（1.1.5）的更新内容。版本号由 `package.json`
+  的 `version` 经 vite 注入（`src/config/app-info.ts`），发版只改这一处并同步
+  `APP_RELEASES` 与 `CHANGELOG.md`。
+- **启动次数统计与求 Star 弹窗**：后端新增 `launch_stats`，在项目根 `启动统计.json`
+  记录启动次数（`count`）、是否已点「点过啦」（`done`）、是否点过项目链接（`opened`）、
+  上次已弹里程碑（`lastMilestone`）。每次启动计数 +1，第 3 / 20 / 100 次启动弹出
+  「使用 N 次啦，要不要点个 star？求求！」弹窗（带表情包 `public/star-please.png`）：
+  左边紫色「下次再说」只关本次、以后到 20 / 100 次仍提醒；右边紫色「点过啦」永久不再提醒；
+  点蓝色项目链接打开浏览器并永久不再提醒。
+- **维护约定**：每次发新版本时维护者要把用户本机 `启动统计.json` 的 `count` 清零
+  （`done` / `opened` 保留），详见 `维护文档.md` 的「启动次数与求 Star 弹窗」章节。
 
 ### 修复
 

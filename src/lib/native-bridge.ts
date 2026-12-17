@@ -1289,3 +1289,37 @@ export async function getSystemUsername(): Promise<string> {
   const r = await native.call<string>("get_system_username");
   return typeof r === "string" && r.trim() ? r.trim() : "User";
 }
+
+/* ---- 启动次数 & 求 Star 弹窗（关于页 / 启动统计.json） ---- */
+export interface LaunchStats {
+  ok: boolean;
+  /** 已启动次数（从 1 开始累加） */
+  count: number;
+  /** 用户点过「点过啦」：以后永远不再弹 */
+  done: boolean;
+  /** 用户点过蓝色项目链接：以后永远不再弹 */
+  opened: boolean;
+  /** 上次已弹过的里程碑（3 / 20 / 100） */
+  lastMilestone: number;
+  /** 本次是否应弹出求 Star 弹窗 */
+  shouldShow: boolean;
+  /** 本次命中的里程碑次数 */
+  milestone: number;
+  message: string;
+}
+
+/**
+ * 读取 / 更新启动统计。
+ * action: "check"（只读）| "on_launch"（本次启动 +1，命中 3/20/100 时 shouldShow=true）
+ *         | "later"（下次再说）| "done"（点过啦，永久不再弹）| "opened"（点过链接，永久不再弹）
+ * 后端不可用时返回 null，调用方静默跳过（浏览器调试不弹）。
+ */
+export async function launchStats(action: string = "check"): Promise<LaunchStats | null> {
+  return native.call<LaunchStats>("launch_stats", action);
+}
+
+/** 用系统默认浏览器打开 http/https 链接（后端 os.startfile）。 */
+export async function openUrl(url: string): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("open_url", url);
+  return r ?? { ok: false, message: "当前不在桌面环境，无法打开链接" };
+}

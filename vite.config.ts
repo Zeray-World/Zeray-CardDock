@@ -1,8 +1,17 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import path from "path";
+import { readFileSync } from "fs";
+
+// 版本号只维护 package.json 一处，构建时注入前端（关于页「当前版本」用）
+const pkg = JSON.parse(readFileSync(path.resolve(__dirname, "package.json"), "utf8")) as {
+  version?: string;
+};
 
 export default defineConfig({
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version ?? "0.0.0"),
+  },
   // 相对基址：打包后可直接被 pywebview / file 协议加载
   base: "./",
   plugins: [

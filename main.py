@@ -6153,6 +6153,160 @@ class Api:
             log(f"[提权] 异常：{exc}")
             return {"ok": False, "message": f"提权失败：{exc}"}
 
+    # ---- 启动次数 & 求 Star 弹窗 -------------------------------------------
+    # 用户要求：每次启动检查启动次数，达到 3 / 20 / 100 次时弹窗求 Star。
+    # 计数单独存 启动统计.json（与 设置.json 分开）：
+    #   · 设置.json 是用户可手改、会被前端整份覆盖的配置；计数是「更新时要清零」的
+    #     维护字段，放一起容易被下一次设置保存冲掉，也容易被用户误改。
+    #   · 以后每次发新版本，维护者要把这个文件里的 count 清零（见 维护文档.md），
+    #     这样新版本用户会重新从第 1 次开始计数、重新在 3/20/100 次被提醒。
+    # 字段含义：
+    #   count       已启动次数（整数，从 1 开始累加）
+    #   done        是否已点过「点过啦」（true = 以后永远不再弹）
+    #   opened      是否点过蓝色项目链接（true = 以后永远不再弹）
+    #   lastMilestone 上次已经弹过的里程碑（0/3/20/100），避免同一次启动重复弹
+    _STARTUP_STATS_FILE = APP_DIR / "启动统计.json"
+    _STARTUP_MILESTONES = (3, 20, 100)
+
+    def _read_startup_stats(self) -> dict:
+        """读取启动统计（容错：文件不存在/坏掉/字段非法都回落到默认值）。"""
+        default = {"count": 0, "done": False, "opened": False, "lastMilestone": 0}
+        try:
+            path = self._STARTUP_STATS_FILE
+            if not path.exists():
+                return default
+            raw = path.read_bytes()
+            if not raw:
+                return default
+            text = None
+            for enc in ("utf-8-sig", "utf-8", "gbk", "utf-16"):
+                try:
+                    t = raw.decode(enc)
+                except (UnicodeDecodeError, LookupError):
+                    continue
+                if "\x00" in t:
+                    continue
+                try:
+                    obj = json.loads(t)
+                except ValueError:
+                    continue
+                if isinstance(obj, dict):
+                    text = obj
+                    break
+            if not isinstance(text, dict):
+                return default
+            count = text.get("count", 0)
+            try:
+                count = int(count)
+            except (TypeError, ValueError):
+                count = 0
+            if count < 0:
+                count = 0
+            last = text.get("lastMilestone", 0)
+            try:
+                last = int(last)
+            except (TypeError, ValueError):
+                last = 0
+            return {
+                "count": count,
+                "done": bool(text.get("done", False)),
+                "opened": bool(text.get("opened", False)),
+                "lastMilestone": last,
+            }
+        except Exception as exc:  # noqa: BLE001 - 统计失败绝不能影响启动
+            log(f"[统计] 读取启动统计失败：{exc}")
+            return default
+
+    def _write_startup_stats(self, stats: dict) -> bool:
+        """写回启动统计（先写临时文件再替换，避免半截文件）。"""
+        try:
+            path = self._STARTUP_STATS_FILE
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log(f"[统计] 写入启动统计失败：{exc}")
+            return False
+
+    def launch_stats(self, action: str = "check") -> dict:
+        """启动次数与求 Star 弹窗状态。
+
+        action:
+          "check"        → 只读，返回当前状态（不累加）
+          "on_launch"    → 本次启动记一次：count+1；若 count 命中 3/20/100 且
+                           未 done/opened，则返回 shouldShow=true 及本次 milestone
+          "later"        → 用户点了最左边的「下次再说」：仅记录 lastMilestone，后续仍会提醒
+          "done"         → 用户点了「点过啦」：done=true，以后永远不再弹
+          "opened"       → 用户点了蓝色项目链接：opened=true，以后永远不再弹
+        返回 {ok, count, done, opened, lastMilestone, shouldShow, milestone, message}
+        """
+        stats = self._read_startup_stats()
+        act = (action or "check").strip().lower()
+        if act not in ("check", "on_launch", "later", "done", "opened"):
+            act = "check"
+        should_show = False
+        milestone = 0
+        if act == "on_launch":
+            stats["count"] = int(stats.get("count", 0)) + 1
+            count = stats["count"]
+            if not stats.get("done") and not stats.get("opened"):
+                if count in self._STARTUP_MILESTONES and int(stats.get("lastMilestone", 0)) != count:
+                    should_show = True
+                    milestone = count
+                    stats["lastMilestone"] = count
+            self._write_startup_stats(stats)
+        elif act == "later":
+            # 最左「下次再说」：以后还会在 20/100 次继续提醒；只记 lastMilestone 防重复
+            pass
+        elif act == "done":
+            stats["done"] = True
+            self._write_startup_stats(stats)
+        elif act == "opened":
+            stats["opened"] = True
+            self._write_startup_stats(stats)
+        log(
+            f"[统计] 启动统计 {act}：count={stats.get('count', 0)} "
+            f"done={bool(stats.get('done'))} opened={bool(stats.get('opened'))} "
+            f"shouldShow={should_show} milestone={milestone}"
+        )
+        return {
+            "ok": True,
+            "count": int(stats.get("count", 0)),
+            "done": bool(stats.get("done")),
+            "opened": bool(stats.get("opened")),
+            "lastMilestone": int(stats.get("lastMilestone", 0)),
+            "shouldShow": should_show,
+            "milestone": milestone,
+            "message": "",
+        }
+
+    def open_url(self, url: str = "") -> dict:
+        """用系统默认浏览器打开外部链接（仅 http/https，防注入）。
+
+        为什么不在前端直接 window.open / a[href]：
+          pywebview 的 WebView2 里 a 标签点外部链接可能被拦或开在应用内窗口，
+          统一交给后端 os.startfile 最稳（和 launch_program 同一套 ShellExecute）。
+        """
+        try:
+            raw = str(url or "").strip()
+            if not raw:
+                return {"ok": False, "message": "链接为空"}
+            from urllib.parse import urlparse
+
+            parsed = urlparse(raw)
+            if parsed.scheme not in ("http", "https") or not parsed.netloc:
+                return {"ok": False, "message": "只支持 http/https 链接"}
+            if os.name == "nt":
+                os.startfile(raw)  # type: ignore[attr-defined]
+            else:
+                subprocess.Popen(["xdg-open", raw])
+            log(f"[链接] 已用浏览器打开：{raw}")
+            return {"ok": True, "message": ""}
+        except Exception as exc:  # noqa: BLE001
+            log(f"[链接] 打开失败：{exc}")
+            return {"ok": False, "message": f"打开链接失败：{exc}"}
+
     # ---- 前端日志通道 ---------------------------------------------------
     def log_client(self, event: str, detail: str = "") -> dict:
         """把前端的关键操作记进 main.log（前缀 `[前端]`），方便复盘。
