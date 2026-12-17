@@ -5331,12 +5331,14 @@ class Api:
                     log(f"[备份] 解压失败 {archive_file}：{exc}")
                     return {"ok": False, "path": "", "message": f"解压失败：{exc}"}
 
-            # 备份目录里除了 backup.json 的那一项就是内容（压缩备份里是解压出来的那一项）
+            # 备份目录里除了 backup.json 的那一项就是内容。
+            # 压缩备份的内容在解压临时目录里，那里没有元数据文件 ——
+            # 不能跳过名为 backup.json 的条目：用户备份的原文件/目录本身就可能叫这个名字。
             content: Path | None = None
             try:
                 scan_dir = extract_dir if extract_dir is not None else src_dir
                 for child in scan_dir.iterdir():
-                    if child.name == "backup.json":
+                    if extract_dir is None and child.name == "backup.json":
                         continue
                     content = child
                     break
@@ -6114,24 +6116,27 @@ class Api:
             pass
 
         try:
-            # 用当前 Python 解释器 + 原脚本路径重启，保证换了电脑也能用
+            # 打包版：sys.executable 就是程序本身，直接 runas 起新的自己；
+            # 源码运行时 sys.executable 是 Python 解释器，需要带上 main.py。
             python_exe = sys.executable
-            script = APP_DIR / "main.py"
-            if not script.exists():
-                return {"ok": False, "message": f"找不到入口脚本：{script}"}
-
-            params = f'"{script}"'
+            if getattr(sys, "frozen", False):
+                params = ""
+            else:
+                script = APP_DIR / "main.py"
+                if not script.exists():
+                    return {"ok": False, "message": f"找不到入口脚本：{script}"}
+                params = f'"{script}"'
             # 透传开发/调试参数，保持重启后行为一致
             for flag in ("--dev", "--debug"):
                 if flag in sys.argv:
-                    params += f" {flag}"
+                    params = f"{params} {flag}".strip()
 
             # ShellExecuteW 返回 > 32 表示成功；5 表示用户拒绝了 UAC
             ret = ctypes.windll.shell32.ShellExecuteW(
                 None,
                 "runas",          # 触发 UAC 提权
                 python_exe,
-                params,
+                params or None,
                 str(APP_DIR),     # 工作目录
                 1,                # SW_SHOWNORMAL
             )

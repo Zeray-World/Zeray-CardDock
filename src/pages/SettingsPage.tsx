@@ -2236,8 +2236,13 @@ function AboutSettings() {
 
   const saveNotice = async () => {
     const value = noticeDraft.trim();
-    setNoticeText(value);
     setIsEditingNotice(false);
+    // 留空保存 = 恢复默认：删掉自定义公告并重新读取根目录的 公告.txt
+    if (!value) {
+      await resetNotice();
+      return;
+    }
+    setNoticeText(value);
     try {
       await store.set(NOTICE_STORE_KEY, value);
       await store.save();

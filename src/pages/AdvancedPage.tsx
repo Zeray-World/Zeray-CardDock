@@ -69,6 +69,7 @@ import {
   normalizeIconRules,
   normalizeBackupFormat,
   normalizeRefreshInterval,
+  LAUNCHER_PATHS_CHANGED,
   REFRESH_INTERVAL_OPTIONS,
   type FileOpenMode,
   type LauncherPrefs,
@@ -128,7 +129,7 @@ async function stripThumbnailUrlsFromLaunchers(): Promise<{
       // ⚠️ 必须检查写盘结果：保存失败时卡片里的 /user-thumbs/ URL 还在，
       //    缓存文件已经被删 → 整片破图且 useThumbnail 不会再生成，
       //    以前这里不检查返回值，照样提示「已清理、会自动重建」。
-      const saved = await saveLaunchers(next);
+      const saved = await saveLaunchers(next, { notifyHome: true });
       if (!saved.ok) {
         return {
           ok: false,
@@ -339,6 +340,8 @@ export default function AdvancedPage() {
         return;
       }
       await reloadBackups();
+      // 路径可能已经重新可用：通知常驻首页重算失效卡片集合，避免还原后仍被描红/拦截
+      window.dispatchEvent(new CustomEvent(LAUNCHER_PATHS_CHANGED));
       // 提示要分清两种来源，说反了会误导：
       //   delete   → 卡片已经删了，得重新添加
       //   redirect → 卡片还在，只是指向别的内容，还原出来要自己去改指向
@@ -494,7 +497,7 @@ export default function AdvancedPage() {
           })),
         })),
       };
-      const saved = await saveLaunchers(next);
+      const saved = await saveLaunchers(next, { notifyHome: true });
       toast({
         title: `已补全 ${filled} 个图标`,
         description: saved.ok

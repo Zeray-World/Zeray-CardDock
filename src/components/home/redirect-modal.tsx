@@ -129,6 +129,8 @@ export function RedirectModal({
   );
   /** 探测本身失败（后端不可用）：此时放行，不拦用户 */
   const [probeUnverified, setProbeUnverified] = useState(false);
+  /** 探测请求序号：路径变化后丢弃过期探测结果，避免用旧路径的 isDir/大小覆盖新输入 */
+  const probeSeqRef = useRef(0);
 
   const copied = item ? isCopiedItem(item) : false;
   const shortcut = item ? /\.lnk$/i.test(item.path) : false;
@@ -138,6 +140,7 @@ export function RedirectModal({
     if (!isOpen) return;
     setSourcePath("");
     setIsDir(false);
+    probeSeqRef.current += 1;
     setName("");
     setInfo(null);
     setLocalError("");
@@ -150,10 +153,12 @@ export function RedirectModal({
 
   /** 探测新路径：存在性 + 大小 + 是否在 library + 磁盘够不够 */
   const probe = async (path: string) => {
+    const seq = ++probeSeqRef.current;
     setChecking(true);
     setLocalError("");
     try {
       const r = await getPathInfo(path);
+      if (seq !== probeSeqRef.current) return;
 
       // 后端不可用（浏览器调试 / 老后端）：**不能判成"路径不存在"**
       // 那会让「下一步」永远灰着，用户什么提示都看不到，彻底卡死。
@@ -171,6 +176,8 @@ export function RedirectModal({
 
       setProbeUnverified(false);
       setInfo(r);
+      // isDir 必须以后端探测结果为准：手动输入/粘贴目录路径不会经过「选目录」按钮
+      setIsDir(!!r.isDir);
       if (!r.exists) {
         setLocalError(r.message || "这个路径不存在，请重新选择");
         setSpace(null);
@@ -178,11 +185,12 @@ export function RedirectModal({
       }
       // 只有「需要复制进 library」时才检查磁盘。
       // ⚠️ 目录目标**无论卡片现在是不是复制型都要复制**（见 HomePage.applyRedirect），
-      //    所以这里 isDir 时也要查，否则 2GB 目录会在没人提醒的情况下开复。
-      const willCopy = !r.inLibrary && (copied || isDir);
+      //    所以这里用 r.isDir（后端探测结果）而不是可能还没更新的 state。
+      const willCopy = !r.inLibrary && (copied || r.isDir);
       if (willCopy) {
         const need = r.bytes;
         const sp = await checkDiskSpace("", need);
+        if (seq !== probeSeqRef.current) return;
         setSpace({ free: sp.free, need, enough: sp.enough, message: sp.message });
       } else {
         setSpace(null);
@@ -192,7 +200,7 @@ export function RedirectModal({
         setName(r.isDir ? r.name : r.name.replace(/\.[^.]+$/, ""));
       }
     } finally {
-      setChecking(false);
+      if (seq === probeSeqRef.current) setChecking(false);
     }
   };
 
@@ -239,7 +247,8 @@ export function RedirectModal({
    */
   const canNext =
     !!sourcePath.trim() && (probeUnverified || (!!info?.ok && info.exists)) && !localError;
-  const blockedBySpace = copied && !!space && !space.enough;
+  // space 只在「需要复制（复制型卡片或目录目标）」时才会被 probe 设值
+  const blockedBySpace = !!space && !space.enough;
 
   const submit = () => {
     if (!canNext || busy) return;
@@ -341,8 +350,12 @@ export function RedirectModal({
                 {...fieldProps}
                 value={sourcePath}
                 onChange={(e) => {
+                  probeSeqRef.current += 1;
                   setSourcePath(e.target.value);
                   setInfo(null);
+                  setSpace(null);
+                  setIsDir(false);
+                  setChecking(false);
                   setLocalError("");
                 }}
                 onBlur={() => {
@@ -470,7 +483,7 @@ export function RedirectModal({
                     ? "这张卡当初是用「复制到程序目录」添加的：程序里还存着一份副本。下一步会先跟你确认「删掉旧副本、重新复制新路径的内容」，你点了确定才动手。"
                     : shortcut
                       ? "这是快捷方式，卡里的路径就是那个 .lnk。选好新路径后直接替换 —— 启动时程序会自动展开快捷方式、启动它真正指向的目标。"
-                      : "这张卡指向程序目录外的文件。选好新路径后直接替换，不复制、不删任何东西。"}
+                      : "这张卡指向程序目录外的内容。选好新路径后：文件直接替换，不复制、不删任何东西；如果选的是目录，会复制进程序目录并作为文件夹卡。"}
                 </Text>
               </HStack>
             </Box>

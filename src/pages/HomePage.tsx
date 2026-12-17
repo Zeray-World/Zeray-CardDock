@@ -83,6 +83,8 @@ import {
   DEFAULT_TAB_ID,
   HOME_PAGE_ID,
   LAUNCHER_PREFS_CHANGED,
+  LAUNCHER_DATA_RELOAD,
+  LAUNCHER_PATHS_CHANGED,
   addIgnored,
   autoPageName,
   collectFavorites,
@@ -894,6 +896,20 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     return () => window.removeEventListener(LAUNCHER_PREFS_CHANGED, handler);
   }, []);
 
+  // 设置页（如「一键补全图标」「清理缩略图缓存」）直接写 程序列表.json 后，
+  // 常驻的首页必须同步内存；否则用户回首页任意操作一次 persist，
+  // 就会用旧快照覆盖掉设置页刚写进磁盘的结果。
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<LauncherData>).detail;
+      if (!detail || !Array.isArray(detail.pages)) return;
+      dataRef.current = detail;
+      setData(detail);
+    };
+    window.addEventListener(LAUNCHER_DATA_RELOAD, handler);
+    return () => window.removeEventListener(LAUNCHER_DATA_RELOAD, handler);
+  }, []);
+
   // 首次加载：文件（权威）→ localStorage 镜像 → 空数据
   //
   // ⚠️ 这个 effect 用到的 dataHealthyRef / setDataHealthy / setDataProblem
@@ -1048,6 +1064,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       if (!base) return null;
       const targetPageId = pageIdOverride ?? activePage?.id;
       if (!targetPageId) return null;
+      const page = base.pages.find((p) => p.id === targetPageId);
+      if (!page) return null;
+      if (!page.tabs.some((t) => t.id === tabId)) return null;
       return {
         ...base,
         pages: base.pages.map((p) =>
@@ -1232,7 +1251,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       ...tab,
       items: [...tab.items, item],
     }));
-    if (next) void persist(next);
+    if (!next) {
+      toast({
+        title: "卡片没能添加",
+        description: "当前分页已经不存在了（可能被删除或切换过），请重新选择分页后再试。",
+        status: "warning",
+        duration: 4200,
+        isClosable: true,
+      });
+      return;
+    }
+    void persist(next);
     toast({
       title: "已添加",
       description: note ?? `「${item.name}」已放进「${activeTab.name}」`,
@@ -1385,15 +1414,31 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     });
 
     // 路径失效：给一次明确的提示 + 直接的修复入口，不要点了没反应
-    if (missingPaths.has(normalizeStoredPath(item.path))) {
-      toast({
-        title: "这个路径已经失效了",
-        description: `「${item.name}」指向的文件被移动或删除了。点卡片右上角 ⋮ →「重定向到新路径」重新指一下就行。`,
-        status: "error",
-        duration: 5200,
-        isClosable: true,
+    const pathKey = normalizeStoredPath(item.path);
+    if (missingPaths.has(pathKey)) {
+      // 失效集合是缓存：文件可能已被还原/放回原处（如从备份还原）。
+      // 点击时再实测一次，确实恢复了就继续打开并同步消失描红。
+      const recheck = await checkPathsExist([item.path]);
+      const stillMissing =
+        !recheck.ok ||
+        !Array.isArray(recheck.missing) ||
+        recheck.missing.some((p) => normalizeStoredPath(p) === pathKey);
+      if (stillMissing) {
+        toast({
+          title: "这个路径已经失效了",
+          description: `「${item.name}」指向的文件被移动或删除了。点卡片右上角 ⋮ →「重定向到新路径」重新指一下就行。`,
+          status: "error",
+          duration: 5200,
+          isClosable: true,
+        });
+        return;
+      }
+      setMissingPaths((prev) => {
+        if (!prev.has(pathKey)) return prev;
+        const next = new Set(prev);
+        next.delete(pathKey);
+        return next;
       });
-      return;
     }
 
     // 「整个目录」类型的卡片（path 没有扩展名、指向 library 里的目录）：
@@ -2561,24 +2606,36 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         source: source ?? tab.source,
       }));
 
-      if (next) {
-        // ⚠️ 必须看写盘结果：写盘失败（磁盘满 / 文件被占用 / 保护模式）时
-        //    卡片只在内存里，重启就没了。以前这里照样弹「已导入」，
-        //    用户以为已经加好，关掉程序再开发现全没了。
-        const saved = await persist(next);
-        if (!saved.ok) {
-          addProgress.finish(false, saved.message || "没能保存到程序列表");
-          toast({
-            title: "导入的内容没能保存",
-            description:
-              `程序列表.json 写入失败（${saved.message || "原因未知"}）。` +
-              `这次导入的 ${result.items.length} 张卡片只在本次运行有效，重启后会消失。`,
-            status: "error",
-            duration: 6000,
-            isClosable: true,
-          });
-          return;
-        }
+      if (!next) {
+        addProgress.finish(false, "目标分页已不存在");
+        toast({
+          title: "导入的内容没能加进列表",
+          description:
+            "导入期间目标分页已经不存在了（可能被删除），卡片没有建出来。" +
+            (copiedMode ? "复制进程序目录的副本可能已经成为无主文件，可在 library 里手动清理。" : ""),
+          status: "error",
+          duration: 6000,
+          isClosable: true,
+        });
+        return;
+      }
+
+      // ⚠️ 必须看写盘结果：写盘失败（磁盘满 / 文件被占用 / 保护模式）时
+      //    卡片只在内存里，重启就没了。以前这里照样弹「已导入」，
+      //    用户以为已经加好，关掉程序再开发现全没了。
+      const saved = await persist(next);
+      if (!saved.ok) {
+        addProgress.finish(false, saved.message || "没能保存到程序列表");
+        toast({
+          title: "导入的内容没能保存",
+          description:
+            `程序列表.json 写入失败（${saved.message ?? "原因未知"}）。` +
+            `这次导入的 ${result.items.length} 张卡片只在本次运行有效，重启后会消失。`,
+          status: "error",
+          duration: 6000,
+          isClosable: true,
+        });
+        return;
       }
 
       const bits: string[] = [];
@@ -3321,7 +3378,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       if (!copied && !value.isDir) {
         // ⚠️ 基底用 dataRef 的最新数据（不是闭包 data）：弹窗打开期间自动刷新
         //    或其它操作可能已经落盘，用旧快照展开会把它们整体回滚。
-        const latest = dataRef.current ?? data;
         // ⚠️ 目标形态必须按新路径重算：
         //    「一整个文件夹 → 引用」建的文件夹卡（isDir:true, copied 未设）也会走到
         //    这条分支。以前只改了 path/name，isDir 仍是 true、kind 仍是 file、图标还是
@@ -3333,7 +3389,21 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           const ic = await extractProgramIcon(wantNew);
           if (ic.ok && ic.url) newIcon = ic.url;
         }
-        const next = patchItemAt(latest, owner, (it) => ({
+        const latest = dataRef.current ?? data;
+        const freshOwner = findItemOwner(latest, item.id);
+        if (!freshOwner) {
+          setRedirectTarget(null);
+          setRedirectConfirm(null);
+          toast({
+            title: "卡片已经不在了",
+            description: "这张卡片在重定向期间被删除或移动了，本次修改没有保存。",
+            status: "warning",
+            duration: 4200,
+            isClosable: true,
+          });
+          return;
+        }
+        const next = patchItemAt(latest, freshOwner, (it) => ({
           ...it,
           path: wantNew,
           name: value.name || it.name,
@@ -3512,8 +3582,23 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     //    这与 handleRefreshTab、consumePendingCards 用的是同一套写法 ——
     //    之前只改了那两处，把这条最长的异步链路漏掉了。
     const latest = dataRef.current ?? data;
+    const freshOwner = findItemOwner(latest, item.id);
+    if (!freshOwner) {
+      setRedirectTarget(null);
+      setRedirectConfirm(null);
+      toast({
+        title: "卡片已经不在了",
+        description:
+          `「${item.name}」在重定向期间被删除或移动了，卡片没有改动。` +
+          "新复制进程序目录的副本已保留，可以在 library 里手动清理。",
+        status: "warning",
+        duration: 6000,
+        isClosable: true,
+      });
+      return;
+    }
 
-    const next = patchItemAt(latest, owner, (it) => ({
+    const next = patchItemAt(latest, freshOwner, (it) => ({
       ...it,
       path: newPath,
       name: value.name || it.name,
@@ -3531,8 +3616,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // 所以这里在 next 基础上改 source（patchTab 内部从**闭包 data** 展开，
     // 不能拿它改 items，只能用它改 source 之外的字段会有覆盖风险 →
     // 所以这里手写一次浅合并，避免踩 patchTab 不可组合的坑）。
-    const pageOfNext = next.pages.find((p) => p.id === owner.pageId);
-    const tabOfNext = pageOfNext?.tabs.find((t) => t.id === owner.tabId);
+    const pageOfNext = next.pages.find((p) => p.id === freshOwner.pageId);
+    const tabOfNext = pageOfNext?.tabs.find((t) => t.id === freshOwner.tabId);
     const sourceToForget = tabOfNext?.source ?? activeTab?.source;
     let finalData = next;
     if (sourceToForget?.dir) {
@@ -3541,12 +3626,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       finalData = {
         ...next,
         pages: next.pages.map((p) =>
-          p.id !== owner.pageId
+          p.id !== freshOwner.pageId
             ? p
             : {
                 ...p,
                 tabs: p.tabs.map((t) =>
-                  t.id !== owner.tabId ? t : { ...t, source: forgotten }
+                  t.id !== freshOwner.tabId ? t : { ...t, source: forgotten }
                 ),
               }
         ),
@@ -3579,7 +3664,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       // 旧副本里已经不含当前卡片自己（它的 path 在上一步已改成 newPath），
       // 所以这里把 index 置成 -1、不按位置跳过任何卡片，避免并发改动后跳过相邻卡。
       const inUse = isLibraryPathUsedByOthers(finalData, oldPath, {
-        ...owner,
+        ...freshOwner,
         index: -1,
       });
       if (inUse) {
@@ -3688,6 +3773,25 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     const timer = window.setTimeout(() => void refreshMissing(data), 400);
     return () => window.clearTimeout(timer);
   }, [data, refreshMissing]);
+
+  // 备份还原 / 窗口重新获得焦点时也重算失效集合：文件恢复不一定伴随卡片数据变化
+  useEffect(() => {
+    const run = () => {
+      const src = dataRef.current;
+      if (src) void refreshMissing(src);
+    };
+    const onVisibility = () => {
+      if (!document.hidden) run();
+    };
+    window.addEventListener(LAUNCHER_PATHS_CHANGED, run);
+    window.addEventListener("focus", run);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener(LAUNCHER_PATHS_CHANGED, run);
+      window.removeEventListener("focus", run);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [refreshMissing]);
 
   /* ------------------------------------------------------------------ */
   /*                     刷新同步（手动 + 自动）                          */
@@ -4210,8 +4314,18 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           (tab) => ({ ...tab, name: value.name.trim() || tab.name, icon: value.icon }),
           pageModal.page.id
         );
-        if (next) void persist(next);
-        toast({ title: "分页已保存", status: "success", duration: 1800, isClosable: true });
+        if (next) {
+          void persist(next);
+          toast({ title: "分页已保存", status: "success", duration: 1800, isClosable: true });
+        } else {
+          toast({
+            title: "分页已经不在了",
+            description: "这个分页在编辑期间被删除了，本次修改没有保存。",
+            status: "warning",
+            duration: 3600,
+            isClosable: true,
+          });
+        }
       }
       setPageModal(null);
       return;

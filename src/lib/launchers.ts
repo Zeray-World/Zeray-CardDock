@@ -655,7 +655,8 @@ export async function loadLaunchers(): Promise<LoadLaunchersResult> {
  *    相比"丢光用户配置"完全可以接受。
  */
 export async function saveLaunchers(
-  data: LauncherData
+  data: LauncherData,
+  opts: { notifyHome?: boolean } = {}
 ): Promise<{ ok: boolean; message: string }> {
   // ── 写前校验：磁盘上那份文件还能读吗？ ──
   try {
@@ -704,11 +705,25 @@ export async function saveLaunchers(
     /* 事件失败不影响数据本身 */
   }
 
+  // 设置页等「程序列表.json 的其他写入方」保存后，通知常驻的 HomePage
+  // 同步内存状态；HomePage 自己的写盘不会带这个标记，避免旧快照回滚新状态。
+  if (opts.notifyHome && ok) {
+    try {
+      window.dispatchEvent(new CustomEvent(LAUNCHER_DATA_RELOAD, { detail: data }));
+    } catch {
+      /* 事件失败不影响数据本身 */
+    }
+  }
+
   return { ok, message };
 }
 
 /** 分页数据结构变化（增删改 / 改名 / 换图标）时广播，侧边栏据此刷新 */
 export const LAUNCHER_DATA_CHANGED = "launcher-data-changed";
+/** 其他写入方（如设置页）改写 程序列表.json 后广播，常驻的 HomePage 据此重载内存数据 */
+export const LAUNCHER_DATA_RELOAD = "launcher-data-reload";
+/** 备份还原等操作可能让原本失效的路径重新可用，广播后首页重算失效集合 */
+export const LAUNCHER_PATHS_CHANGED = "launcher-paths-changed";
 
 /**
  * 把存的路径收敛成可比较的形式：统一正斜杠 + 小写（Windows 不区分大小写）
