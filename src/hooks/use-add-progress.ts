@@ -111,6 +111,9 @@ export function useAddProgress() {
       timerRef.current = setInterval(() => {
         void getCopyProgress()
           .then((p) => {
+            // 用户已经点了取消：轮询到的旧快照不能再覆盖「正在取消…」文案，
+            // 否则灵动岛会在取消后继续跳回复制进度，看起来像取消没生效。
+            if (cancelledRef.current) return;
             // ⚠️ 只认「正在复制」的快照（active=true）。
             //    后端 _copy_progress_finish 只把 active 置 False，done/total 仍留着，
             //    上一次复制完成后 get_copy_progress 会一直返回 percent=100。

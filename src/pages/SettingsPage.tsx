@@ -323,6 +323,7 @@ function GeneralSettings() {
     }
     const newValue = !autoStart;
     setAutoStartLoading(true);
+    const prevMinimized = minimizedStart;
 
     // 关闭开机自启时，同步关闭"开机最小化启动"（最小化启动依赖自启）
     if (!newValue && minimizedStart) {
@@ -338,6 +339,15 @@ function GeneralSettings() {
         // null = 后端不可用，实际什么都没写。
         // 以前这里照样 setAutoStart + 绿 toast，属于「静默伪成功」。
         if (!ret || !ret.ok) {
+          // 写 Run 键失败：把刚才同步关掉的「开机最小化启动」回滚，
+          // 否则界面显示已关、注册表里还是原来的自启命令，两边对不上。
+          if (!newValue && prevMinimized) {
+            setMinimizedStart(true);
+            store
+              .set("nexbox_minimized_start", true)
+              .then(() => store.save())
+              .catch(() => {});
+          }
           setAutoStartUnavailable(true);
           toast({
             title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
@@ -360,6 +370,13 @@ function GeneralSettings() {
         });
       })
       .catch((err) => {
+        if (!newValue && prevMinimized) {
+          setMinimizedStart(true);
+          store
+            .set("nexbox_minimized_start", true)
+            .then(() => store.save())
+            .catch(() => {});
+        }
         // Tauri v2 错误可能是 string 或 object
         const errMsg = typeof err === "string"
           ? err
@@ -382,26 +399,53 @@ function GeneralSettings() {
   // 切换"开机最小化启动"：保存设置；若自启已开启，则重写 Run 键以应用/移除 --autostart
   const handleMinimizedStartToggle = () => {
     const newValue = !minimizedStart;
-    setMinimizedStart(newValue);
-    store
-      .set("nexbox_minimized_start", newValue)
-      .then(() => store.save())
-      .catch(() => {});
+    const rollback = () => {
+      setMinimizedStart(!newValue);
+      store
+        .set("nexbox_minimized_start", !newValue)
+        .then(() => store.save())
+        .catch(() => {});
+    };
+    const commitValue = () => {
+      setMinimizedStart(newValue);
+      store
+        .set("nexbox_minimized_start", newValue)
+        .then(() => store.save())
+        .catch(() => {});
+    };
 
     if (autoStart) {
       applyAutoStart(true, newValue)
         .then((ret) => {
-          if (ret && !ret.ok) {
+          if (!ret || !ret.ok) {
+            // 写 Run 键失败：不能把开关留在新值上 —— 界面显示已开/已关，
+            // 实际注册表里还是旧命令，下次开机行为和界面不一致。
+            rollback();
             toast({
               title: t("settings.generalSettings.autoStartError", "开机自启设置失败"),
-              description: ret.message || t("settings.generalSettings.autoStartErrorHint", "请尝试以管理员身份运行后再试"),
+              description:
+                (ret && ret.message) ||
+                t("settings.generalSettings.autoStartErrorHint", "请尝试以管理员身份运行后再试"),
               status: "error",
               duration: 4000,
+              isClosable: true,
+            });
+            return;
+          }
+          commitValue();
+          if (!autoStartUnavailable) {
+            toast({
+              title: newValue
+                ? t("settings.generalSettings.minimizedStartEnabled", "开机最小化启动已开启")
+                : t("settings.generalSettings.minimizedStartDisabled", "开机最小化启动已关闭"),
+              status: "success",
+              duration: 2000,
               isClosable: true,
             });
           }
         })
         .catch((err) => {
+          rollback();
           const errMsg = typeof err === "string"
             ? err
             : (err && typeof err === "object" && "message" in err)
@@ -415,10 +459,12 @@ function GeneralSettings() {
             isClosable: true,
           });
         });
+      return;
     }
 
     // 自启开关本身不可用（无后端）时，只保存「最小化」这一项偏好，
     // 不再弹「已开启」误导用户说 Run 键已改。
+    commitValue();
     if (autoStartUnavailable) {
       return;
     }

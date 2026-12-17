@@ -1596,50 +1596,58 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
                 # 返回的是文件**开头**的字节却声明成别的区间 ——
                 # HTML5 <video> 读 MP4 尾部 moov、拖进度条时常发这种请求，
                 # 拿到错误数据就会花屏/卡住。
-                if not start_s and end_s:
-                    # 后缀区间：最后 N 字节
-                    suffix_len = max(0, int(end_s))
-                    if suffix_len == 0:
-                        # 非法的 bytes=-0：按规范忽略 Range，回整文件
-                        start, end = 0, size - 1
+                try:
+                    if not start_s and end_s:
+                        # 后缀区间：最后 N 字节
+                        suffix_len = max(0, int(end_s))
+                        if suffix_len == 0:
+                            # 非法的 bytes=-0：按规范忽略 Range，回整文件
+                            start, end = 0, size - 1
+                        else:
+                            start = max(0, size - suffix_len)
+                            end = size - 1
                     else:
-                        start = max(0, size - suffix_len)
-                        end = size - 1
-                else:
-                    start = int(start_s) if start_s else 0
-                    end = int(end_s) if end_s else size - 1
+                        start = int(start_s) if start_s else 0
+                        end = int(end_s) if end_s else size - 1
+                except ValueError:
+                    # ⚠️ 非法的 Range（bytes=abc / 1-2-3 / -abc）：按 RFC 7233 忽略
+                    #    Range 头，回完整文件 200。以前 int() 抛 ValueError 一路冒到
+                    #    do_GET/do_HEAD 的兜底 except，只写日志不发响应，客户端连接
+                    #    被直接断开（实测 RemoteDisconnected），视频背景拖进度条直接卡死。
+                    range_header = None
 
-                # 超出末尾的区间按规范回 416（早期会错报 206 + 1 字节）
-                if start >= size or start < 0 or end < start:
-                    self.send_response(416)
-                    self.send_header("Content-Range", f"bytes */{size}")
-                    self.send_header("Content-Length", "0")
+                if range_header is not None:
+                    # 超出末尾的区间按规范回 416（早期会错报 206 + 1 字节）
+                    if start >= size or start < 0 or end < start:
+                        self.send_response(416)
+                        self.send_header("Content-Range", f"bytes */{size}")
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+
+                    start = max(0, min(start, size - 1))
+                    end = max(start, min(end, size - 1))
+                    length = end - start + 1
+
+                    self.send_response(206)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Accept-Ranges", "bytes")
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                    self.send_header("Content-Length", str(length))
+                    self.send_header("Cache-Control", "no-store")
                     self.end_headers()
+                    if head_only:
+                        return
+                    with p.open("rb") as f:
+                        f.seek(start)
+                        remaining = length
+                        while remaining > 0:
+                            chunk = f.read(min(256 * 1024, remaining))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            remaining -= len(chunk)
                     return
-
-                start = max(0, min(start, size - 1))
-                end = max(start, min(end, size - 1))
-                length = end - start + 1
-
-                self.send_response(206)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                self.send_header("Content-Length", str(length))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                if head_only:
-                    return
-                with p.open("rb") as f:
-                    f.seek(start)
-                    remaining = length
-                    while remaining > 0:
-                        chunk = f.read(min(256 * 1024, remaining))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        remaining -= len(chunk)
-                return
 
             self.send_response(200)
             self.send_header("Content-Type", ctype)
@@ -2661,6 +2669,11 @@ class Api:
                 )
             except Exception as exc:
                 log(f"[窗口] 无法通知前端弹退出确认，直接退出：{exc}")
+                # ⚠️ 先复位再销毁：destroy() 自己吞异常，万一销毁失败（窗口被
+                #    别的线程占着 / 句柄异常），_exit_dialog_open 留在 True 会让
+                #    之后所有 close() 都在 `if self._exit_dialog_open: return`
+                #    处直接返回 —— 弹窗永远不会再派发，窗口彻底关不掉。
+                self._exit_dialog_open = False
                 self._exit_confirmed = True
                 self.destroy()
 
@@ -4001,6 +4014,16 @@ class Api:
                 elif p.parent.is_dir():
                     # 文件被删了：退化成打开所在文件夹，至少让用户看见现场
                     subprocess.Popen(["explorer", str(p.parent)])
+                    # 必须把「退化了」报给前端：以前照样 ok=True，用户点路径行
+                    # 看到的是所在目录、却没有任何「文件已不存在」的提示。
+                    log(f"[启动器] 文件不存在，已退化为打开所在目录：{p} -> {p.parent}")
+                    return {
+                        "ok": True,
+                        "degraded": True,
+                        "opened": str(p.parent),
+                        "message": "这个文件已经不存在了（可能被移动、删除，或已移进备份），"
+                                   "已为你打开它所在的文件夹",
+                    }
                 else:
                     return {"ok": False, "message": "文件及其所在文件夹都不存在"}
             else:

@@ -463,8 +463,17 @@ export async function launchProgram(
 }
 
 /** 在资源管理器里打开所在文件夹并选中该文件 */
-export async function revealInFolder(path: string): Promise<{ ok: boolean; message: string }> {
-  const r = await native.call<{ ok: boolean; message: string }>("reveal_in_folder", path);
+export interface RevealInFolderResult {
+  ok: boolean;
+  message: string;
+  /** 目标不存在、已退化成打开父目录（界面必须提示，不能当成正常成功） */
+  degraded?: boolean;
+  /** 实际打开的目录 */
+  opened?: string;
+}
+
+export async function revealInFolder(path: string): Promise<RevealInFolderResult> {
+  const r = await native.call<RevealInFolderResult>("reveal_in_folder", path);
   return r ?? { ok: false, message: "当前不在桌面环境，无法打开文件夹" };
 }
 
@@ -479,8 +488,17 @@ export async function revealInFolder(path: string): Promise<{ ok: boolean; messa
  * 点「文件夹卡片」必须用这个：用户要的是进到那个目录里去，
  * 不是回到它的上一层去选中它（那是"在文件夹中打开"的语义）。
  */
-export async function openFolder(path: string): Promise<{ ok: boolean; message: string }> {
-  const r = await native.call<{ ok: boolean; message: string }>("open_folder", path);
+export interface OpenFolderResult {
+  ok: boolean;
+  message: string;
+  /** 目标不存在、已退化成打开父目录（界面必须提示，不能当成正常成功） */
+  degraded?: boolean;
+  /** 实际打开的目录 */
+  opened?: string;
+}
+
+export async function openFolder(path: string): Promise<OpenFolderResult> {
+  const r = await native.call<OpenFolderResult>("open_folder", path);
   return r ?? { ok: false, message: "当前不在桌面环境，无法打开文件夹" };
 }
 

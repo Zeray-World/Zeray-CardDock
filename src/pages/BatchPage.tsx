@@ -122,6 +122,15 @@ export default function BatchPage() {
   const [progress, setProgress] = useState<CopyProgress | null>(null);
   /** 轮询定时器 */
   const pollRef = useRef(0);
+  /**
+   * 开始复制的**同步锁**（防快速双击 / 连点「开始复制」）。
+   *
+   * 为什么不能用 `running` state：`setRunning` 在 await checkDiskSpace 之后才调用，
+   * 且 state 更新是异步的 —— 两次点击都落在同一批渲染之前，第二次读到的还是
+   * 旧值 null，两路 batchCopyFolders 同时跑同一批目录，后端 `_claim_dst` 会生成
+   * `xxx (2)` 副本并重复登记待建卡片。用 ref 同步置位才能真正拦住。
+   */
+  const startLockRef = useRef(false);
 
   /** 首次加载读 store（localStorage 可能落后） */
   useEffect(() => {
@@ -166,13 +175,40 @@ export default function BatchPage() {
   };
 
   const openSource = (t: BatchTask) => {
-    void openFolder(t.sourceDir);
+    void openFolder(t.sourceDir).then((r) => {
+      if (!r.ok) {
+        toast({
+          title: "打不开这个目录",
+          description: r.message || t.sourceDir,
+          status: "error",
+          duration: 3600,
+          isClosable: true,
+        });
+      } else if (r.degraded) {
+        toast({
+          title: "这个目录已经不存在了",
+          description: r.message,
+          status: "warning",
+          duration: 4800,
+          isClosable: true,
+        });
+      }
+    });
   };
 
   /** 开始复制 */
   const start = async () => {
-    if (!queue.length || running) return;
+    if (!queue.length || running || startLockRef.current) return;
+    startLockRef.current = true;
+    try {
+      await runBatch();
+    } finally {
+      // 无论成功、失败还是中途抛异常都必须解锁，否则「开始复制」永久失效
+      startLockRef.current = false;
+    }
+  };
 
+  const runBatch = async () => {
     // 磁盘空间提前检查：等拷到一半才发现满，用户白等
     const need = totalBytes;
     if (need > 0) {

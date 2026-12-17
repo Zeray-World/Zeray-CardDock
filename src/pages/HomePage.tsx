@@ -1242,47 +1242,67 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     });
   };
 
-  const submitProgram = (value: ProgramFormValue) => {
+  const submitProgram = async (value: ProgramFormValue) => {
     if (!data || !activePage || !activeTab) return;
 
     if (programModal?.mode === "edit") {
       const target = programModal.item;
-      const next = patchTab(activeTab.id, (tab) => ({
-        ...tab,
-        items: tab.items.map((it) =>
-          it.id === target.id
-            ? {
-                ...it,
-                name: value.name,
-                path: value.path,
-                icon: value.icon || undefined,
-                badge: value.badge || undefined,
-                kind: value.kind,
-                // 编辑时只允许"从没复制 → 复制"，不回退：已经指向副本的卡片
-                // 如果改回 copied=false，展示的 originalPath 就和实际 path 对不上了
-                copied: it.copied || value.copied,
-                originalPath: value.originalPath ?? it.originalPath,
-                args: value.args,
-                workDir: value.workDir,
-                admin: value.admin,
-                /**
-                 * 用户在这个弹窗里改了图标 → 打「图标锁定」标记。
-                 *
-                 * 用户原话：「假设用户把一个 Dll 文件的图标改成了一个他喜欢的，
-                 * 那么后面刷新的时候不要把这个刷掉了」「用户一般改的时候就只改一个文件」。
-                 *
-                 * 所以：只有**用户显式换过图**才锁。没换过（还是原图标）就不锁，
-                 * 这样刷新还能继续帮他在系统图标变化时更新。
-                 * 注意要和「设置→图标管理」区分开：那是按后缀管一类，
-                 * 这里的 iconLocked 只管这一张。
-                 */
-                iconLocked:
-                  value.icon && value.icon !== it.icon ? true : it.iconLocked,
-              }
-            : it
-        ),
+      // ⚠️ 弹窗开着期间自动刷新可能删掉/移走这张卡，或切了分页。
+      //    以前按 activeTab + map(id) 改：找不到时 patchTab 仍然返回一份
+      //    「没改任何东西」的新对象，`if (next)` 为真 → 弹「已保存」，
+      //    实际卡片没变。改用最新数据按 id 重新定位，找不到就明确提示。
+      const latest = dataRef.current ?? data;
+      const freshOwner = findItemOwner(latest, target.id);
+      if (!freshOwner) {
+        setProgramModal(null);
+        toast({
+          title: "卡片已经不在了",
+          description: "这张卡片在编辑期间被删除或移动了，本次修改没有保存。",
+          status: "warning",
+          duration: 4200,
+          isClosable: true,
+        });
+        return;
+      }
+      const next = patchItemAt(latest, freshOwner, (it) => ({
+        ...it,
+        name: value.name,
+        path: value.path,
+        icon: value.icon || undefined,
+        badge: value.badge || undefined,
+        kind: value.kind,
+        // 编辑时只允许"从没复制 → 复制"，不回退：已经指向副本的卡片
+        // 如果改回 copied=false，展示的 originalPath 就和实际 path 对不上了
+        copied: it.copied || value.copied,
+        originalPath: value.originalPath ?? it.originalPath,
+        args: value.args,
+        workDir: value.workDir,
+        admin: value.admin,
+        /**
+         * 用户在这个弹窗里改了图标 → 打「图标锁定」标记。
+         *
+         * 用户原话：「假设用户把一个 Dll 文件的图标改成了一个他喜欢的，
+         * 那么后面刷新的时候不要把这个刷掉了」「用户一般改的时候就只改一个文件」。
+         *
+         * 所以：只有**用户显式换过图**才锁。没换过（还是原图标）就不锁，
+         * 这样刷新还能继续帮他在系统图标变化时更新。
+         * 注意要和「设置→图标管理」区分开：那是按后缀管一类，
+         * 这里的 iconLocked 只管这一张。
+         */
+        iconLocked:
+          value.icon && value.icon !== it.icon ? true : it.iconLocked,
       }));
-      if (next) void persist(next);
+      const saved = await persist(next);
+      if (!saved.ok) {
+        toast({
+          title: "修改没有保存",
+          description: `程序列表.json 写入失败（${saved.message || "原因未知"}），卡片仍是修改前的内容。`,
+          status: "error",
+          duration: 5200,
+          isClosable: true,
+        });
+        return;
+      }
       setProgramModal(null);
       toast({ title: "已保存", status: "success", duration: 1800, isClosable: true });
       return;
@@ -1397,6 +1417,18 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           });
           return;
         }
+        if (r.degraded) {
+          // 目录已经不存在了，后端退化成了打开父目录。必须明确告诉用户，
+          // 否则他只看到一个不相关的目录，完全不知道是卡片失效了。
+          toast({
+            title: "这个目录已经不存在了",
+            description: r.message,
+            status: "warning",
+            duration: 4800,
+            isClosable: true,
+          });
+          return;
+        }
         setRecent(pushRecent(item));
       } finally {
         setLaunchingId(null);
@@ -1502,6 +1534,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           duration: 3500,
           isClosable: true,
         });
+      } else if (r.degraded) {
+        toast({
+          title: "这个目录已经不存在了",
+          description: r.message,
+          status: "warning",
+          duration: 4800,
+          isClosable: true,
+        });
       }
       return;
     }
@@ -1523,6 +1563,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           duration: 3500,
           isClosable: true,
         });
+      } else if (r.degraded) {
+        toast({
+          title: "这个目录已经不存在了",
+          description: r.message,
+          status: "warning",
+          duration: 4800,
+          isClosable: true,
+        });
       }
       return;
     }
@@ -1535,6 +1583,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         description: r.message,
         status: "error",
         duration: 3500,
+        isClosable: true,
+      });
+    } else if (r.degraded) {
+      toast({
+        title: "这个文件已经不存在了",
+        description: r.message,
+        status: "warning",
+        duration: 4800,
         isClosable: true,
       });
     }
@@ -1562,7 +1618,6 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
    */
   const handleCopyIntoLibrary = async (item: LauncherItem) => {
     if (!data || !menuState) return;
-    const owner = menuState.owner;
     setMenuState(null);
 
     if (item.copied) {
@@ -1627,37 +1682,66 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       //    而副本白拷一份躺在 library 里没人引用。
       //
       //    现在改成在 patchTab 内部同时做两件事，保证改的是同一份新对象。
-      const patched = patchTab(
-        owner.tabId,
-        (tt) => {
-          // ① 卡片：path 换成副本
-          const items = tt.items.map((it) =>
-            it.id === item.id
-              ? {
-                  ...it,
-                  path: newRel,
-                  copied: true,
-                  originalPath: it.originalPath || srcPath,
-                }
-              : it
-          );
-          // ② 若这个分页绑了源目录，把原路径记进 ignored
-          //    （否则下次刷新按旧路径再补一张，变成两张卡）
-          //
-          // ⚠️ 必须判断 `tt.source`（**owner 所在的那个 tab**），不能判断
-          //    `activeTab.source`。从收藏区/搜索结果进入时，owner 指向的是
-          //    别的小分页，用当前 tab 判断会得到错误结论：
-          //    真正的那个分页没记 ignored → 刷新时按旧路径又补一张重复卡。
-          const source = tt.source?.dir
-            ? addIgnored(tt.source, [srcPath])
-            : tt.source;
-          return { ...tt, items, source };
-        },
-        owner.pageId
-      );
+      // ⚠️ 复制可能等几十秒，期间自动刷新可能删掉/移走这张卡。
+      //    必须用最新数据按 item.id 重新定位：owner 是打开菜单时算的下标，
+      //    过期后 patchTab 仍然会返回一份「看似成功」的新数据（它找不到目标
+      //    只是原样返回，并不返回 null），以前这里 `if (!patched) return` 拦不住，
+      //    结果弹「已复制进程序目录」但卡片实际没改，副本变成没人引用的孤儿。
+      const latest = dataRef.current ?? data;
+      const freshOwner = findItemOwner(latest, item.id);
+      if (!freshOwner) {
+        toast({
+          title: "卡片已经不在了",
+          description:
+            `「${item.name}」在复制期间被删除或移动了，副本已复制进程序目录但没有卡片引用它。` +
+            "可以重新添加一次，或到 library 里手动清理。",
+          status: "warning",
+          duration: 5200,
+          isClosable: true,
+        });
+        return;
+      }
+      const patched = patchItemAt(latest, freshOwner, (it) => ({
+        ...it,
+        path: newRel,
+        copied: true,
+        originalPath: it.originalPath || srcPath,
+      }));
+      // 若这个分页绑了源目录，把原路径记进 ignored（否则下次刷新按旧路径再补一张）
+      const pageOfPatched = patched.pages.find((p) => p.id === freshOwner.pageId);
+      const tabOfPatched = pageOfPatched?.tabs.find((t) => t.id === freshOwner.tabId);
+      const sourceForTab = tabOfPatched?.source;
+      const finalData: LauncherData = sourceForTab?.dir
+        ? {
+            ...patched,
+            pages: patched.pages.map((p) =>
+              p.id !== freshOwner.pageId
+                ? p
+                : {
+                    ...p,
+                    tabs: p.tabs.map((t) =>
+                      t.id !== freshOwner.tabId
+                        ? t
+                        : { ...t, source: addIgnored(sourceForTab, [srcPath]) }
+                    ),
+                  }
+            ),
+          }
+        : patched;
 
-      if (!patched) return;
-      await persist(patched);
+      const saved = await persist(finalData);
+      if (!saved.ok) {
+        toast({
+          title: "复制结果没能保存",
+          description:
+            `「${item.name}」的副本已经复制进程序目录，但程序列表.json 写入失败` +
+            `（${saved.message || "原因未知"}），卡片还指着原位置。请处理后再试。`,
+          status: "error",
+          duration: 6000,
+          isClosable: true,
+        });
+        return;
+      }
       toast({
         title: "已复制进程序目录",
         description:
@@ -2477,7 +2561,25 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         source: source ?? tab.source,
       }));
 
-      if (next) await persist(next);
+      if (next) {
+        // ⚠️ 必须看写盘结果：写盘失败（磁盘满 / 文件被占用 / 保护模式）时
+        //    卡片只在内存里，重启就没了。以前这里照样弹「已导入」，
+        //    用户以为已经加好，关掉程序再开发现全没了。
+        const saved = await persist(next);
+        if (!saved.ok) {
+          addProgress.finish(false, saved.message || "没能保存到程序列表");
+          toast({
+            title: "导入的内容没能保存",
+            description:
+              `程序列表.json 写入失败（${saved.message || "原因未知"}）。` +
+              `这次导入的 ${result.items.length} 张卡片只在本次运行有效，重启后会消失。`,
+            status: "error",
+            duration: 6000,
+            isClosable: true,
+          });
+          return;
+        }
+      }
 
       const bits: string[] = [];
       if (result.fileCards) bits.push(`${result.fileCards} 个文件`);
@@ -2995,10 +3097,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   /** 收藏 / 取消收藏：只改标记，卡片留在原地（用户明确要求"原来的位置不会变"） */
   const toggleFavoriteAt = (owner: ItemOwner) => {
     if (!data) return;
-    const cur = getItemAtSafe(data, owner);
+    // 菜单开着时自动刷新可能删掉/移动前面的卡，owner 的下标会过期；
+    // 有 itemId 就按 id 重新定位，别把收藏标记打到相邻的卡上。
+    const freshOwner = owner.itemId ? findItemOwner(data, owner.itemId) : owner;
+    if (!freshOwner) return;
+    const cur = getItemAtSafe(data, freshOwner);
     if (!cur) return;
     const willFav = !cur.favorite;
-    const next = patchItemAt(data, owner, (it) => ({
+    const next = patchItemAt(data, freshOwner, (it) => ({
       ...it,
       favorite: willFav ? true : undefined,
     }));
@@ -3029,12 +3135,30 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
   const handleMoveItem = (target: MoveTarget) => {
     if (!data || !moveTarget) return;
-    const item = getItemAtSafe(data, moveTarget.owner);
-    if (!item) return;
+    // 移动弹窗开着期间自动刷新可能删卡/移位；按 itemId 重新定位，
+    // 否则会把相邻的卡搬走（原卡不动）→ 出现重复/错位。
+    const latest = dataRef.current ?? data;
+    const freshOwner = findItemOwner(latest, moveTarget.item.id);
+    if (!freshOwner) {
+      setMoveTarget(null);
+      toast({
+        title: "卡片已经不在了",
+        description: "这张卡片在移动前被删除或移动了，本次没有改动。",
+        status: "warning",
+        duration: 3600,
+        isClosable: true,
+      });
+      return;
+    }
+    const item = getItemAtSafe(latest, freshOwner);
+    if (!item) {
+      setMoveTarget(null);
+      return;
+    }
 
     // 先在目标小分页里加一份，再把原位置那份删掉（同一个 patch 里做完，避免中途落盘出两张卡）
     const moved: LauncherItem = { ...item };
-    const withoutItem = patchItemAt(data, moveTarget.owner, () => null);
+    const withoutItem = patchItemAt(latest, freshOwner, () => null);
     const withItem: LauncherData = {
       ...withoutItem,
       pages: withoutItem.pages.map((p) =>
@@ -3052,7 +3176,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // ⚠️ 搬走的是自动卡片时，要给**原分页**记「删除记忆」。
     // 不记的话，原分页下次刷新会发现「目录里还有这个文件、但卡片里没有」
     // → 重新建一张加回来 → 同一文件出现两张卡，每次刷新继续积累。
-    const finalData = rememberSourceAfterMove(withItem, moveTarget.owner, item);
+    const finalData = rememberSourceAfterMove(withItem, freshOwner, item);
 
     void persist(finalData);
     setMoveTarget(null);
@@ -4240,6 +4364,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // 所以这类路径收敛成它的顶层目录；只要还有别的分页在用这个目录里的
     // **任何**文件，就退回成只删那一个，绝不误删别人的东西。
     const toRemove: string[] = [];
+    // ⚠️ 去重必须按 normalizeStoredPath 比较，不能按原字符串 includes：
+    //    同一份副本在卡片里可能写成 `library\Game` 和 `library/Game`（或大小写不同），
+    //    原字符串比较认不出来 → 同一个目录被加两次 → 第一次备份成功后第二次报
+    //    「源不存在」，界面弹「有副本没能清理掉」，用户以为没删干净。
+    const seenRemoval = new Set<string>();
+    const pushRemoval = (p: string) => {
+      const key = normalizeStoredPath(p);
+      if (seenRemoval.has(key)) return;
+      seenRemoval.add(key);
+      toRemove.push(p);
+    };
     for (const raw of pendingPaths) {
       const segs = normalizeStoredPath(raw).split("/").filter(Boolean);
       if (segs.length >= 3 && segs[0] === "library") {
@@ -4249,11 +4384,11 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         );
         if (!dirInUse) {
           const dirPath = raw.split(/[\\/]/).slice(0, 2).join("\\");
-          if (!toRemove.includes(dirPath)) toRemove.push(dirPath);
+          pushRemoval(dirPath);
           continue;
         }
       }
-      toRemove.push(raw);
+      pushRemoval(raw);
     }
 
     // 2) 先落盘（分页没了，卡片也不该再出现）

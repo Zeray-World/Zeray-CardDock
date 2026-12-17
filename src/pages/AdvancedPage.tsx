@@ -90,10 +90,22 @@ import { RefreshCw, RotateCcw, Plus, X } from "lucide-react";
  * ⚠️ 只清 `/user-thumbs/` 前缀的 —— 用户自己选的图标（/user-icons/）和
  *    exe 抽出来的图标不能动，那些文件不归这个缓存管。
  */
-async function stripThumbnailUrlsFromLaunchers(): Promise<number> {
+async function stripThumbnailUrlsFromLaunchers(): Promise<{
+  ok: boolean;
+  cleaned: number;
+  message: string;
+}> {
   try {
     const loaded = await loadLaunchers();
-    if (!loaded.healthy) return 0; // 保护模式：不写盘，别覆盖用户的坏文件
+    if (!loaded.healthy) {
+      // 保护模式：不写盘，别覆盖用户的坏文件
+      return {
+        ok: false,
+        cleaned: 0,
+        message:
+          "程序列表.json 当前处于保护模式（文件损坏），卡片里的缩略图链接没有清理，界面可能继续显示破图",
+      };
+    }
     const data = loaded.data;
     let n = 0;
     const next = {
@@ -112,10 +124,24 @@ async function stripThumbnailUrlsFromLaunchers(): Promise<number> {
         })),
       })),
     };
-    if (n > 0) await saveLaunchers(next);
-    return n;
-  } catch {
-    return 0;
+    if (n > 0) {
+      // ⚠️ 必须检查写盘结果：保存失败时卡片里的 /user-thumbs/ URL 还在，
+      //    缓存文件已经被删 → 整片破图且 useThumbnail 不会再生成，
+      //    以前这里不检查返回值，照样提示「已清理、会自动重建」。
+      const saved = await saveLaunchers(next);
+      if (!saved.ok) {
+        return {
+          ok: false,
+          cleaned: 0,
+          message:
+            `程序列表.json 写入失败（${saved.message || "原因未知"}），` +
+            `${n} 张卡片里的缩略图链接没有清掉，这些卡片可能继续显示破图`,
+        };
+      }
+    }
+    return { ok: true, cleaned: n, message: "" };
+  } catch (e) {
+    return { ok: false, cleaned: 0, message: String(e) };
   }
 }
 
@@ -1219,18 +1245,30 @@ export default function AdvancedPage() {
                       //      sync-engine 的「只补没图标的」逻辑也跳过它们。
                       //      结果是卡片整片破图且永远不自愈（实测过）。
                       clearThumbnailMemo();
-                      const cleaned = await stripThumbnailUrlsFromLaunchers();
-                      toast({
-                        title: "缩略图缓存已清理",
-                        description:
-                          `删掉 ${r.removed} 张，释放 ${Math.round(r.freed / 1024)} KB` +
-                          (cleaned > 0
-                            ? `。${cleaned} 张卡片的图标会在下次显示时自动重建`
-                            : ""),
-                        status: "success",
-                        duration: 3600,
-                        isClosable: true,
-                      });
+                      const strip = await stripThumbnailUrlsFromLaunchers();
+                      if (!strip.ok) {
+                        toast({
+                          title: "缓存已清理，但卡片图标没清掉",
+                          description:
+                            `删掉 ${r.removed} 张，释放 ${Math.round(r.freed / 1024)} KB。` +
+                            strip.message,
+                          status: "warning",
+                          duration: 6000,
+                          isClosable: true,
+                        });
+                      } else {
+                        toast({
+                          title: "缩略图缓存已清理",
+                          description:
+                            `删掉 ${r.removed} 张，释放 ${Math.round(r.freed / 1024)} KB` +
+                            (strip.cleaned > 0
+                              ? `。${strip.cleaned} 张卡片的图标会在下次显示时自动重建`
+                              : ""),
+                          status: "success",
+                          duration: 3600,
+                          isClosable: true,
+                        });
+                      }
                       setThumbCache({ dir: "", count: 0, bytes: 0 });
                     } else {
                       toast({
@@ -1287,6 +1325,14 @@ export default function AdvancedPage() {
                 description: r.message || item.dir,
                 status: "error",
                 duration: 3600,
+                isClosable: true,
+              });
+            } else if (r.degraded) {
+              toast({
+                title: "这个目录已经不存在了",
+                description: r.message,
+                status: "warning",
+                duration: 4800,
                 isClosable: true,
               });
             }
