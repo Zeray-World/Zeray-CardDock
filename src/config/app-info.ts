@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.6";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.7";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,25 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "1.1.7",
+    date: "2026-12-17",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "设置页补全图标 / 清理缓存后同步常驻首页的内存数据，避免旧快照把刚改好的程序列表覆盖回去。",
+          "目标分页或标签不存在时，待添加 / 导入的卡片不再静默丢失，并明确提示失败。",
+          "重定向弹窗按探测结果同步目录 / 文件形态，磁盘空间不足时正确拦截；旧探测结果不再覆盖新输入。",
+          "重定向落盘前按卡片 id 重新定位归属，弹窗打开期间卡片被移动或删除时不再误写或误报成功。",
+          "压缩备份还原不再跳过名为 backup.json 的原文件 / 目录，避免还原失败或内容丢失。",
+          "公告留空保存时恢复读取 公告.txt 默认内容，不再停在空白公告。",
+          "备份还原、窗口聚焦 / 点击卡片时重新计算失效路径，文件恢复后不再继续描红或拦截启动。",
+          "打包版「一键提权」直接以管理员身份启动程序自身，不再去找不存在的 main.py。",
+        ],
+      },
+    ],
+  },
   {
     version: "1.1.6",
     date: "2026-12-17",
