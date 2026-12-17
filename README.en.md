@@ -69,7 +69,7 @@ After the card is created:
 | Appearance | Theme color, wallpapers (image / video), fonts, liquid glass / frosted glass |
 | Advanced | How non-program files open, whether adding copies to the app folder, always-on-top, backup management |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
-| About | App name & origin info |
+| About | App name, author Zeray, blue clickable project link, current version (click version to open GitHub; click the arrow to compare with the previous release) |
 
 ### Copy once, use anywhere
 
