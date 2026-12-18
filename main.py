@@ -5665,6 +5665,30 @@ class Api:
                         p = Path(shortcut_info["target"])
                     except (KeyError, TypeError, ValueError):
                         pass
+                else:
+                    # ⚠️ 快捷方式展开失败（目标被删/移动，或 lnk 本身不是有效快捷方式）：
+                    #    必须按「目标不存在」报告。不能退回对 lnk 自身做 stat —— 那会得到
+                    #    exists=True + 约 1KB，与 paths_exist 判失效的口径相反，重定向弹窗
+                    #    还会把一个打不开的死链当成合法目标放行。
+                    tgt = str(shortcut_info.get("target") or "")
+                    try:
+                        tgt_path = Path(tgt) if tgt else p
+                    except (TypeError, ValueError):
+                        tgt_path = p
+                    return {
+                        "ok": True,
+                        "exists": False,
+                        "isDir": False,
+                        "bytes": 0,
+                        "partial": False,
+                        "name": tgt_path.name or p.name,
+                        "inLibrary": False,
+                        "path": str(tgt_path),
+                        "shortcut": bool(shortcut_info.get("is_shortcut")),
+                        "target": str(tgt_path),
+                        "linkMessage": link_message,
+                        "message": link_message or "快捷方式指向的目标不存在",
+                    }
 
             exists = p.exists()
             is_dir = p.is_dir() if exists else False

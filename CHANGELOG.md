@@ -29,6 +29,11 @@
 - **失效快捷方式卡刷新时体积取错**（`main.py` `path_stats`）：
   `.lnk` 目标已不存在时不再退回原 lnk 文件自身做 stat（会得到 exists=True + 约 1KB
   体积，与 `paths_exist` 判失效矛盾、误导按大小排序）；展开失败统一按不存在返回。
+- **失效快捷方式卡的路径探测结果矛盾**（`main.py` `path_info`，实测发现）：
+  展开失败（目标被删/移动，或 lnk 本身无效）时以前把原 lnk 当目标返回
+  `exists=True` + 约 1KB，和 `paths_exist` / `path_stats` 判「不存在」相反，
+  重定向弹窗还会放行一个打不开的死链做目标。现在统一按 `exists=False`、
+  `bytes=0` 返回，并带上 `linkMessage` 说明原因。
 
 ## [1.1.8] - 2026-12-17
 
