@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.8";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.9";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,21 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "1.1.9",
+    date: "2026-12-18",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "复制模式导入中途取消时不再把未复制的卡片按「已复制」写入列表，避免照提示删掉源目录后卡片全部失效。",
+          "引用型自动卡片重定向到其它文件后，旧路径会记入删除记忆，刷新不再长出一张重复的旧文件卡。",
+          "编辑卡片改了路径时同步重算目录 / 副本 / 容器等状态：文件夹卡改成程序后可以正常启动，已复制卡改走外部位不再被误标为副本。",
+          "刷新分页时失效快捷方式卡不再取到 .lnk 自身的体积，与失效描红判断保持一致。",
+        ],
+      },
+    ],
+  },
   {
     version: "1.1.8",
     date: "2026-12-17",

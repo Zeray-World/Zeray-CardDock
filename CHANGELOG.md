@@ -4,6 +4,32 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.9] - 2026-12-18
+
+### 修复
+
+- **复制模式导入中途取消会落盘未复制的卡片**（`src/lib/import-engine.ts`）：
+  建卡阶段（还没开始复制）点取消时，以前跳过复制阶段却照样把已建的卡片返回
+  `ok=true`，path 仍指向源目录、copied 未置位，界面还提示「已复制进程序目录（原目录
+  可以删了）」。用户照提示删掉源目录后卡片全部失效，library 里没有副本。
+  现在复制模式在建卡阶段取消 = 直接返回「已取消、0 张卡」，一张也不落盘；
+  进入复制阶段后也不再中途取消（文件已真拷进 library，中途停会留下孤儿副本）。
+- **重定向引用型自动卡片后旧文件刷新复活**（`src/pages/HomePage.tsx` `applyRedirect`）：
+  非复制卡重定向到另一个文件时走的是短路分支，以前漏了把旧路径记进
+  该分页 `source.ignored`，下次刷新发现旧文件仍在源目录又没有卡片 → 补出一张重复的
+  旧文件卡。现在与实际复制分支（`finishRedirect`）口径一致，重定向时同步记删除记忆。
+- **编辑卡片改路径后派生字段不同步**（`src/pages/HomePage.tsx` `submitProgram`）：
+  以前只覆盖 path/name/kind。现在路径变化时按探测结果重算 isDir / kind / icon，
+  并清掉 copied / originalPath / containerPath：
+  - 文件夹卡改指向 exe 后：isDir 清空、图标不再用内置文件夹、点一下真正启动程序
+    （以前 isDir 仍为 true → 打开所在文件夹）；
+  - 已复制卡改指向库外文件后：copied 清空，菜单恢复「复制进程序目录」，删卡不再
+    遗留旧的 library 孤儿副本；
+  - containerPath 不再指着旧副本根目录。
+- **失效快捷方式卡刷新时体积取错**（`main.py` `path_stats`）：
+  `.lnk` 目标已不存在时不再退回原 lnk 文件自身做 stat（会得到 exists=True + 约 1KB
+  体积，与 `paths_exist` 判失效矛盾、误导按大小排序）；展开失败统一按不存在返回。
+
 ## [1.1.8] - 2026-12-17
 
 ### 修复

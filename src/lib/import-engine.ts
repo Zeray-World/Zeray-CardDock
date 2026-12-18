@@ -352,6 +352,24 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
     await yieldToUI();
   }
 
+  // ⚠️ 复制模式在建卡阶段被取消：此时**一个文件都还没复制**（复制阶段在下面）。
+  //    以前这里继续往下走，跳过复制阶段却把已建的卡片原样返回（ok=true）——
+  //    卡片存的是源目录绝对路径、copied 未置位，界面还提示「已复制进程序目录
+  //    （原目录可以删了）」。用户照提示删掉源目录，卡片全部失效且 library 里
+  //    没有副本（实测路径可复现）。所以复制模式在建卡阶段取消 = 什么都没发生：
+  //    直接返回「已取消、0 张卡」，一张也不落盘。
+  if (copyIntoLibrary && cancelled) {
+    return {
+      ...base,
+      ok: false,
+      items: [],
+      cancelled: true,
+      fileCards: 0,
+      dirCards: 0,
+      message: "已取消",
+    };
+  }
+
   // ══════════════════════════════════════════════════════════════
   // 复制模式：把每个文件拷进 library，卡片 path 改成副本相对路径
   //
@@ -484,11 +502,11 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
       ? await mapDirsToLibrary(copyBase, dirPaths, foldersRootRel)
       : { ok: false, items: {}, message: "" };
 
+    // ⚠️ 进入复制阶段后不再响应取消：文件已经真拷进 library 了（上面的整目录
+    //    复制也已完成），此时中途 break 会把剩下的目录卡丢掉，而磁盘上的副本
+    //    已经落地 → 变成没有卡片引用的孤儿目录。取消只在「还没复制任何东西」
+    //    的建卡阶段生效（见上面 copyIntoLibrary && cancelled 的提前返回）。
     for (const card of dirItems) {
-      if (shouldCancel?.()) {
-        cancelled = true;
-        break;
-      }
       const hit = mapped.items[card.path];
       if (hit?.ok && hit.rel) {
         // 第 1 步已经把它铺好了：只换指向，一个字节都不拷

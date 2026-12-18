@@ -6088,9 +6088,20 @@ class Api:
                 if p is None:
                     continue
                 if p.suffix.lower() == ".lnk":
-                    real = _unwrap_shortcut(p, want="any")
-                    if real is not None:
-                        p = Path(real)
+                    # ⚠️ 不能用 `_unwrap_shortcut`：它在快捷方式展开失败（目标被删/
+                    #    移动，即死链）时会把**原 .lnk 自己**返回，于是下面 reflect
+                    #    会去 stat 那个 1KB 的 lnk 文件，报 exists=True + lnk 自身
+                    #    体积。而 paths_exist / path_info 对同一张死链卡判的是
+                    #    「目标不存在」→ 两套口径互相矛盾：刷新会把死链卡的体积
+                    #    刷成 lnk 大小（按大小排序跟着错），界面上一边标红一边有体积。
+                    #    这里显式只认展开成功的目标；展开不出来就让它走「不存在」。
+                    info = _shortcut_expand(p)
+                    if not info.get("ok"):
+                        continue
+                    try:
+                        p = Path(info["target"])
+                    except (KeyError, TypeError, ValueError):
+                        continue
                 pairs.append((raw, str(p)))
 
             resolved = [abs_s for _, abs_s in pairs]

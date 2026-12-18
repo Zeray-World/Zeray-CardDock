@@ -1293,34 +1293,97 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         });
         return;
       }
-      const next = patchItemAt(latest, freshOwner, (it) => ({
-        ...it,
-        name: value.name,
-        path: value.path,
-        icon: value.icon || undefined,
-        badge: value.badge || undefined,
-        kind: value.kind,
-        // 编辑时只允许"从没复制 → 复制"，不回退：已经指向副本的卡片
-        // 如果改回 copied=false，展示的 originalPath 就和实际 path 对不上了
-        copied: it.copied || value.copied,
-        originalPath: value.originalPath ?? it.originalPath,
-        args: value.args,
-        workDir: value.workDir,
-        admin: value.admin,
-        /**
-         * 用户在这个弹窗里改了图标 → 打「图标锁定」标记。
-         *
-         * 用户原话：「假设用户把一个 Dll 文件的图标改成了一个他喜欢的，
-         * 那么后面刷新的时候不要把这个刷掉了」「用户一般改的时候就只改一个文件」。
-         *
-         * 所以：只有**用户显式换过图**才锁。没换过（还是原图标）就不锁，
-         * 这样刷新还能继续帮他在系统图标变化时更新。
-         * 注意要和「设置→图标管理」区分开：那是按后缀管一类，
-         * 这里的 iconLocked 只管这一张。
-         */
-        iconLocked:
-          value.icon && value.icon !== it.icon ? true : it.iconLocked,
-      }));
+      // ⚠️ 「编辑」也可能把路径改到另一个文件/目录。改了路径就必须同步重算派生字段，
+      //    以前只覆盖 path/name/kind，留下三处不一致（实测路径）：
+      //      · 文件夹卡（isDir:true + preset:folder）改指向 exe → isDir 还是 true，
+      //        isDirectoryItem() 判真，点一下走 openFolder 打开所在文件夹而不是启动程序；
+      //      · 已复制卡（copied:true，path 在 library\）改指向库外文件 → copied 还是 true，
+      //        菜单里「复制进程序目录」被隐藏、删卡时也不再清理旧副本（旧副本变孤儿）；
+      //      · containerPath 还指着旧副本根目录，点路径行会打开无关目录。
+      //    所以路径变化时按探测结果重算 isDir/kind/icon，并清掉 copied/originalPath/containerPath。
+      const curSnapshot = getItemAtSafe(latest, freshOwner);
+      const pathChanged =
+        !!curSnapshot &&
+        normalizeStoredPath(value.path) !== normalizeStoredPath(curSnapshot.path);
+      let probedIsDir = false;
+      if (pathChanged) {
+        try {
+          const info = await getPathInfo(value.path);
+          if (info.ok && info.exists) probedIsDir = info.isDir === true;
+        } catch {
+          probedIsDir = false;
+        }
+      }
+      const next = patchItemAt(latest, freshOwner, (it) => {
+        const iconChangedByUser = !!value.icon && value.icon !== it.icon;
+        if (!pathChanged) {
+          return {
+            ...it,
+            name: value.name,
+            path: value.path,
+            icon: value.icon || undefined,
+            badge: value.badge || undefined,
+            kind: value.kind,
+            // 编辑时只允许"从没复制 → 复制"，不回退：已经指向副本的卡片
+            // 如果改回 copied=false，展示的 originalPath 就和实际 path 对不上了
+            copied: it.copied || value.copied,
+            originalPath: value.originalPath ?? it.originalPath,
+            args: value.args,
+            workDir: value.workDir,
+            admin: value.admin,
+            /**
+             * 用户在这个弹窗里改了图标 → 打「图标锁定」标记。
+             *
+             * 用户原话：「假设用户把一个 Dll 文件的图标改成了一个他喜欢的，
+             * 那么后面刷新的时候不要把这个刷掉了」「用户一般改的时候就只改一个文件」。
+             *
+             * 所以：只有**用户显式换过图**才锁。没换过（还是原图标）就不锁，
+             * 这样刷新还能继续帮他在系统图标变化时更新。
+             * 注意要和「设置→图标管理」区分开：那是按后缀管一类，
+             * 这里的 iconLocked 只管这一张。
+             */
+            iconLocked: iconChangedByUser ? true : it.iconLocked,
+          };
+        }
+
+        // 路径已变：按新路径的形态重算图标 / 类型 / 是否目录
+        let nextIcon: string | undefined;
+        if (probedIsDir) {
+          // 指向目录：必须是文件夹卡（kind=file + isDir=true），默认用内置文件夹图标
+          nextIcon =
+            iconChangedByUser && value.icon && value.icon !== "preset:folder"
+              ? value.icon
+              : "preset:folder";
+        } else if (it.isDir && !iconChangedByUser) {
+          // 文件夹卡改成文件：旧的内置文件夹图标不能留着，清掉让缩略图/抽图标接管；
+          // 用户自己设过的自定义图片仍保留
+          nextIcon =
+            value.icon && value.icon !== "preset:folder" ? value.icon : undefined;
+        } else {
+          nextIcon = value.icon || undefined;
+        }
+        return {
+          ...it,
+          name: value.name,
+          path: value.path,
+          icon: nextIcon,
+          badge: value.badge || undefined,
+          kind: probedIsDir ? "file" : value.kind,
+          // 换了路径就不再是"程序目录里的副本"：清掉旧的副本标记与旧路径信息
+          copied: undefined,
+          originalPath: undefined,
+          isDir: probedIsDir ? true : undefined,
+          containerPath: undefined,
+          args: value.args,
+          workDir: value.workDir,
+          admin: value.admin,
+          iconLocked: iconChangedByUser
+            ? true
+            : nextIcon === undefined && it.isDir
+              ? undefined
+              : it.iconLocked,
+        };
+      });
       const saved = await persist(next);
       if (!saved.ok) {
         // persist 已经先 setData(next) 做了乐观更新；写盘失败必须回滚内存，
@@ -3435,7 +3498,35 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           isDir: undefined,
           containerPath: undefined,
         }));
-        const saved = await persist(next);
+        // ⚠️ 旧路径必须记进这个分页的删除记忆（和 finishRedirect 同一个道理）：
+        //    分页绑了源目录时，被重定向掉的很可能是一张自动导入卡（引用卡就是
+        //    copied 未置位的，正好走这条分支）。卡片 path 改走了，旧文件还在源目录里
+        //    → 下次刷新发现「目录里有旧文件、卡片里没有」→ 又补一张旧文件的卡，
+        //    用户看到改好的卡旁边凭空多出一张重复卡。这条短路分支以前漏了这步。
+        const pageOfNext = next.pages.find((p) => p.id === freshOwner.pageId);
+        const tabOfNext = pageOfNext?.tabs.find((t) => t.id === freshOwner.tabId);
+        const sourceToForget = tabOfNext?.source;
+        let finalData = next;
+        if (
+          sourceToForget?.dir &&
+          normalizeStoredPath(oldPath) !== normalizeStoredPath(wantNew)
+        ) {
+          const forgotten = addIgnored(sourceToForget, [oldPath]);
+          finalData = {
+            ...next,
+            pages: next.pages.map((p) =>
+              p.id !== freshOwner.pageId
+                ? p
+                : {
+                    ...p,
+                    tabs: p.tabs.map((t) =>
+                      t.id !== freshOwner.tabId ? t : { ...t, source: forgotten }
+                    ),
+                  }
+            ),
+          };
+        }
+        const saved = await persist(finalData);
         if (!saved.ok) {
           // 写盘失败绝不能提示「已重定向」：回滚内存并保留弹窗显示错误，卡片按原样保留
           setData(latest);
