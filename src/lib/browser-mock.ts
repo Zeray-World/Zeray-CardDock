@@ -7,7 +7,7 @@
 
 import { mockIPC } from "@tauri-apps/api/mocks";
 import { MAGIC_EMPTY, shouldReturnMagic } from "./magic-empty";
-import { hasNative, loadAppData, saveAppData, dataStatus } from "./native-bridge";
+import { hasNative, loadAppData, saveAppData, dataStatus, isDesktopShell } from "./native-bridge";
 
 if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
   const memStore = new Map<string, unknown>();
@@ -208,11 +208,17 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
     if (hydration) return hydration;
     hydration = (async () => {
       let fromFile: Record<string, unknown> | null = null;
+      let fileExists = false;
+      let statusKnown = false;
       // ① 先问后端：这个文件是不是坏了？（区分「没有文件」和「文件坏了」）
       //    拿不到接口（浏览器调试）就按"没文件"处理，行为不变。
       try {
         const st = await dataStatus(SETTINGS_KIND);
-        if (st.exists && !st.healthy) {
+        if (st) {
+          statusKnown = true;
+          fileExists = !!st.exists;
+        }
+        if (st && st.exists && !st.healthy) {
           settingsReadOnly = true;
           settingsProblem = st.message || "设置.json 读取失败";
           console.warn(
@@ -248,6 +254,18 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
           /* 缓存写失败（超配额等）不影响文件里的真数据 */
         }
         return;
+      }
+
+      // ⚠️ 与 loadLaunchers 同一类冷启动竞态：桌面外壳里后端未就绪 / 读取失败
+      //    （返回空）时，不能把「旧 localStorage 缓存」当成首次迁移整份写进
+      //    设置.json，否则会用旧缓存覆盖用户的主题 / 壁纸等真实设置。
+      //    浏览器调试没有桌面外壳，isDesktopShell() 为 false，保持原行为。
+      if (isDesktopShell() && (fileExists || !statusKnown)) {
+        settingsReadOnly = true;
+        settingsProblem =
+          settingsProblem ||
+          "未能从桌面后端读取 设置.json（后端尚未就绪或读取失败），本次处于只读保护模式";
+        console.warn(`[设置] ${settingsProblem}`);
       }
 
       settingsHydrated = true;

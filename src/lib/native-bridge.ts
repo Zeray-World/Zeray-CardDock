@@ -95,6 +95,35 @@ function hasPywebviewShell(): boolean {
 }
 
 /**
+ * 是否处于 WebView2 宿主里（pywebview 在 Windows 上就是用 WebView2 承载页面）。
+ *
+ * 为什么需要单独判断：pywebview 的注入顺序是「页面加载完成 → NavigationCompleted
+ * → 起线程执行 api.js / finish.js 才出现 window.pywebview」。而前端 bundle 在
+ * 缓存命中时可能在这之前就跑完了 React 首屏 effect，此时连 `window.pywebview`
+ * 这个外壳都还不存在。
+ *
+ * 以前 getApiReady() 只看 hasPywebviewShell()，外壳不在就当成「浏览器调试」立刻
+ * 返回 null —— 实测后果（用户反馈「启动第二次突然出现一堆测试卡片」）：
+ *   第二次启动资源走缓存、JS 跑得更早 → 抢在注入之前调 load_app_data → 立刻
+ *   返回 null → loadLaunchers 回落到 localStorage 里的旧镜像（以前测试留下的
+ *   4 张垃圾卡），界面显示一堆无关卡片；更危险的是此时 healthy 仍为 true，
+ *   只要用户随便点一下（切标签/收藏）就会把这堆垃圾整份写回 程序列表.json。
+ *
+ * WebView2 的 `window.chrome.webview` 由宿主在页面脚本执行前就注入，即使在
+ * `window.pywebview` 还没出现时也能可靠判断「这是桌面外壳，不是普通浏览器」。
+ */
+function hasWebView2Host(): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as { chrome?: { webview?: unknown } };
+  return !!w.chrome?.webview;
+}
+
+/** 是否运行在桌面外壳里（pywebview 对象已出现，或 WebView2 宿主已存在但 api 还没注入） */
+export function isDesktopShell(): boolean {
+  return hasPywebviewShell() || hasWebView2Host();
+}
+
+/**
  * 取「已就绪」的 api：
  * - 方法已注入 → 直接用
  * - 浏览器调试（压根没有 pywebview 外壳）→ 立刻返回 null，不制造无谓等待
@@ -119,9 +148,11 @@ let pendingNativeWait: Promise<NativeApi | null> | null = null;
 async function getApiReady(): Promise<NativeApi | null> {
   const direct = getApi();
   if (hasApiMethods(direct)) return direct;
-  if (!hasPywebviewShell()) return null;
+  // ⚠️ 不能只认 window.pywebview：WebView2 宿主里的 api 注入晚于页面首次执行，
+  //    外壳还没出现 ≠ 浏览器调试。只要在 WebView2 宿主里就必须等 pywebviewready。
+  if (!hasPywebviewShell() && !hasWebView2Host()) return null;
   if (!pendingNativeWait) {
-    const p = getNativeApi(3000).then((api) => (api as NativeApi | null) ?? null);
+    const p = getNativeApi(5000).then((api) => (api as NativeApi | null) ?? null);
     pendingNativeWait = p;
     // 等完之后清空，让「后端后来才起来」的场景还能重新尝试。
     // ⚠️ 必须比对 `pendingNativeWait === p`：如果这期间已经有新的等待被创建，

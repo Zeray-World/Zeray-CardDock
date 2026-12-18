@@ -16,7 +16,7 @@
  *    少一个字段、写坏一个数组都是真实会发生的事，不能因此白屏。
  */
 
-import { loadAppData, saveAppData, dataStatus } from "@/lib/native-bridge";
+import { loadAppData, saveAppData, dataStatus, isDesktopShell } from "@/lib/native-bridge";
 import { store } from "@/lib/store";
 
 export interface LauncherItem {
@@ -589,6 +589,8 @@ export async function loadLaunchers(): Promise<LoadLaunchersResult> {
   let healthy = true;
   let problem = "";
   let quarantinePath = "";
+  let fileExists = false;
+  let statusKnown = false;
   try {
     const st = await dataStatus("launchers");
     // ⚠️ 不能写成 `st.ok && st.exists && !st.healthy`。
@@ -598,7 +600,11 @@ export async function loadLaunchers(): Promise<LoadLaunchersResult> {
     //    把 ok:false 当成"询问失败、按健康处理"，就会出现：
     //      文件被占用 → 读不到 → 回落镜像/默认 → 用户随便点一下 → 覆盖真文件。
     //    判据应该是「文件确实存在，且后端说它不健康」，与 ok 无关。
-    if (st.exists && !st.healthy) {
+    if (st) {
+      statusKnown = true;
+      fileExists = !!st.exists;
+    }
+    if (st && st.exists && !st.healthy) {
       healthy = false;
       problem = st.message || "程序列表.json 读取失败";
       quarantinePath = st.quarantinePath || "";
@@ -610,8 +616,17 @@ export async function loadLaunchers(): Promise<LoadLaunchersResult> {
   const text = await loadAppData("launchers");
   if (text && text.trim()) {
     try {
+      const data = normalizeLauncherData(JSON.parse(text));
+      // 读到权威文件后顺手刷新 localStorage 镜像：
+      // 镜像以前只在「保存」时才更新，长期不操作会一直留着历史测试 / 旧版本残留数据，
+      // 一旦哪里回落到镜像，就会冒出一堆和当前文件无关的旧卡片（用户实测踩过）。
+      try {
+        localStorage.setItem(LS_KEY, JSON.stringify(data));
+      } catch {
+        /* 镜像写失败不影响本次加载 */
+      }
       return {
-        data: normalizeLauncherData(JSON.parse(text)),
+        data,
         healthy,
         problem,
         quarantinePath,
@@ -622,6 +637,20 @@ export async function loadLaunchers(): Promise<LoadLaunchersResult> {
       healthy = false;
       problem = problem || "程序列表.json 解析失败";
     }
+  }
+
+  // ⚠️ 桌面外壳里「文件存在（或状态都问不到）却拿不到内容」= 后端未就绪 / 读取失败，
+  //    绝不能当成「没有文件」并继续把旧镜像当健康数据用：
+  //    以前冷启动抢跑时就是这里回落到了 localStorage 里的旧测试卡片，界面看起来正常，
+  //    实际 healthy=true —— 用户随便操作一下就会把旧镜像整份写回 程序列表.json。
+  //    现在统一进只读保护模式（仍展示镜像兜底，但禁止写盘）。
+  //    浏览器调试没有桌面外壳，isDesktopShell() 为 false，保持原有回退行为。
+  if (healthy && isDesktopShell() && (fileExists || !statusKnown)) {
+    healthy = false;
+    problem =
+      problem ||
+      "未能从桌面后端读取 程序列表.json（后端尚未就绪或读取失败），本次处于只读保护模式";
+    console.warn(`[启动器] ${problem}`);
   }
 
   return {

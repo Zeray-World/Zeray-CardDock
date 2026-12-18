@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.9";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.10";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,20 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "1.1.10",
+    date: "2026-12-18",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "修复第二次启动更快时前端抢在桌面桥注入完成前读取数据、界面冒出 localStorage 旧测试卡片的问题；现在会等桌面桥就绪再读 程序列表.json。",
+          "读取 程序列表.json / 设置.json 失败时不再把旧 localStorage 缓存当作健康数据并允许写回，而是进入只读保护，避免旧缓存覆盖真实配置。",
+          "成功读取 程序列表.json 后同步刷新 localStorage 镜像，清掉历史残留的旧卡片数据。",
+        ],
+      },
+    ],
+  },
   {
     version: "1.1.9",
     date: "2026-12-18",

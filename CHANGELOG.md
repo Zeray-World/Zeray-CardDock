@@ -4,6 +4,29 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.10] - 2026-12-18
+
+### 修复
+
+- **启动时前端抢跑，回落到 localStorage 里的旧测试卡片**（`src/lib/native-bridge.ts`、
+  `src/lib/launchers.ts`，用户实测发现）：
+  pywebview 在 WebView2 里要等页面加载完成（`NavigationCompleted`）后才起线程注入
+  `window.pywebview`；第二次启动资源走缓存、前端脚本执行更早，`getApiReady()` 看到
+  `window.pywebview` 尚未出现就直接当成「浏览器调试」返回 null，`load_app_data` 立刻
+  返回空 → `loadLaunchers()` 回落到 localStorage 镜像（历史测试留下的 4 张垃圾卡：
+  `b` / `inner` / `demo_app`），界面突然出现一堆与当前文件无关的卡片。
+  更危险的是此时 `healthy` 仍为 true，用户随便切标签或收藏一下就会把这堆旧卡片
+  整份写回真实的 `程序列表.json`。
+  现在检测 WebView2 宿主（`window.chrome.webview`，它在页面脚本执行前就存在），
+  只要在桌面外壳里就等待 `pywebviewready` / api 方法注入（最长 5 秒），不再提前
+  回退；纯浏览器调试（没有 WebView2 宿主）仍立即返回 null，行为不变。
+- **桌面端读取数据失败时误把旧 localStorage 缓存当健康数据并允许写盘**
+  （`src/lib/launchers.ts`、`src/lib/browser-mock.ts`）：
+  即使桥接真的超时/失败，只要文件存在（或健康状态都问不到），也进入只读保护，
+  不再把旧镜像/旧设置缓存当成「首次迁移」覆盖 `程序列表.json` / `设置.json`。
+- **localStorage 镜像长期不刷新**（`src/lib/launchers.ts`）：
+  读到权威 `程序列表.json` 后同步刷新镜像，历史残留的旧测试卡片不再留在本地存储里。
+
 ## [1.1.9] - 2026-12-18
 
 ### 修复
