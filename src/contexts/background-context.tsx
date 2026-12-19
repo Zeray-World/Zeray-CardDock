@@ -3,10 +3,25 @@
 import { createContext, useContext, useState, ReactNode, useEffect, useRef, useCallback, useMemo } from "react";
 import { useColorMode } from "@chakra-ui/react";
 import { store } from "@/lib/store";
-import { native } from "@/lib/native-bridge";
-import { isValidHexColor, normalizeHexColor } from "@/lib/color-utils";
+import { native, deleteBackgroundAsset } from "@/lib/native-bridge";
+import {
+  type TimeBgBoundaries,
+  type TimeBgGroup,
+  type TimePeriodKey,
+  DEFAULT_TIME_BG_BOUNDARIES,
+  TIME_PERIOD_KEYS,
+  collectTimeBgVideoPaths,
+  createEmptyTimeBgVideos,
+  createTimeBgGroupId,
+  isTimeBgBoundariesOrdered,
+  isTimeBgGroupComplete,
+  minutesToTimeString,
+  parseTimeToMinutes,
+  sanitizeTimeBgBoundaries,
+  sanitizeTimeBgGroups,
+} from "@/lib/time-background";
 
-type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "mr";
+type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "time";
 
 interface PresetBackground {
   id: number;
@@ -32,13 +47,17 @@ type IslandGlassMode = "real" | "frosted";
  */
 export type GlassStyle = "off" | "liquid" | "frost";
 
-type MrColorMode = "theme" | "custom";
-
 interface BackgroundContextType {
   backgroundMode: BackgroundMode;
   customBgImages: string[];
   activeBgIndex: number;
   dynamicBgVideo: string | null;
+  /** 时间变换壁纸：分组列表（默认空） */
+  timeBgGroups: TimeBgGroup[];
+  /** 时间变换壁纸：当前选中的分组 id（为空时自动取第一个完整分组） */
+  timeBgActiveGroupId: string | null;
+  /** 时间变换壁纸：时间段边界（每个时间段的开始时间 HH:MM） */
+  timeBgBoundaries: TimeBgBoundaries;
   /** 玻璃质感三选一 */
   glassStyle: GlassStyle;
   /** 是否启用任意玻璃质感（由 glassStyle 派生，保留旧字段以兼容既有调用方） */
@@ -51,14 +70,21 @@ interface BackgroundContextType {
   presetBackgrounds: PresetBackground[];
   carouselEnabled: boolean;
   jellyBounceEnabled: boolean;
-  mrColorMode: MrColorMode;
-  mrCustomColor: string;
   setBackgroundMode: (mode: BackgroundMode) => void;
   setCustomBgImages: (images: string[]) => void;
   addCustomBgImage: (image: string) => boolean;
   removeCustomBgImage: (index: number) => void;
   setActiveBgIndex: (index: number) => void;
   setDynamicBgVideo: (video: string | null) => void;
+  /** 新增一个空分组（名称为空，需用户填写），返回新分组 id */
+  addTimeBgGroup: () => string;
+  renameTimeBgGroup: (id: string, name: string) => void;
+  setTimeBgGroupVideo: (id: string, period: TimePeriodKey, video: string) => void;
+  removeTimeBgGroupVideo: (id: string, period: TimePeriodKey) => void;
+  deleteTimeBgGroup: (id: string) => void;
+  setTimeBgActiveGroupId: (id: string | null) => void;
+  /** 微调某个时间段的开始时间；顺序不合法（需 早晨<中午<下午<晚上）时拒绝并返回 false */
+  setTimeBgBoundary: (period: TimePeriodKey, value: string) => boolean;
   setGlassStyle: (style: GlassStyle) => void;
   setLiquidGlassEnabled: (enabled: boolean) => void;
   setLiquidGlassBlur: (blur: number) => void;
@@ -68,8 +94,6 @@ interface BackgroundContextType {
   setActivePresetIndex: (index: number) => void;
   setCarouselEnabled: (enabled: boolean) => void;
   setJellyBounceEnabled: (enabled: boolean) => void;
-  setMrColorMode: (mode: MrColorMode) => void;
-  setMrCustomColor: (color: string) => void;
 }
 
 const BackgroundContext = createContext<BackgroundContextType>({
@@ -77,6 +101,9 @@ const BackgroundContext = createContext<BackgroundContextType>({
   customBgImages: [],
   activeBgIndex: 0,
   dynamicBgVideo: null,
+  timeBgGroups: [],
+  timeBgActiveGroupId: null,
+  timeBgBoundaries: { ...DEFAULT_TIME_BG_BOUNDARIES },
   glassStyle: "off",
   liquidGlassEnabled: false,
   liquidGlassBlur: 10,
@@ -87,14 +114,19 @@ const BackgroundContext = createContext<BackgroundContextType>({
   presetBackgrounds: PRESET_BACKGROUNDS,
   carouselEnabled: false,
   jellyBounceEnabled: false,
-  mrColorMode: "theme",
-  mrCustomColor: "#FF214F",
   setBackgroundMode: () => {},
   setCustomBgImages: () => {},
   addCustomBgImage: () => false,
   removeCustomBgImage: () => {},
   setActiveBgIndex: () => {},
   setDynamicBgVideo: () => {},
+  addTimeBgGroup: () => "",
+  renameTimeBgGroup: () => {},
+  setTimeBgGroupVideo: () => {},
+  removeTimeBgGroupVideo: () => {},
+  deleteTimeBgGroup: () => {},
+  setTimeBgActiveGroupId: () => {},
+  setTimeBgBoundary: () => false,
   setGlassStyle: () => {},
   setLiquidGlassEnabled: () => {},
   setLiquidGlassBlur: () => {},
@@ -104,8 +136,6 @@ const BackgroundContext = createContext<BackgroundContextType>({
   setActivePresetIndex: () => {},
   setCarouselEnabled: () => {},
   setJellyBounceEnabled: () => {},
-  setMrColorMode: () => {},
-  setMrCustomColor: () => {},
 });
 
 export function useBackground() {
@@ -130,8 +160,14 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [activePresetIndex, setActivePresetIndex] = useState(0);
   const [carouselEnabled, setCarouselEnabled] = useState(false);
   const [jellyBounceEnabled, setJellyBounceEnabled] = useState(false);
-  const [mrColorMode, setMrColorModeState] = useState<MrColorMode>("theme");
-  const [mrCustomColor, setMrCustomColorState] = useState<string>("#FF214F");
+  const [timeBgGroups, setTimeBgGroups] = useState<TimeBgGroup[]>([]);
+  const [timeBgActiveGroupId, setTimeBgActiveGroupIdState] = useState<string | null>(null);
+  const [timeBgBoundaries, setTimeBgBoundaries] = useState<TimeBgBoundaries>({ ...DEFAULT_TIME_BG_BOUNDARIES });
+  // 同步镜像：事件回调里需要读「最新」的分组/动态视频，避免闭包拿到旧值
+  const timeBgGroupsRef = useRef<TimeBgGroup[]>([]);
+  const timeBgActiveGroupIdRef = useRef<string | null>(null);
+  const timeBgBoundariesRef = useRef<TimeBgBoundaries>({ ...DEFAULT_TIME_BG_BOUNDARIES });
+  const dynamicBgVideoRef = useRef<string | null>(null);
 
   const { colorMode } = useColorMode();
 
@@ -158,7 +194,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     async function loadSettings() {
       try {
         // 批量读取所有设置，减少 store IO 调用次数
-        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, savedMrColorMode, savedMrCustomColor, hasLaunched, savedIslandGlassMode, savedGlassStyle] =
+        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw] =
           await Promise.all([
             store.get<string>("background-mode"),
             store.get<string[]>("custom-bg-images"),
@@ -171,23 +207,33 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             store.get<number>("active-preset-index"),
             store.get<boolean>("carousel-enabled"),
             store.get<boolean>("jelly-bounce-enabled"),
-            store.get<string>("mr-color-mode"),
-            store.get<string>("mr-custom-color"),
             store.get<boolean>("has-launched"),
             store.get<string>("island-glass-mode"),
             store.get<string>("glass-style"),
+            store.get<unknown>("time-bg-groups"),
+            store.get<string>("time-bg-active-group"),
+            store.get<unknown>("time-bg-boundaries"),
           ]);
 
         // 透明液态玻璃已移除：旧版模式 / 增强设置一律删除，统一走毛玻璃
-        const [savedLiquidGlassMode, savedLiquidGlassEnhanced] = await Promise.all([
+        // MR 霓虹背景已替换为「时间变换」，旧的配色设置一并清掉
+        const [savedLiquidGlassMode, savedLiquidGlassEnhanced, savedMrColorMode, savedMrCustomColor] = await Promise.all([
           store.get<string>("liquid-glass-mode"),
           store.get<boolean>("liquid-glass-enhanced"),
+          store.get<string>("mr-color-mode"),
+          store.get<string>("mr-custom-color"),
         ]);
         if (savedLiquidGlassMode !== null && savedLiquidGlassMode !== undefined) {
           persistDelete("liquid-glass-mode");
         }
         if (savedLiquidGlassEnhanced !== null && savedLiquidGlassEnhanced !== undefined) {
           persistDelete("liquid-glass-enhanced");
+        }
+        if (savedMrColorMode !== null && savedMrColorMode !== undefined) {
+          persistDelete("mr-color-mode");
+        }
+        if (savedMrCustomColor !== null && savedMrCustomColor !== undefined) {
+          persistDelete("mr-custom-color");
         }
 
         // ── 背景资源存在性校验（自愈 + 回退）────────────────────────────
@@ -212,6 +258,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             ? savedImageArray.filter((img): img is string => typeof img === "string" && !!img)
             : null;
         let videoMissing = false;
+        // 时间变换壁纸分组：清洗脏数据 + 校验每个视频路径（自愈 / 清空丢失项）
+        let effectiveTimeGroups = sanitizeTimeBgGroups(savedTimeGroupsRaw);
+        let timeActiveId =
+          typeof savedTimeActiveGroup === "string" && savedTimeActiveGroup ? savedTimeActiveGroup : null;
         const storedToCheck: string[] = [];
         if (effectiveVideo) storedToCheck.push(effectiveVideo);
         if (savedImages && Array.isArray(savedImages)) {
@@ -219,6 +269,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             if (typeof img === "string" && img) storedToCheck.push(img);
           }
         }
+        for (const p of collectTimeBgVideoPaths(effectiveTimeGroups)) storedToCheck.push(p);
         if (storedToCheck.length > 0) {
           try {
             const r = await native.call<{
@@ -265,6 +316,32 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
                   else persistDelete("custom-bg-images");
                 }
               }
+
+              // 时间变换分组里的视频：丢失的清空该时段；同名自愈则写回新路径
+              let timeGroupsChanged = false;
+              effectiveTimeGroups = effectiveTimeGroups.map((group) => {
+                let changed = false;
+                const videos = { ...group.videos };
+                for (const key of TIME_PERIOD_KEYS) {
+                  const v = videos[key];
+                  if (!v) continue;
+                  const res = byStored.get(v);
+                  if (!res || !res.exists) {
+                    videos[key] = null;
+                    changed = true;
+                  } else if (res.healed && res.path && res.path !== v) {
+                    videos[key] = res.path;
+                    changed = true;
+                  }
+                }
+                if (!changed) return group;
+                timeGroupsChanged = true;
+                return { ...group, videos };
+              });
+              if (timeGroupsChanged) {
+                if (effectiveTimeGroups.length > 0) persist("time-bg-groups", effectiveTimeGroups);
+                else persistDelete("time-bg-groups");
+              }
             }
           } catch (e) {
             // 校验失败（无后端/接口异常）就按原值继续，绝不因为校验挡住启动
@@ -274,6 +351,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         // 图片模式但图片全丢了：同样回退预设壁纸
         const imagesMissing =
           Array.isArray(savedImages) && savedImages.length > 0 && !!effectiveImages && effectiveImages.length === 0;
+        // 时间变换模式但没有任何完整分组（无可用视频）：同样回退预设壁纸，避免黑屏
+        const timeMissing = !effectiveTimeGroups.some(isTimeBgGroupComplete);
 
         // 检测是否首次启动
         if (!hasLaunched) {
@@ -291,15 +370,23 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           await store.save();
         } else {
           // 非首次启动，加载保存的设置
-          if (savedMode && ["none", "preset", "image", "dynamic", "mr"].includes(savedMode)) {
-            if ((savedMode === "dynamic" && videoMissing) || (savedMode === "image" && imagesMissing)) {
-              // 动态视频 / 自定义图片已全部丢失：回退预设壁纸，而不是无声黑屏。
+          if (savedMode && ["none", "preset", "image", "dynamic", "time"].includes(savedMode)) {
+            if (
+              (savedMode === "dynamic" && videoMissing) ||
+              (savedMode === "image" && imagesMissing) ||
+              (savedMode === "time" && timeMissing)
+            ) {
+              // 动态视频 / 自定义图片 / 时间变换分组已全部丢失：回退预设壁纸，而不是无声黑屏。
               // 回退要写盘 —— 不然下次启动又会走一遍「加载悬空模式 → 回退」的循环。
               setBackgroundMode("preset");
               persist("background-mode", "preset");
             } else {
               setBackgroundMode(savedMode as BackgroundMode);
             }
+          } else if (savedMode === "mr") {
+            // 旧版 MR 霓虹背景已替换为「时间变换」，且旧设置没有分组 → 回退预设壁纸
+            setBackgroundMode("preset");
+            persist("background-mode", "preset");
           }
           if (savedActivePreset !== null && savedActivePreset !== undefined) {
             setActivePresetIndex(savedActivePreset);
@@ -328,9 +415,30 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         if (savedActiveIndex !== null && savedActiveIndex !== undefined && !effectiveImages) {
           setActiveBgIndex(savedActiveIndex);
         }
+        dynamicBgVideoRef.current = effectiveVideo;
         if (effectiveVideo) {
           setDynamicBgVideo(effectiveVideo);
         }
+        // 时间变换分组：写入状态与镜像，选中的分组不存在时清掉
+        if (timeActiveId && !effectiveTimeGroups.some((g) => g.id === timeActiveId)) {
+          timeActiveId = null;
+          persistDelete("time-bg-active-group");
+        }
+        timeBgGroupsRef.current = effectiveTimeGroups;
+        setTimeBgGroups(effectiveTimeGroups);
+        timeBgActiveGroupIdRef.current = timeActiveId;
+        setTimeBgActiveGroupIdState(timeActiveId);
+        // 时间段边界：清洗非法数据；旧数据有误时顺带写回规范化后的值
+        const effectiveBoundaries = sanitizeTimeBgBoundaries(savedTimeBoundariesRaw);
+        if (
+          savedTimeBoundariesRaw !== null &&
+          savedTimeBoundariesRaw !== undefined &&
+          JSON.stringify(effectiveBoundaries) !== JSON.stringify(savedTimeBoundariesRaw)
+        ) {
+          persist("time-bg-boundaries", effectiveBoundaries);
+        }
+        timeBgBoundariesRef.current = effectiveBoundaries;
+        setTimeBgBoundaries(effectiveBoundaries);
         // 玻璃质感：优先读新的 glass-style；旧版只有 liquid-glass-enabled 布尔值，做一次迁移
         if (savedGlassStyle === "off" || savedGlassStyle === "liquid" || savedGlassStyle === "frost") {
           setGlassStyleState(savedGlassStyle);
@@ -351,12 +459,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         }
         if (savedJellyBounce !== null && savedJellyBounce !== undefined) {
           setJellyBounceEnabled(savedJellyBounce);
-        }
-        if (savedMrColorMode === "theme" || savedMrColorMode === "custom") {
-          setMrColorModeState(savedMrColorMode);
-        }
-        if (savedMrCustomColor && /^#([0-9a-fA-F]{6})$/.test(savedMrCustomColor)) {
-          setMrCustomColorState(savedMrCustomColor);
         }
       } catch (error) {
         console.error("Failed to load background settings:", error);
@@ -450,6 +552,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   );
 
   const setDynamicBgVideoPersist = useCallback((video: string | null) => {
+    dynamicBgVideoRef.current = video;
     setDynamicBgVideo(video);
     if (video) {
       persist("dynamic-bg-video", video);
@@ -517,19 +620,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const setJellyBounceEnabledPersist = useCallback((enabled: boolean) => {
     setJellyBounceEnabled(enabled);
     persist("jelly-bounce-enabled", enabled);
-  }, [persist]);
-
-  const setMrColorModePersist = useCallback((mode: MrColorMode) => {
-    setMrColorModeState(mode);
-    persist("mr-color-mode", mode);
-  }, [persist]);
-
-  const setMrCustomColorPersist = useCallback((color: string) => {
-    // 只接受合法色值并统一成 #RRGGBB：读取与 deriveSplashColors 都只认 6 位
-    const trimmed = color.trim();
-    const normalized = isValidHexColor(trimmed) ? normalizeHexColor(trimmed) : color;
-    setMrCustomColorState(normalized);
-    persist("mr-custom-color", normalized);
   }, [persist]);
 
   // 壁纸轮播定时器：预设壁纸与自定义图片共用 carouselEnabled 开关
@@ -626,12 +716,126 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     }
   }, [customBgImages, activeBgIndex, persist, persistDelete]);
 
+  // ─── 时间变换壁纸：分组增删改 + 持久化 ──────────────────────────────
+  const persistTimeBgState = useCallback((groups: TimeBgGroup[], activeId: string | null) => {
+    if (groups.length > 0) persist("time-bg-groups", groups);
+    else persistDelete("time-bg-groups");
+    if (activeId) persist("time-bg-active-group", activeId);
+    else persistDelete("time-bg-active-group");
+  }, [persist, persistDelete]);
+
+  const applyTimeGroups = useCallback((next: TimeBgGroup[], activeId: string | null) => {
+    timeBgGroupsRef.current = next;
+    setTimeBgGroups(next);
+    timeBgActiveGroupIdRef.current = activeId;
+    setTimeBgActiveGroupIdState(activeId);
+    persistTimeBgState(next, activeId);
+  }, [persistTimeBgState]);
+
+  // 某个视频文件是否还被别处引用（动态背景 / 自定义图片 / 其它时间段）
+  const isVideoAssetReferenced = useCallback((path: string, groups: TimeBgGroup[]) => {
+    if (dynamicBgVideoRef.current === path) return true;
+    if (customBgImagesRef.current.includes(path)) return true;
+    for (const g of groups) {
+      for (const key of TIME_PERIOD_KEYS) {
+        if (g.videos[key] === path) return true;
+      }
+    }
+    return false;
+  }, []);
+
+  // 移除/替换时间段视频后，清理不再被引用的程序内副本（只删复制进来的本地文件）
+  const cleanupUnusedVideoAsset = useCallback((path: string | null, groups: TimeBgGroup[]) => {
+    if (!path) return;
+    if (!/^[A-Za-z]:[\\/]/.test(path)) return; // 旧版 base64 / 网络地址不是程序内文件
+    if (isVideoAssetReferenced(path, groups)) return;
+    void deleteBackgroundAsset(path);
+  }, [isVideoAssetReferenced]);
+
+  const addTimeBgGroup = useCallback((): string => {
+    const id = createTimeBgGroupId();
+    const next = [...timeBgGroupsRef.current, { id, name: "", videos: createEmptyTimeBgVideos() }];
+    applyTimeGroups(next, timeBgActiveGroupIdRef.current);
+    return id;
+  }, [applyTimeGroups]);
+
+  const renameTimeBgGroup = useCallback((id: string, name: string) => {
+    const cur = timeBgGroupsRef.current;
+    if (!cur.some((g) => g.id === id)) return;
+    const next = cur.map((g) => (g.id === id ? { ...g, name } : g));
+    applyTimeGroups(next, timeBgActiveGroupIdRef.current);
+  }, [applyTimeGroups]);
+
+  const setTimeBgGroupVideo = useCallback((id: string, period: TimePeriodKey, video: string) => {
+    const cur = timeBgGroupsRef.current;
+    const target = cur.find((g) => g.id === id);
+    if (!target) return;
+    const oldPath = target.videos[period];
+    const next = cur.map((g) =>
+      g.id === id ? { ...g, videos: { ...g.videos, [period]: video } } : g
+    );
+    applyTimeGroups(next, timeBgActiveGroupIdRef.current);
+    if (oldPath && oldPath !== video) cleanupUnusedVideoAsset(oldPath, next);
+  }, [applyTimeGroups, cleanupUnusedVideoAsset]);
+
+  const removeTimeBgGroupVideo = useCallback((id: string, period: TimePeriodKey) => {
+    const cur = timeBgGroupsRef.current;
+    const target = cur.find((g) => g.id === id);
+    if (!target) return;
+    const oldPath = target.videos[period];
+    const next = cur.map((g) =>
+      g.id === id ? { ...g, videos: { ...g.videos, [period]: null } } : g
+    );
+    applyTimeGroups(next, timeBgActiveGroupIdRef.current);
+    cleanupUnusedVideoAsset(oldPath, next);
+  }, [applyTimeGroups, cleanupUnusedVideoAsset]);
+
+  const deleteTimeBgGroup = useCallback((id: string) => {
+    const cur = timeBgGroupsRef.current;
+    const target = cur.find((g) => g.id === id);
+    if (!target) return;
+    const next = cur.filter((g) => g.id !== id);
+    let activeId = timeBgActiveGroupIdRef.current === id ? null : timeBgActiveGroupIdRef.current;
+    // 选中的分组被删后，自动切到下一个完整分组（没有就留空，由界面提示去补全）
+    if (!activeId) {
+      const fallback = next.find(isTimeBgGroupComplete);
+      activeId = fallback ? fallback.id : null;
+    }
+    applyTimeGroups(next, activeId);
+    for (const key of TIME_PERIOD_KEYS) cleanupUnusedVideoAsset(target.videos[key], next);
+  }, [applyTimeGroups, cleanupUnusedVideoAsset]);
+
+  const setTimeBgActiveGroupId = useCallback((id: string | null) => {
+    // 只接受存在的分组 id
+    const valid = id && timeBgGroupsRef.current.some((g) => g.id === id) ? id : null;
+    timeBgActiveGroupIdRef.current = valid;
+    setTimeBgActiveGroupIdState(valid);
+    if (valid) persist("time-bg-active-group", valid);
+    else persistDelete("time-bg-active-group");
+  }, [persist, persistDelete]);
+
+  const setTimeBgBoundary = useCallback((period: TimePeriodKey, value: string): boolean => {
+    const mins = parseTimeToMinutes(value);
+    if (mins === null) return false;
+    const normalized = minutesToTimeString(mins);
+    const next: TimeBgBoundaries = { ...timeBgBoundariesRef.current, [period]: normalized };
+    // 必须保持 早晨 < 中午 < 下午 < 晚上，否则时间段会重叠 / 倒挂
+    if (!isTimeBgBoundariesOrdered(next)) return false;
+    timeBgBoundariesRef.current = next;
+    setTimeBgBoundaries(next);
+    persist("time-bg-boundaries", next);
+    return true;
+  }, [persist]);
+
   // useMemo 稳定 context value，避免每次渲染创建新对象导致所有消费者重渲染
   const value = useMemo(() => ({
     backgroundMode,
     customBgImages,
     activeBgIndex,
     dynamicBgVideo,
+    timeBgGroups,
+    timeBgActiveGroupId,
+    timeBgBoundaries,
     glassStyle,
     liquidGlassEnabled,
     liquidGlassBlur,
@@ -642,14 +846,19 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     presetBackgrounds: PRESET_BACKGROUNDS,
     carouselEnabled,
     jellyBounceEnabled,
-    mrColorMode,
-    mrCustomColor,
     setBackgroundMode: setBackgroundModePersist,
     setCustomBgImages: setCustomBgImagesPersist,
     addCustomBgImage,
     removeCustomBgImage,
     setActiveBgIndex: setActiveBgIndexPersist,
     setDynamicBgVideo: setDynamicBgVideoPersist,
+    addTimeBgGroup,
+    renameTimeBgGroup,
+    setTimeBgGroupVideo,
+    removeTimeBgGroupVideo,
+    deleteTimeBgGroup,
+    setTimeBgActiveGroupId,
+    setTimeBgBoundary,
     setGlassStyle: setGlassStylePersist,
     setLiquidGlassEnabled: setLiquidGlassEnabledPersist,
     setLiquidGlassBlur: setLiquidGlassBlurPersist,
@@ -659,9 +868,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setActivePresetIndex: setActivePresetIndexPersist,
     setCarouselEnabled: setCarouselEnabledPersist,
     setJellyBounceEnabled: setJellyBounceEnabledPersist,
-    setMrColorMode: setMrColorModePersist,
-    setMrCustomColor: setMrCustomColorPersist,
-  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, mrColorMode, mrCustomColor, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist, setMrColorModePersist, setMrCustomColorPersist]);
+  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
 
   return (
     <BackgroundContext.Provider value={value}>

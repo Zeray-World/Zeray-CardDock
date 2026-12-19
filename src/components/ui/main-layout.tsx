@@ -5,7 +5,6 @@ import { ReactNode, useEffect, useLayoutEffect, useRef, useState, useMemo, useCa
 import { useLocation } from "react-router-dom";
 import { Sidebar } from "./sidebar";
 import { TitleBar } from "./title-bar";
-import { MRBackground } from "./MRBackground";
 import { FloatingScrollbar } from "./floating-scrollbar";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
@@ -14,7 +13,7 @@ import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
 import { StarAskDialog } from "./star-ask-dialog";
-import { deriveSplashColors } from "@/lib/color-utils";
+import { pickActiveTimeBgGroup, resolveTimeBgVideo, msUntilNextTimePeriodChange, TIME_SWITCH_FADE_MS } from "@/lib/time-background";
 import { useEscBack } from "@/hooks/use-esc-back";
 import { useThemeCssVars } from "@/hooks/use-theme-surface";
 import { launchStats, openUrl } from "@/lib/native-bridge";
@@ -55,7 +54,7 @@ interface MainLayoutProps {
 export function MainLayout({ children }: MainLayoutProps) {
   const toast = useDynamicIsland("settings");
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
-  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled, mrColorMode, mrCustomColor } = useBackground();
+  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled } = useBackground();
   const { config } = useThemeColor();
   const navPosition = useNavPosition();
   useEscBack();
@@ -169,11 +168,31 @@ export function MainLayout({ children }: MainLayoutProps) {
     }
   }, [location.pathname]);
 
-  // MR 背景配色：适配主题色（config.primaryColor）或自定义颜色，派生三通道霓虹色
-  const mrColors = useMemo(() => {
-    const baseColor = mrColorMode === "theme" ? config.primaryColor : mrCustomColor;
-    return deriveSplashColors(baseColor);
-  }, [mrColorMode, mrCustomColor, config.primaryColor]);
+  // ── 时间变换壁纸：按当前时间选出生效分组 + 对应时间段的视频 ──
+  // 精确对齐下一个时间段边界触发（边界可微调），同时最长 30 秒复查一次，
+  // 兜底系统时间被手动修改 / 定时器漂移的情况。
+  const [timeNow, setTimeNow] = useState(() => new Date());
+  useEffect(() => {
+    if (backgroundMode !== "time") return;
+    let timer = 0;
+    const schedule = () => {
+      const now = new Date();
+      setTimeNow(now);
+      // +60ms 确保已经真正跨过边界；最长 30 秒复查一次
+      const delay = Math.min(msUntilNextTimePeriodChange(now, timeBgBoundaries) + 60, 30000);
+      timer = window.setTimeout(schedule, Math.max(200, delay));
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [backgroundMode, timeBgBoundaries]);
+  const activeTimeGroup = useMemo(
+    () => pickActiveTimeBgGroup(timeBgGroups, timeBgActiveGroupId),
+    [timeBgGroups, timeBgActiveGroupId]
+  );
+  const timeBgVideo = useMemo(
+    () => (activeTimeGroup ? resolveTimeBgVideo(activeTimeGroup, timeNow, timeBgBoundaries) : null),
+    [activeTimeGroup, timeNow, timeBgBoundaries]
+  );
 
   const activeImage = customBgImages[activeBgIndex];
   const activePreset = presetBackgrounds[activePresetIndex];
@@ -181,14 +200,97 @@ export function MainLayout({ children }: MainLayoutProps) {
   // backgroundAssetUrl 会把两种情况都转成浏览器能加载的 URL。
   const activeImageUrl = useMemo(() => backgroundAssetUrl(activeImage), [activeImage]);
   const showImageBg = backgroundMode === "image" && !!activeImageUrl;
-  const showDynamicBg = backgroundMode === "dynamic" && dynamicBgVideo;
   const showPresetBg = backgroundMode === "preset" && activePreset;
-  const showMrBg = backgroundMode === "mr";
-  const videoSrc = useMemo(() => {
-    if (!dynamicBgVideo) return null;
-    // 同样走 /user-backgrounds/* 路由（视频在项目根目录的 backgrounds/ 下）
-    return backgroundAssetUrl(dynamicBgVideo);
-  }, [dynamicBgVideo]);
+  const showVideoBg = backgroundMode === "dynamic" ? !!dynamicBgVideo : backgroundMode === "time" ? !!timeBgVideo : false;
+  // 常驻 <video> 实际使用的源：离开视频模式时保留最后一个视频，
+  // 切回时不用重新缓冲（沿用原先「元素常驻 DOM」的防卡顿设计）。
+  const [retainedVideo, setRetainedVideo] = useState<string | null>(() => dynamicBgVideo);
+  // retainedVideo 的同步镜像：淡出定时器里要判断「目标是否就是当前已加载的视频」
+  const retainedVideoRef = useRef<string | null>(dynamicBgVideo);
+  useEffect(() => {
+    retainedVideoRef.current = retainedVideo;
+  }, [retainedVideo]);
+
+  // ── 时间变换的 3 秒切换动画 ──
+  // out：旧视频 100% → 0%（1.5s 淡出）；in：新视频 0% → 100%（1.5s 淡入）；idle：普通 0.6s 淡入
+  const [timeSwitchPhase, setTimeSwitchPhase] = useState<"idle" | "out" | "in">("idle");
+  const timeSwitchTimerRef = useRef<number | null>(null);
+  const pendingTimeVideoRef = useRef<string | null>(null);
+  const lastTimeVideoRef = useRef<string | null>(null);
+
+  const clearTimeSwitchTimer = useCallback(() => {
+    if (timeSwitchTimerRef.current !== null) {
+      window.clearTimeout(timeSwitchTimerRef.current);
+      timeSwitchTimerRef.current = null;
+    }
+  }, []);
+
+  const startTimeSwitch = useCallback((nextVideo: string) => {
+    clearTimeSwitchTimer();
+    pendingTimeVideoRef.current = nextVideo;
+    setTimeSwitchPhase("out"); // 先让旧视频淡出到 0
+    timeSwitchTimerRef.current = window.setTimeout(() => {
+      timeSwitchTimerRef.current = null;
+      const target = pendingTimeVideoRef.current;
+      pendingTimeVideoRef.current = null;
+      if (target) {
+        if (target !== retainedVideoRef.current) {
+          // 同一批更新里把 videoReady 置 false：新视频加载完成前保持 0 可见度，避免闪一下
+          setVideoReady(false);
+          setRetainedVideo(target);
+          retainedVideoRef.current = target;
+        }
+        // 目标就是当前常驻视频（例如淡出途中又切回原视频）：不重置 videoReady，
+        // 直接把可见度淡回 1 即可，否则等不到新的加载事件会一直停在全透明
+      }
+      setTimeSwitchPhase("in"); // 新视频就绪后从 0 淡入到 100%
+    }, TIME_SWITCH_FADE_MS);
+  }, [clearTimeSwitchTimer]);
+
+  // 时间变换：目标视频变化时走「旧视频淡出 → 换源 → 新视频淡入」（合计 3 秒）
+  useEffect(() => {
+    if (backgroundMode === "time") {
+      const next = timeBgVideo;
+      const prev = lastTimeVideoRef.current;
+      if (!next) {
+        // 没有可用视频：取消正在进行的切换
+        clearTimeSwitchTimer();
+        pendingTimeVideoRef.current = null;
+        setTimeSwitchPhase("idle");
+      } else if (prev && prev !== next) {
+        startTimeSwitch(next);
+      } else if (!prev) {
+        // 首次进入时间变换 / 之前没有可用视频：直接换源，普通淡入
+        setRetainedVideo(next);
+      }
+      lastTimeVideoRef.current = next;
+    } else {
+      lastTimeVideoRef.current = null;
+      clearTimeSwitchTimer();
+      pendingTimeVideoRef.current = null;
+      setTimeSwitchPhase("idle");
+      if (backgroundMode === "dynamic" && dynamicBgVideo) {
+        setRetainedVideo(dynamicBgVideo);
+      }
+    }
+  }, [backgroundMode, timeBgVideo, dynamicBgVideo, startTimeSwitch, clearTimeSwitchTimer]);
+
+  // 「in」阶段：新视频加载好后 1.5s 淡入完成，恢复普通切换时长
+  useEffect(() => {
+    if (timeSwitchPhase !== "in") return;
+    if (!(showVideoBg && videoReady)) return;
+    const timer = window.setTimeout(() => setTimeSwitchPhase("idle"), TIME_SWITCH_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [timeSwitchPhase, showVideoBg, videoReady]);
+
+  // 卸载时清掉切换定时器
+  useEffect(() => () => clearTimeSwitchTimer(), [clearTimeSwitchTimer]);
+
+  // 换视频源后重新等待新视频加载完成，加载好再淡入
+  useEffect(() => {
+    setVideoReady(false);
+  }, [retainedVideo]);
+  const videoSrc = useMemo(() => backgroundAssetUrl(retainedVideo), [retainedVideo]);
 
   /**
    * 视频背景「卡住自愈」。
@@ -206,16 +308,16 @@ export function MainLayout({ children }: MainLayoutProps) {
    * 「当前是否应该显示动态背景」的最新值。
    *
    * 为什么用 ref：`resumeBackgroundVideo` 是在事件回调里跑的（onPause/onStalled），
-   * 用闭包里的 showDynamicBg 会拿到旧值。而 `<video>` 元素现在是**常驻 DOM** 的
+   * 用闭包里的 showVideoBg 会拿到旧值。而 `<video>` 元素现在是**常驻 DOM** 的
    * （不随壁纸切换卸载），所以这个 ref 不会因为「元素重建」而错位，可以安全使用。
    *
    * ⚠️ 必须检查它：切到别的壁纸时 effect 会 pause()，pause 又触发 onPause，
    * 若自愈逻辑不判断就直接 play()，视频会在后台持续解码 —— 白烧 CPU。
    */
-  const showDynamicBgRef = useRef(showDynamicBg);
+  const showVideoBgRef = useRef(showVideoBg);
   useEffect(() => {
-    showDynamicBgRef.current = showDynamicBg;
-  }, [showDynamicBg]);
+    showVideoBgRef.current = showVideoBg;
+  }, [showVideoBg]);
 
   const resumeTimerRef = useRef<number | null>(null);
   const resumeBackgroundVideo = useCallback(() => {
@@ -228,7 +330,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       if (!video) return;
 
       // 当前不该显示动态背景（用户切到预设/图片壁纸）→ 不要拉起播放
-      if (!showDynamicBgRef.current) return;
+      if (!showVideoBgRef.current) return;
       // 窗口不可见（最小化/托盘）→ 也别播
       if (document.hidden) return;
       // 已经在播就不用管（paused=false 且没 ended）
@@ -304,7 +406,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     const v = videoRef.current;
     if (!v) return;
 
-    if (!showDynamicBg) {
+    if (!showVideoBg) {
       // 切到别的壁纸：暂停省 CPU，但元素留在 DOM 里保住已缓冲的数据
       v.pause();
       return;
@@ -322,7 +424,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     let tries = 0;
     const timer = window.setInterval(() => {
       const el = videoRef.current;
-      if (!el || !showDynamicBg) {
+      if (!el || !showVideoBg) {
         window.clearInterval(timer);
         return;
       }
@@ -348,12 +450,12 @@ export function MainLayout({ children }: MainLayoutProps) {
     }, 500);
 
     return () => window.clearInterval(timer);
-  }, [showDynamicBg, videoSrc]);
+  }, [showVideoBg, videoSrc]);
 
   useEffect(() => {
     let bgColorToUse = bgColor;
 
-    if (showImageBg || showPresetBg || showDynamicBg || showMrBg) {
+    if (showImageBg || showPresetBg || showVideoBg) {
       bgColorToUse = "transparent";
     }
 
@@ -362,13 +464,13 @@ export function MainLayout({ children }: MainLayoutProps) {
     return () => {
       document.body.style.backgroundColor = "";
     };
-  }, [showImageBg, showDynamicBg, showPresetBg, showMrBg, bgColor]);
+  }, [showImageBg, showVideoBg, showPresetBg, bgColor]);
 
   // 说明：这里原来还有一个「只要 dynamicBgVideo 存在就 play()」的 effect。
   // 它和新写的播放调度 effect 冲突 —— 用户切到预设壁纸时，
   // 调度 effect 刚 pause() 完，这个 effect 又把视频播起来，
   // 结果是「壁纸已经换掉了，视频还在后台解码」白白烧 CPU（实测帧增量 93）。
-  // 播放/暂停现在统一由下面那个 [showDynamicBg, videoSrc] 的 effect 负责，已删除。
+  // 播放/暂停现在统一由下面那个 [showVideoBg, videoSrc] 的 effect 负责，已删除。
 
   // 窗口最小化 / 隐藏到托盘时自动暂停动态背景视频，减少 CPU 占用；
   // 恢复显示后自动继续播放。标准 Web API visibilitychange 覆盖最小化场景。
@@ -383,7 +485,7 @@ export function MainLayout({ children }: MainLayoutProps) {
      *    省 GPU 的做法改成就暂停视频本身即可，成本更低、副作用更小。
      * 2. **恢复播放必须真的调 play() 并处理 Promise**。play() 会因为
      *    「页面不可见 / 自动播放策略」被拒绝，静默 catch 掉就永远不播了。
-     * 3. 恢复时不能因为 `showDynamicBgRef.current` 为假就 return ——
+     * 3. 恢复时不能因为 `showVideoBgRef.current` 为假就 return ——
      *    那样「先暂停 → 切走 → 切回」的路径永远恢复不了视频。
      */
     const applyVisibility = (visible: boolean) => {
@@ -398,7 +500,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       // 恢复：只有当前确实该显示动态背景才播放。
       // 元素现在是常驻 DOM 的，所以必须查 ref 判断「用户是不是切到别的壁纸了」，
       // 否则窗口最小化再恢复会强行播起来一个本该隐藏的视频。
-      if (!showDynamicBgRef.current) return;
+      if (!showVideoBgRef.current) return;
 
       const tryPlay = (retriesLeft: number) => {
         // document.hidden 为真时浏览器会拒绝 play()，等可见了再试
@@ -520,15 +622,15 @@ export function MainLayout({ children }: MainLayoutProps) {
         ))}
       </Box>
       {/*
-        ⚠️ 条件必须是 `dynamicBgVideo`（有没有视频文件），**不能是 `showDynamicBg`**（当前是否显示）。
-        用 showDynamicBg 会导致：切到预设壁纸 → <video> 被卸载 → 切回动态背景时
-        重新挂载并重新缓冲 87MB 视频 → 卡在 readyState=2（只有第一帧，解码帧不再增长）
-        → 用户看到「切回动态背景后壁纸停住」（实测复现过）。
+        ⚠️ 条件必须是 `retainedVideo`（有没有视频文件），**不能是 `showVideoBg`**（当前是否显示）。
+        用 showVideoBg 会导致：切到预设壁纸 → <video> 被卸载 → 切回动态/时间变换背景时
+        重新挂载并重新缓冲视频 → 卡在 readyState=2（只有第一帧，解码帧不再增长）
+        → 用户看到「切回后壁纸停住」（实测复现过）。
 
         现在改成：有视频就常驻 DOM，切走时只是 opacity:0 + visibility:hidden + pause()。
         切回来时直接 play() 就能接着放，不用重新加载。
       */}
-      {dynamicBgVideo && (
+      {retainedVideo && (
         <Box
           position="fixed"
           top={0}
@@ -537,12 +639,17 @@ export function MainLayout({ children }: MainLayoutProps) {
           bottom={0}
           zIndex={0}
           overflow="hidden"
-          opacity={showDynamicBg && videoReady ? 1 : 0}
+          opacity={showVideoBg && videoReady && timeSwitchPhase !== "out" ? 1 : 0}
           // visibility 而非 display：display:none 会让部分 WebView2 版本
           // 把视频降级为惰性解码，切回来时同样卡住；visibility 不触发这种降级。
-          visibility={showDynamicBg ? "visible" : "hidden"}
+          visibility={showVideoBg ? "visible" : "hidden"}
           pointerEvents="none"
-          transition="opacity 0.6s ease-in"
+          // 时间变换切换：淡出/淡入各 1.5s（合计 3s）；其余情况保持原来的 0.6s 淡入
+          transition={
+            timeSwitchPhase === "idle"
+              ? "opacity 0.6s ease-in"
+              : `opacity ${TIME_SWITCH_FADE_MS / 1000}s ease-in-out`
+          }
         >
           <video
             ref={videoRef}
@@ -576,7 +683,6 @@ export function MainLayout({ children }: MainLayoutProps) {
           />
         </Box>
       )}
-      {showMrBg && <MRBackground blur={backgroundBlur} colors={mrColors} />}
       <TitleBar />
       <Sidebar />
       <Box 

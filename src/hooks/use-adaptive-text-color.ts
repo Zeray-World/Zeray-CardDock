@@ -89,7 +89,7 @@ function themeBgLuma(colorMode: "light" | "dark"): number {
 
 /**
  * 根据当前实际背景的明暗，自适应返回适合的主页标题文字颜色（黑/白 + 阴影），
- * 不再依赖主题模式切换。兼容预设图片、自定义图片、动态视频、MR 霓虹与纯色背景。
+ * 不再依赖主题模式切换。兼容预设图片、自定义图片、动态视频、时间变换视频与纯色背景。
  */
 export function useAdaptiveTextColor(): AdaptiveTextColor {
   const {
@@ -130,8 +130,10 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     };
   }, [imageUrl]);
 
+  // 动态背景 / 时间变换都是视频壁纸，统一按视频画面亮度自适应
+  const isVideoMode = mode === "dynamic" ? !!dynamicBgVideo : mode === "time";
   useEffect(() => {
-    if (mode !== "dynamic" || !dynamicBgVideo) {
+    if (!isVideoMode) {
       setVideoLuma(null);
       return;
     }
@@ -145,15 +147,13 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [mode, dynamicBgVideo]);
+  }, [isVideoMode, dynamicBgVideo]);
 
   return useMemo(() => {
     const themeLuma = themeBgLuma(colorMode);
     switch (mode) {
-      case "mr":
-        // MR 为深色霓虹背景，固定用亮色文字
-        return pickColor(0.05);
       case "dynamic":
+      case "time":
         return pickColor(videoLuma ?? themeLuma);
       case "preset":
       case "image":
