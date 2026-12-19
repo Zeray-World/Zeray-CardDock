@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.11";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.0";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -29,9 +29,15 @@ export interface AppRelease {
 
 export const APP_RELEASES: AppRelease[] = [
   {
-    version: "1.1.11",
+    version: "2.0.0",
     date: "2026-12-19",
     sections: [
+      {
+        title: "版本说明",
+        items: [
+          "其实没有特别大的更新：只是回头一看，这段时间陆续改了很多东西、修了很多 Bug、也补了不少新功能，改动量已经配得上 2.0；考虑到项目上限有限、后面估计不会有很大的更新了，所以定为 2.0，之后以稳定维护为主。",
+        ],
+      },
       {
         title: "修复",
         items: [
