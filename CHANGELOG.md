@@ -23,7 +23,18 @@
   数据只读保护、备份压缩与还原。
 - **关于与反馈**：项目作者与项目链接、版本对比、启动次数统计与求 Star 弹窗。
 
+### 新增
+
+- **全局热键管理（设置 → 高级）**：可给「唤出 / 隐藏主窗口」绑定全局组合键，每个组合最多 3 个键（含修饰键、至少一个修饰键 + 一个主键）；支持同时绑定多个组合键防止某个被系统或其他软件吞掉（一般推荐只绑 1 个）。后端用独立线程 `RegisterHotKey` 注册并逐个反馈占用状态，绑定列表存 `设置.json` 的 `zerayui_global_hotkeys`，启动时自动恢复。
+
 ### 修复
+
+- **时间变换没有可用视频时，首页标题仍按残留隐藏视频取色**（`src/hooks/use-adaptive-text-color.ts`、`src/components/ui/main-layout.tsx`）：视频模式现在要求时间变换确实存在完整分组；采样只取真正显示中的 `<video>`（跳过 `visibility: hidden` 的常驻缓存元素），没有可见视频时清空亮度回退主题底色；`retainedVideo` 在时间变换无可用视频时同步清空。
+- **在其它背景模式停留跨过时间段后再切进时间变换，首帧用过期时间选旧视频并白等 1.5 秒淡出**（`src/components/ui/main-layout.tsx`）：`timeNow` 时钟改为无论当前哪种背景模式都持续按边界校准，切进时间变换时第一时间就选中正确时段视频，直接播放不再先闪旧视频 / 等淡出。
+- **设置页「当前生效：xx（xx时段）」的时段文案不随时间更新**（`src/pages/SettingsPage.tsx`）：新增按时间段边界刷新（最长 30 秒兜底）的时钟状态，开着设置页跨过边界后文案自动跟上。
+- **自定义图片背景的首页标题不会按图片实际明暗取色**（`src/hooks/use-adaptive-text-color.ts`）：自定义壁纸存的是本地绝对路径，以前直接塞给 `<img src>` 采样必然失败，于是永远按主题亮度回退（浅色主题 + 深色壁纸时标题变黑字看不清）。现在统一经 `backgroundAssetUrl` 转成 `/user-backgrounds/*` URL 再采样。
+- **重定向整目录卡时，仍被别的卡片引用的副本目录会被整份移进备份**（`src/pages/HomePage.tsx`）：收尾统一改用 `planLibraryRemoval` 判断引用（同时认目录内文件、整目录卡与 `containerPath`），被引用时保留不移动。
+- **缩略图 COM 失败路径把 GDI 位图句柄当 COM 对象释放**（`thumbnails.py`）：`GetObjectW` 失败时会拿 `HBITMAP` 调 `IUnknown::Release`，造成非法指针访问（进程闪退）且位图句柄泄漏；改为 `DeleteObject` 释放。
 
 - **批量复制完成后界面永久卡在遮罩上、结果面板打不开**（`src/pages/BatchPage.tsx`）：
   `busy` 以前用 `running !== null` 判断，复制结束后 `running` 仍是数组，遮罩永不消失，

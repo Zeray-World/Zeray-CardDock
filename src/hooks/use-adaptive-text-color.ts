@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { useColorMode } from "@chakra-ui/react";
 import { useBackground } from "@/contexts/background-context";
+import { pickActiveTimeBgGroup } from "@/lib/time-background";
+import { backgroundAssetUrl } from "@/lib/native-bridge";
 
 export interface AdaptiveTextColor {
   text: string;
@@ -51,10 +53,22 @@ function sampleImageLuma(url: string): Promise<number> {
   });
 }
 
-/** 从当前播放中的背景视频帧采样平均亮度；失败返回 null */
-function sampleVideoLuma(): number | null {
+/** 找出当前真正在显示中的背景视频（跳过隐藏在 DOM 里保留缓存的常驻 <video>） */
+function findDisplayedVideo(): HTMLVideoElement | null {
+  const videos = document.querySelectorAll<HTMLVideoElement>("video[data-app-bg-video='1']");
+  for (const v of videos) {
+    const cs = window.getComputedStyle(v);
+    // 背景切换时 <video> 只是被父容器 visibility: hidden 藏起来（常驻 DOM 保缓存），
+    // 不能把它当成正在显示的背景来取色，否则时间变换无视频时会按旧视频取到反色。
+    if (cs.display === "none" || cs.visibility === "hidden") continue;
+    return v;
+  }
+  return null;
+}
+
+/** 从指定的背景视频帧采样平均亮度；还没拿到可绘制帧或采样失败返回 null */
+function sampleVideoLuma(v: HTMLVideoElement | null): number | null {
   try {
-    const v = document.querySelector<HTMLVideoElement>("video");
     if (!v || v.readyState < 2) return null;
     const cw = 64;
     const ch = 36;
@@ -99,6 +113,8 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     dynamicBgVideo,
     presetBackgrounds,
     activePresetIndex,
+    timeBgGroups,
+    timeBgActiveGroupId,
   } = useBackground();
   const { colorMode } = useColorMode();
   const [imgLuma, setImgLuma] = useState<number | null>(null);
@@ -107,8 +123,12 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
   const mode = backgroundMode;
 
   const imageUrl = useMemo(() => {
+    // 自定义图片存的是本地绝对路径（如 C:\...\backgrounds\xxx.png），必须经
+    // backgroundAssetUrl 转成 /user-backgrounds/* URL；直接给 <img src> 会把
+    // Windows 路径当相对/非法地址 → 永远加载失败 → 回退主题亮度而不是图片本身
+    // 的明暗（浅色主题 + 深色壁纸时标题会变成黑字，几乎看不见）。
     if (mode === "preset") return presetBackgrounds[activePresetIndex]?.path ?? null;
-    if (mode === "image") return customBgImages[activeBgIndex] ?? null;
+    if (mode === "image") return backgroundAssetUrl(customBgImages[activeBgIndex]);
     return null;
   }, [mode, presetBackgrounds, activePresetIndex, customBgImages, activeBgIndex]);
 
@@ -130,8 +150,16 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     };
   }, [imageUrl]);
 
-  // 动态背景 / 时间变换都是视频壁纸，统一按视频画面亮度自适应
-  const isVideoMode = mode === "dynamic" ? !!dynamicBgVideo : mode === "time";
+  const activeTimeGroup = useMemo(
+    () => pickActiveTimeBgGroup(timeBgGroups, timeBgActiveGroupId),
+    [timeBgGroups, timeBgActiveGroupId]
+  );
+
+  // 动态背景 / 时间变换都是视频壁纸，统一按视频画面亮度自适应。
+  // 时间变换必须确认「存在完整可用的分组」才算视频模式：
+  // 没有完整分组时背景会回退成主题纯色，此时不能沿用残留视频的亮度。
+  const isVideoMode =
+    mode === "dynamic" ? !!dynamicBgVideo : mode === "time" ? !!activeTimeGroup : false;
   useEffect(() => {
     if (!isVideoMode) {
       setVideoLuma(null);
@@ -139,7 +167,13 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     }
     let timer: ReturnType<typeof setInterval> | null = null;
     const sample = () => {
-      const l = sampleVideoLuma();
+      const v = findDisplayedVideo();
+      // 视频被隐藏 / 卸载（时间变换没配好、切到别的背景）→ 清掉旧亮度，回退按主题底色取色
+      if (!v) {
+        setVideoLuma(null);
+        return;
+      }
+      const l = sampleVideoLuma(v);
       if (l !== null) setVideoLuma(l);
     };
     sample();
@@ -147,7 +181,7 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [isVideoMode, dynamicBgVideo]);
+  }, [isVideoMode, dynamicBgVideo, activeTimeGroup]);
 
   return useMemo(() => {
     const themeLuma = themeBgLuma(colorMode);

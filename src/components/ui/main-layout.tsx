@@ -171,9 +171,13 @@ export function MainLayout({ children }: MainLayoutProps) {
   // ── 时间变换壁纸：按当前时间选出生效分组 + 对应时间段的视频 ──
   // 精确对齐下一个时间段边界触发（边界可微调），同时最长 30 秒复查一次，
   // 兜底系统时间被手动修改 / 定时器漂移的情况。
+  //
+  // ⚠️ 不管当前是不是「时间变换」模式都持续校准 timeNow：
+  // 以前只在 backgroundMode === "time" 时才更新，停在图片 / 预设 / 动态背景时
+  // 跨过时间段后再切进时间变换，首帧会用过期的 timeNow 选出旧时段视频，
+  // 先闪一下旧视频、还要白等 1.5 秒淡出才换到正确时段。
   const [timeNow, setTimeNow] = useState(() => new Date());
   useEffect(() => {
-    if (backgroundMode !== "time") return;
     let timer = 0;
     const schedule = () => {
       const now = new Date();
@@ -184,7 +188,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     };
     schedule();
     return () => window.clearTimeout(timer);
-  }, [backgroundMode, timeBgBoundaries]);
+  }, [timeBgBoundaries]);
   const activeTimeGroup = useMemo(
     () => pickActiveTimeBgGroup(timeBgGroups, timeBgActiveGroupId),
     [timeBgGroups, timeBgActiveGroupId]
@@ -253,10 +257,13 @@ export function MainLayout({ children }: MainLayoutProps) {
       const next = timeBgVideo;
       const prev = lastTimeVideoRef.current;
       if (!next) {
-        // 没有可用视频：取消正在进行的切换
+        // 没有可用视频：取消正在进行的切换，并清掉残留视频（不然隐藏的 <video>
+        // 会继续留在 DOM 里，既占内存又可能被标题取色逻辑误采样）
         clearTimeSwitchTimer();
         pendingTimeVideoRef.current = null;
         setTimeSwitchPhase("idle");
+        setRetainedVideo(null);
+        retainedVideoRef.current = null;
       } else if (prev && prev !== next) {
         startTimeSwitch(next);
       } else if (!prev) {
@@ -653,6 +660,7 @@ export function MainLayout({ children }: MainLayoutProps) {
         >
           <video
             ref={videoRef}
+            data-app-bg-video="1"
             // key 只跟 src 绑定：换视频才重建，其余情况保持同一个元素（不重新加载）
             key={videoSrc ?? "no-video"}
             src={videoSrc!}

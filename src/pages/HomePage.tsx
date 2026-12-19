@@ -243,27 +243,6 @@ function replaceTabItems(
   };
 }
 
-/**
- * 这个 library 路径是不是「还在被别的卡片用着」。
- * 注意要排掉**当前这张卡自己**：它马上就要被删了，不能算自己还在用。
- */
-function isLibraryPathUsedByOthers(
-  data: LauncherData,
-  path: string,
-  self: ItemOwner
-): boolean {
-  const key = normalizeStoredPath(path);
-  for (const p of data.pages) {
-    for (const t of p.tabs) {
-      for (let i = 0; i < t.items.length; i += 1) {
-        if (p.id === self.pageId && t.id === self.tabId && i === self.index) continue;
-        if (normalizeStoredPath(t.items[i].path) === key) return true;
-      }
-    }
-  }
-  return false;
-}
-
 /** 「复制目录」带进来的条目 path 形如 library/<目录>/xxx.exe：收敛成顶层目录 */
 function topLibraryDirOf(path: string): string | null {
   const segs = normalizeStoredPath(path).split("/").filter(Boolean);
@@ -3859,65 +3838,26 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // ── 最后：旧副本移进备份 ──
     let note = "";
     if (isLibraryPath(oldPath) && normalizeStoredPath(oldPath) !== normalizeStoredPath(newPath)) {
-      // 引用判断用**刚落盘的那份**（finalData），而不是发起时的旧 data。
-      // 旧副本里已经不含当前卡片自己（它的 path 在上一步已改成 newPath），
-      // 所以这里把 index 置成 -1、不按位置跳过任何卡片，避免并发改动后跳过相邻卡。
-      const inUse = isLibraryPathUsedByOthers(finalData, oldPath, {
-        ...freshOwner,
-        index: -1,
-      });
-      if (inUse) {
+      // 引用判断用**刚落盘的那份**（finalData），并复用和删除 / 体检一致的
+      // planLibraryRemoval：它同时认「别的卡指向本路径」「别的卡指向目录里的
+      // 文件」「别的卡把这个目录当 containerPath」。
+      //
+      // ⚠️ 以前这里只按路径全等判断，再自己拼 dirInUse；当 oldPath 本身就是
+      //    整份副本目录（如整目录卡 library\\游戏A）且别的卡指向目录里的文件时：
+      //      inUse 漏判 → 进入 else → dirInUse 为 true 却仍取 finalTarget=oldPath
+      //      → backupPath(library\\游戏A) 把整个目录移走 → 那张卡直接失效。
+      const removalTarget = planLibraryRemoval(finalData, item);
+      if (!removalTarget) {
         note = "；旧副本仍被别的卡片使用，已保留";
+      } else if (prefs.autoBackup) {
+        const b = await backupPath(removalTarget, "redirect", item.name, {
+          archive: backupArchiveOf(prefs),
+        });
+        if (b.ok) note = `；旧副本已移到备份（${b.name}）`;
+        else if (b.message) note = `；旧副本没备份成功：${b.message}`;
       } else {
-        // 「复制目录」进来的条目：整个目录一起处理（只删主程序会留下半套 dll/素材）
-        const dirPath = topLibraryDirOf(oldPath);
-        // 目录里还有别的卡片在用时，退化成只处理这一个文件
-        //
-        // ⚠️ 判断必须同时认「目录里的文件」和「指向目录本身的整目录卡」（踩过的真 Bug）：
-        //    用户完全可能有两个卡 ——
-        //      A: library/游戏A/a.exe（选入口建的）
-        //      B: library/游戏A      （「整个目录」建的，isDir=true）
-        //    重定向 A 时，如果这里只判断 `startsWith("library/游戏a/")`，
-        //    就认不出 B（B 的 path 恰好**等于** dirPath，没有结尾斜杠）→
-        //    判定"没人用" → 把整个 library/游戏A 移进 backups/ →
-        //    B 这张整目录卡随即指向不存在的目录，点它没反应；
-        //    A 之外的兄弟文件也从原位消失（能在备份里找回，但用户不会知道）。
-        //
-        //    同一个文件里「删除分页」那段（搜索 `u === dirKey || u.startsWith`）
-        //    早就考虑了 `===` 这一支，这里漏了 —— 两处口径必须一致。
-        const dirKey = normalizeStoredPath(dirPath ?? "");
-        const fileKey = normalizeStoredPath(oldPath);
-        // ⚠️ 必须遍历**刚落盘的 finalData**，不能用发起时的旧闭包 data：
-        //    复制大目录要几十秒，期间用户可能新增了引用旧副本目录的卡片；
-        //    用旧 data 会判成「没人用」→ 整个旧目录被移进 backups → 那张新卡直接失效。
-        const dirInUse =
-          dirPath !== null &&
-          finalData.pages.some((p) =>
-            p.tabs.some((t) =>
-              t.items.some((it) => {
-                if (it.id === item.id) return false;
-                const p2 = normalizeStoredPath(it.path);
-                // ① 指向目录里的任何文件
-                if (p2.startsWith(`${dirKey}/`)) return true;
-                // ② 指向目录本身（整目录卡）—— 或反过来这个文件指向了它
-                if (p2 === dirKey) return true;
-                if (p2 === fileKey) return true;
-                return false;
-              })
-            )
-          );
-        const finalTarget = dirInUse || dirPath === null ? oldPath : dirPath;
-
-        if (prefs.autoBackup) {
-          const b = await backupPath(finalTarget, "redirect", item.name, {
-            archive: backupArchiveOf(prefs),
-          });
-          if (b.ok) note = `；旧副本已移到备份（${b.name}）`;
-          else if (b.message) note = `；旧副本没备份成功：${b.message}`;
-        } else {
-          const r = await deleteLibraryPaths([finalTarget]);
-          note = r.ok ? "；旧副本已删除" : `；旧副本没删掉：${r.message}`;
-        }
+        const r = await deleteLibraryPaths([removalTarget]);
+        note = r.ok ? "；旧副本已删除" : `；旧副本没删掉：${r.message}`;
       }
     }
 

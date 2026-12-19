@@ -293,7 +293,15 @@ def _get_hbitmap(path: str, size: int, flags: int) -> tuple[int, int, int]:
             raise OSError("GetObjectW 失败")
         return hbmp.value, bm.bmWidth, abs(bm.bmHeight)
     except Exception:
-        _com_release(hbmp)
+        # hbmp 是 GDI 位图句柄（HBITMAP），不是 COM 对象：
+        # 以前这里调 _com_release(hbmp)，把位图句柄当 vtable 指针解引用 →
+        # 读取非法地址导致进程闪退，而且位图句柄本身没被释放（泄漏）。
+        # GetObjectW 失败时 hbmp 已经拿到有效值，必须用 DeleteObject 释放。
+        if hbmp:
+            try:
+                ctypes.windll.gdi32.DeleteObject(c_void_p(hbmp.value))
+            except Exception:
+                pass
         raise
     finally:
         _com_release(item)

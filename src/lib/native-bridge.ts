@@ -385,6 +385,64 @@ export async function getAlwaysOnTop(): Promise<boolean> {
   return !!r;
 }
 
+/* ---- 全局热键（设置 → 高级）---- */
+
+export interface GlobalHotkeyResult {
+  combo: string;
+  ok: boolean;
+  message: string;
+}
+
+export interface GlobalHotkeysResponse {
+  ok: boolean;
+  supported: boolean;
+  combos: string[];
+  results: GlobalHotkeyResult[];
+  message?: string;
+}
+
+/** 读取当前全局热键绑定与各组合注册状态 */
+export async function getGlobalHotkeys(): Promise<GlobalHotkeysResponse> {
+  const r = await native.call<Partial<GlobalHotkeysResponse>>("get_global_hotkeys");
+  if (!r || typeof r !== "object") {
+    return {
+      ok: false,
+      supported: false,
+      combos: [],
+      results: [],
+      message: "当前不在桌面环境，无法读取全局热键",
+    };
+  }
+  return {
+    ok: !!r.ok,
+    supported: !!r.supported,
+    combos: Array.isArray(r.combos) ? r.combos.filter((c): c is string => typeof c === "string") : [],
+    results: Array.isArray(r.results) ? (r.results as GlobalHotkeyResult[]) : [],
+    message: r.message || "",
+  };
+}
+
+/** 更新全局热键绑定（只用于唤出 / 隐藏主窗口；每个组合单独返回注册结果） */
+export async function setGlobalHotkeys(combos: string[]): Promise<GlobalHotkeysResponse> {
+  const r = await native.call<Partial<GlobalHotkeysResponse>>("set_global_hotkeys", combos);
+  if (!r || typeof r !== "object") {
+    return {
+      ok: false,
+      supported: false,
+      combos: [],
+      results: [],
+      message: "当前不在桌面环境，无法设置全局热键",
+    };
+  }
+  return {
+    ok: !!r.ok,
+    supported: !!r.supported,
+    combos: Array.isArray(r.combos) ? r.combos.filter((c): c is string => typeof c === "string") : [],
+    results: Array.isArray(r.results) ? (r.results as GlobalHotkeyResult[]) : [],
+    message: r.message || "",
+  };
+}
+
 /* ---- 首页「我的程序」：启动器相关 --------------------------------- */
 
 export interface PickProgramResult {

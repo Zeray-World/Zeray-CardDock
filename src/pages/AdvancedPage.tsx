@@ -56,8 +56,10 @@ import {
   clearThumbnailCache,
   getArchiveTools,
   installArchiveBackend,
+  setGlobalHotkeys,
   type BackupItem,
   type ArchiveToolsStatus,
+  type GlobalHotkeyResult,
 } from "@/lib/native-bridge";
 import {
   loadPrefs,
@@ -76,6 +78,38 @@ import {
 } from "@/lib/launchers";
 import { clearThumbnailMemo } from "@/hooks/use-thumbnail";
 import { RefreshCw, RotateCcw, Plus, X } from "lucide-react";
+
+/**
+ * 把一次 keydown 的主键（非修饰键）转成后端认的键名。
+ * 用 e.code 而不是 e.key：不受键盘布局 / 输入法影响，字母数字位置固定。
+ */
+function hotkeyMainKeyFromEvent(e: KeyboardEvent): string | null {
+  const code = e.code || "";
+  let m = /^Key([A-Z])$/.exec(code);
+  if (m) return m[1];
+  m = /^Digit(\d)$/.exec(code);
+  if (m) return m[1];
+  m = /^F([1-9]|1\d|2[0-4])$/.exec(code);
+  if (m) return `F${Number(m[1])}`;
+  const named: Record<string, string> = {
+    Space: "Space",
+    Tab: "Tab",
+    Enter: "Enter",
+    Escape: "Esc",
+    Backspace: "Backspace",
+    Delete: "Delete",
+    Insert: "Insert",
+    Home: "Home",
+    End: "End",
+    PageUp: "PageUp",
+    PageDown: "PageDown",
+    ArrowLeft: "Left",
+    ArrowUp: "Up",
+    ArrowRight: "Right",
+    ArrowDown: "Down",
+  };
+  return named[code] ?? null;
+}
 
 /**
  * 把卡片数据里指向缩略图缓存的 icon 清掉，返回清了多少张。
@@ -156,6 +190,7 @@ export default function AdvancedPage() {
   /** 输入框 / 卡片边框配色（这个页面原来没有，新加的阈值输入框要用） */
   const inputBg = useColorModeValue("white", "#1a1a1a");
   const cardBorder = useColorModeValue("gray.200", "#333333");
+  const hotkeyRowBg = useColorModeValue("gray.50", "whiteAlpha.50");
 
   // ── 程序启动器设置（打开方式 / 添加时复制）──
   const [prefs, setPrefs] = useState<LauncherPrefs>(() => readPrefsSync());
@@ -604,6 +639,197 @@ export default function AdvancedPage() {
       window.setTimeout(() => setOntopBusy(false), 500);
     }
   };
+
+  // ── 全局热键管理（只控制「唤出 / 隐藏主窗口」；可绑定多个组合键）──
+  const [hotkeyCombos, setHotkeyCombos] = useState<string[]>([]);
+  const [hotkeyResults, setHotkeyResults] = useState<
+    Record<string, { ok: boolean; message: string }>
+  >({});
+  const [hotkeySupported, setHotkeySupported] = useState(true);
+  const [hotkeyBusy, setHotkeyBusy] = useState(false);
+  const [hotkeyRecording, setHotkeyRecording] = useState(false);
+
+  const applyHotkeysResult = (combos: string[], results: GlobalHotkeyResult[]) => {
+    setHotkeyCombos(combos);
+    const map: Record<string, { ok: boolean; message: string }> = {};
+    for (const item of results) {
+      if (item && typeof item.combo === "string") {
+        map[item.combo] = { ok: !!item.ok, message: item.message || "" };
+      }
+    }
+    setHotkeyResults(map);
+  };
+
+  // 打开高级页时：读已保存的组合键并让后端重新注册，顺便刷新每个组合的占用状态
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      let saved: string[] = [];
+      try {
+        const s = await store.get<string[]>("zerayui_global_hotkeys");
+        if (Array.isArray(s)) {
+          saved = s.filter((x): x is string => typeof x === "string" && !!x.trim());
+        }
+      } catch {
+        /* 读不到就用 localStorage 镜像 */
+      }
+      if (!saved.length) {
+        try {
+          const raw = localStorage.getItem("zerayui_global_hotkeys");
+          const parsed = raw ? JSON.parse(raw) : null;
+          if (Array.isArray(parsed)) {
+            saved = parsed.filter((x): x is string => typeof x === "string" && !!x.trim());
+          }
+        } catch {
+          /* 忽略镜像损坏 */
+        }
+      }
+      if (cancelled) return;
+      setHotkeyCombos(saved);
+      const r = await setGlobalHotkeys(saved);
+      if (cancelled) return;
+      if (!r.supported) {
+        setHotkeySupported(false);
+        return;
+      }
+      setHotkeySupported(true);
+      applyHotkeysResult(r.combos.length ? r.combos : saved, r.results);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const applyGlobalHotkeys = async (nextList: string[]) => {
+    setHotkeyBusy(true);
+    try {
+      const r = await setGlobalHotkeys(nextList);
+      if (!r.supported) {
+        setHotkeySupported(false);
+        toast({
+          title: "当前环境不支持全局热键",
+          description: r.message || "只能在 Windows 桌面版里使用",
+          status: "warning",
+          duration: 3000,
+          isClosable: true,
+        });
+        return;
+      }
+      setHotkeySupported(true);
+      const finalCombos = r.combos.length === nextList.length ? r.combos : nextList;
+      applyHotkeysResult(finalCombos, r.results);
+      if (!r.ok) {
+        toast({
+          title: "全局热键设置失败",
+          description: r.message || "请稍后重试",
+          status: "error",
+          duration: 3200,
+          isClosable: true,
+        });
+      }
+      // 存到 设置.json（store）并同步 localStorage 镜像
+      try {
+        await store.set("zerayui_global_hotkeys", finalCombos);
+        await store.save();
+      } catch {
+        /* 与页面上其它设置一致：写盘失败不挡住当前生效 */
+      }
+      try {
+        localStorage.setItem("zerayui_global_hotkeys", JSON.stringify(finalCombos));
+      } catch {
+        /* 忽略 */
+      }
+    } finally {
+      setHotkeyBusy(false);
+    }
+  };
+
+  // 录制组合键：只监听一次按键（最多 3 个键，至少一个修饰键 + 一个主键）
+  useEffect(() => {
+    if (!hotkeyRecording) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      // 只按着修饰键时先等待主键，不结束录制
+      const modCodes = [
+        "ControlLeft",
+        "ControlRight",
+        "AltLeft",
+        "AltRight",
+        "ShiftLeft",
+        "ShiftRight",
+        "MetaLeft",
+        "MetaRight",
+        "OSLeft",
+        "OSRight",
+      ];
+      if (modCodes.includes(e.code) || ["Control", "Alt", "Shift", "Meta", "OS"].includes(e.key)) {
+        return;
+      }
+      const mods: string[] = [];
+      if (e.ctrlKey) mods.push("Ctrl");
+      if (e.altKey) mods.push("Alt");
+      if (e.shiftKey) mods.push("Shift");
+      if (e.metaKey) mods.push("Win");
+      if (e.code === "Escape" && mods.length === 0) {
+        setHotkeyRecording(false);
+        return;
+      }
+      const main = hotkeyMainKeyFromEvent(e);
+      if (!main) {
+        toast({
+          title: "不支持这个按键",
+          description: "主键支持字母、数字、F1~F24 和方向键 / 空格 / Tab 等常用键",
+          status: "warning",
+          duration: 2800,
+          isClosable: true,
+        });
+        return;
+      }
+      if (mods.length === 0) {
+        toast({
+          title: "需要至少一个修饰键",
+          description: "例如 Ctrl+Alt+Z；最多 3 个键的组合",
+          status: "warning",
+          duration: 2800,
+          isClosable: true,
+        });
+        return;
+      }
+      if (mods.length + 1 > 3) {
+        toast({
+          title: "最多支持 3 个键的组合",
+          description: "含修饰键最多 3 个，例如 Ctrl+Shift+Z",
+          status: "warning",
+          duration: 2800,
+          isClosable: true,
+        });
+        return;
+      }
+      const combo = [...mods, main].join("+");
+      setHotkeyRecording(false);
+      if (hotkeyCombos.includes(combo)) {
+        toast({
+          title: "这个组合键已经绑定过了",
+          description: combo,
+          status: "warning",
+          duration: 2600,
+          isClosable: true,
+        });
+        return;
+      }
+      if (hotkeyBusy) return;
+      void applyGlobalHotkeys([...hotkeyCombos, combo]);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hotkeyRecording, hotkeyCombos, hotkeyBusy]);
+
+  // 离开本页时取消正在录制的状态，避免还在拦截按键
+  useEffect(() => {
+    return () => setHotkeyRecording(false);
+  }, []);
 
   return (
     <Box>
@@ -1313,6 +1539,162 @@ export default function AdvancedPage() {
             onChange={() => void handleAlwaysOnTopToggle()}
           />
         </HStack>
+      </LiquidGlassCard>
+
+      {/* 全局热键管理（唤出 / 隐藏主窗口） */}
+      <LiquidGlassCard mb={4} px={4} py={5} boxShadow="sm">
+        <VStack align="stretch" spacing={4}>
+          <Box>
+            <Text fontSize="sm" color={labelColor} fontWeight="medium">
+              全局热键管理
+            </Text>
+            <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
+              自定义「唤出 / 隐藏主窗口」的全局组合键：程序在后台或别的窗口里也能直接按。
+              每个组合最多 3 个键（含修饰键，例如 Ctrl+Alt+Z、Ctrl+Shift+F8），至少要有一个修饰键。
+              支持同时绑定多个组合键，防止某个组合被其它软件吞掉；一般只推荐绑定 1 个，作为备用再多绑 1~3 个即可。
+            </Text>
+          </Box>
+
+          <Divider borderColor={dividerColor} />
+
+          {!hotkeySupported && (
+            <Text fontSize="xs" color="orange.400">
+              当前环境不支持全局热键（仅 Windows 桌面版可用）。
+            </Text>
+          )}
+
+          {hotkeyCombos.length === 0 ? (
+            <Text fontSize="xs" color={subLabelColor}>
+              还没有绑定任何全局热键。
+            </Text>
+          ) : (
+            <VStack align="stretch" spacing={2}>
+              {hotkeyCombos.map((combo) => {
+                const st = hotkeyResults[combo];
+                const failed = !!st && st.ok === false;
+                return (
+                  <HStack
+                    key={combo}
+                    justify="space-between"
+                    spacing={3}
+                    px={3}
+                    py={2}
+                    borderRadius="10px"
+                    bg={hotkeyRowBg}
+                    border="1px solid"
+                    borderColor={dividerColor}
+                  >
+                    <HStack spacing={3} flex={1} minW={0}>
+                      <Box
+                        px={2.5}
+                        py={1}
+                        borderRadius="8px"
+                        bg="rgba(var(--z-accent-rgb), 0.16)"
+                        border="1px solid var(--z-accent-border)"
+                        fontFamily="mono"
+                        fontSize="xs"
+                        fontWeight="semibold"
+                        color={labelColor}
+                        whiteSpace="nowrap"
+                      >
+                        {combo}
+                      </Box>
+                      <Text
+                        fontSize="xs"
+                        color={!hotkeySupported ? subLabelColor : failed ? "red.400" : "green.400"}
+                        fontWeight="medium"
+                        isTruncated
+                        title={failed ? st?.message : undefined}
+                      >
+                        {!hotkeySupported
+                          ? "当前环境不支持"
+                          : failed
+                            ? st?.message || "注册失败"
+                            : st
+                              ? "已生效"
+                              : "待注册"}
+                      </Text>
+                    </HStack>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      h="26px"
+                      px={2}
+                      borderRadius="full"
+                      color={subLabelColor}
+                      _hover={{ bg: "rgba(255,100,100,0.16)", color: "red.300" }}
+                      isDisabled={hotkeyBusy || !hotkeySupported}
+                      onClick={() => {
+                        void applyGlobalHotkeys(hotkeyCombos.filter((c) => c !== combo));
+                      }}
+                      aria-label={`删除 ${combo}`}
+                    >
+                      <X size={13} />
+                    </Button>
+                  </HStack>
+                );
+              })}
+            </VStack>
+          )}
+
+          <HStack spacing={2} flexWrap="wrap">
+            <Button
+              size="sm"
+              h="32px"
+              px={4}
+              borderRadius="full"
+              bg="rgba(var(--z-accent-rgb), 0.20)"
+              color="var(--z-text)"
+              border="1px solid var(--z-accent-border)"
+              fontSize="12px"
+              fontWeight="normal"
+              _hover={{ bg: "rgba(var(--z-accent-rgb), 0.34)" }}
+              isDisabled={!hotkeySupported || hotkeyBusy}
+              onClick={() => setHotkeyRecording((v) => !v)}
+            >
+              {hotkeyRecording ? "请按下组合键…（Esc 取消）" : "添加组合键"}
+            </Button>
+            {hotkeyCombos.length > 0 && (
+              <>
+                <Button
+                  size="sm"
+                  h="32px"
+                  px={3}
+                  borderRadius="full"
+                  variant="ghost"
+                  fontSize="12px"
+                  color={subLabelColor}
+                  _hover={{ bg: "rgba(var(--z-accent-rgb), 0.14)", color: labelColor }}
+                  isDisabled={!hotkeySupported || hotkeyBusy}
+                  onClick={() => void applyGlobalHotkeys(hotkeyCombos)}
+                >
+                  重新注册
+                </Button>
+                <Button
+                  size="sm"
+                  h="32px"
+                  px={3}
+                  borderRadius="full"
+                  variant="ghost"
+                  fontSize="12px"
+                  color={subLabelColor}
+                  _hover={{ bg: "rgba(255,100,100,0.14)", color: "red.300" }}
+                  isDisabled={!hotkeySupported || hotkeyBusy}
+                  onClick={() => void applyGlobalHotkeys([])}
+                >
+                  清空
+                </Button>
+              </>
+            )}
+          </HStack>
+
+          {hotkeyRecording && (
+            <Text fontSize="xs" color="var(--z-text-sub)" lineHeight="tall">
+              正在录制：请直接按下组合键（按住修饰键再按一个主键，最多 3 个键）。按 Esc 取消。
+              例如：Ctrl + Alt + Z、Ctrl + Shift + F8。
+            </Text>
+          )}
+        </VStack>
       </LiquidGlassCard>
 
       {/* ============ 备份面板 ============ */}

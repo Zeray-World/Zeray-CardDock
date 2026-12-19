@@ -36,6 +36,7 @@ import {
   getTimePeriodKey,
   getTimePeriodRangeLabel,
   isTimeBgGroupComplete,
+  msUntilNextTimePeriodChange,
   pickActiveTimeBgGroup,
   type TimeBgGroup,
   type TimePeriodKey,
@@ -1024,6 +1025,20 @@ function AppearanceSettings() {
     () => pickActiveTimeBgGroup(timeBgGroups, timeBgActiveGroupId),
     [timeBgGroups, timeBgActiveGroupId]
   );
+  // 「当前生效：xx（xx时段）」里的时段文案要随时间自动更新：
+  // 以前只在渲染时 new Date() 一次，页面停着跨过时间段边界后会一直显示旧时段。
+  const [timeBgNow, setTimeBgNow] = useState(() => new Date());
+  useEffect(() => {
+    let timer = 0;
+    const schedule = () => {
+      const now = new Date();
+      setTimeBgNow(now);
+      const delay = Math.min(msUntilNextTimePeriodChange(now, timeBgBoundaries) + 60, 30000);
+      timer = window.setTimeout(schedule, Math.max(200, delay));
+    };
+    schedule();
+    return () => window.clearTimeout(timer);
+  }, [timeBgBoundaries]);
   // 刚添加的分组：名称输入框自动聚焦
   const [newTimeGroupId, setNewTimeGroupId] = useState<string | null>(null);
   // 视频预览：走 /backgrounds/* 路由（视频存在程序数据目录）
@@ -2211,7 +2226,7 @@ function AppearanceSettings() {
                         {timeBgGroups.length > 0 && (
                           <Text fontSize="xs" color={activeTimeGroup ? subLabelColor : "orange.400"}>
                             {activeTimeGroup
-                              ? `当前生效：${activeTimeGroup.name.trim()}（${TIME_PERIODS.find((p) => p.key === getTimePeriodKey(new Date(), timeBgBoundaries))?.label}时段）`
+                              ? `当前生效：${activeTimeGroup.name.trim()}（${TIME_PERIODS.find((p) => p.key === getTimePeriodKey(timeBgNow, timeBgBoundaries))?.label}时段）`
                               : "还没有可用的分组：请补全分组名称，并至少上传早晨和晚上两个视频"}
                           </Text>
                         )}

@@ -1874,6 +1874,106 @@ def write_window_prefs(prefs: dict) -> bool:
             return False
 
 
+# ── 全局热键（设置 → 高级）─────────────────────────────────────────────
+# 只支持一个动作：唤出 / 隐藏主窗口；可同时绑定多个组合键（防止某个组合被
+# 系统或其它软件吞掉）。每个组合最多 3 个键（含修饰键），且必须有修饰键。
+# 注册走 Win32 RegisterHotKey + 独立线程消息循环（WM_HOTKEY 投递到注册线程）。
+_HK_MOD_ALT = 0x0001
+_HK_MOD_CONTROL = 0x0002
+_HK_MOD_SHIFT = 0x0004
+_HK_MOD_WIN = 0x0008
+_HK_MOD_NOREPEAT = 0x4000
+_HK_WM_HOTKEY = 0x0312
+_HK_WM_QUIT = 0x0012
+
+_HK_MOD_ALIASES = {
+    "ctrl": _HK_MOD_CONTROL,
+    "control": _HK_MOD_CONTROL,
+    "alt": _HK_MOD_ALT,
+    "shift": _HK_MOD_SHIFT,
+    "win": _HK_MOD_WIN,
+    "meta": _HK_MOD_WIN,
+    "super": _HK_MOD_WIN,
+}
+_HK_MOD_ORDER = (
+    ("Ctrl", _HK_MOD_CONTROL),
+    ("Alt", _HK_MOD_ALT),
+    ("Shift", _HK_MOD_SHIFT),
+    ("Win", _HK_MOD_WIN),
+)
+_HK_NAMED_KEYS = {
+    "space": (0x20, "Space"),
+    "tab": (0x09, "Tab"),
+    "enter": (0x0D, "Enter"),
+    "esc": (0x1B, "Esc"),
+    "escape": (0x1B, "Esc"),
+    "backspace": (0x08, "Backspace"),
+    "delete": (0x2E, "Delete"),
+    "del": (0x2E, "Delete"),
+    "insert": (0x2D, "Insert"),
+    "ins": (0x2D, "Insert"),
+    "home": (0x24, "Home"),
+    "end": (0x23, "End"),
+    "pageup": (0x21, "PageUp"),
+    "pagedown": (0x22, "PageDown"),
+    "left": (0x25, "Left"),
+    "arrowleft": (0x25, "Left"),
+    "up": (0x26, "Up"),
+    "arrowup": (0x26, "Up"),
+    "right": (0x27, "Right"),
+    "arrowright": (0x27, "Right"),
+    "down": (0x28, "Down"),
+    "arrowdown": (0x28, "Down"),
+}
+
+
+def parse_global_hotkey(combo):
+    """「Ctrl+Alt+Z」→ (modifiers, vk, 规范化文本)；非法返回 None。
+
+    规则：最多 3 个键（含修饰键）、必须有修饰键、且只有一个主键（字母 / 数字 /
+    F1~F24 / 常用功能键）。纯单键不允许，避免把用户打字全局吞掉。
+    """
+    if not isinstance(combo, str):
+        return None
+    raw = combo.strip()
+    if not raw or len(raw) > 60:
+        return None
+    parts = [p.strip() for p in raw.split("+") if p.strip()]
+    if not parts or len(parts) > 3:
+        return None
+    mods = 0
+    keys = []
+    for part in parts:
+        low = part.lower()
+        if low in _HK_MOD_ALIASES:
+            mods |= _HK_MOD_ALIASES[low]
+        else:
+            keys.append(part)
+    if mods == 0 or len(keys) != 1:
+        return None
+    if bin(mods).count("1") + 1 > 3:
+        return None
+    key = keys[0]
+    vk = None
+    canonical_key = None
+    if len(key) == 1:
+        ch = key.upper()
+        if "A" <= ch <= "Z" or "0" <= ch <= "9":
+            vk = ord(ch)
+            canonical_key = ch
+    elif key.lower() in _HK_NAMED_KEYS:
+        vk, canonical_key = _HK_NAMED_KEYS[key.lower()]
+    elif key.upper().startswith("F") and key[1:].isdigit():
+        n = int(key[1:])
+        if 1 <= n <= 24:
+            vk = 0x70 + (n - 1)
+            canonical_key = f"F{n}"
+    if vk is None or canonical_key is None:
+        return None
+    names = [name for name, bit in _HK_MOD_ORDER if mods & bit]
+    return mods, vk, "+".join(names + [canonical_key])
+
+
 class Api:
     """暴露给前端 JS 的窗口控制接口。
 
@@ -1905,6 +2005,12 @@ class Api:
         self._drag_origin: tuple[int, int, int, int] | None = None
         # 开机自启带 --autostart 时，原生初始化完成后直接收进托盘
         self._start_minimized = False
+        # 全局热键（设置 → 高级）：当前绑定、每个组合的注册结果、监听线程
+        self._hotkey_lock = threading.Lock()
+        self._hotkey_thread: threading.Thread | None = None
+        self._hotkey_thread_id: int | None = None
+        self._hotkey_combos: list[str] = []
+        self._hotkey_results: list[dict] = []
 
     # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
     # 为什么要放在根目录：
@@ -2803,6 +2909,10 @@ class Api:
 
     def destroy(self) -> None:
         try:
+            self._stop_global_hotkeys()
+        except Exception as exc:
+            log(f"[全局热键] 退出时停止监听失败：{exc}")
+        try:
             self._hide_tray()
             self._window.destroy()
         except Exception as exc:
@@ -2824,6 +2934,246 @@ class Api:
         if CUSTOM_ICON_FILE.is_file():
             return CUSTOM_ICON_FILE
         return DEFAULT_ICON_FILE
+
+    # ---- 全局热键（设置 → 高级）--------------------------------------
+    def _load_global_hotkeys_from_settings(self) -> list[str]:
+        """从 设置.json 读已保存的组合键列表（启动时注册用，读坏不抛异常）。"""
+        try:
+            text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+            data = json.loads(text) if text and text.strip() else {}
+            raw = data.get("zerayui_global_hotkeys") if isinstance(data, dict) else None
+            if isinstance(raw, list):
+                return [x.strip() for x in raw if isinstance(x, str) and x.strip()]
+        except Exception as exc:
+            log(f"[全局热键] 读取设置失败：{exc}")
+        return []
+
+    def _stop_global_hotkeys(self) -> None:
+        """停掉热键监听线程（线程退出前会自行 UnregisterHotKey）。"""
+        th = self._hotkey_thread
+        tid = self._hotkey_thread_id
+        self._hotkey_thread = None
+        self._hotkey_thread_id = None
+        if th is not None and th.is_alive():
+            try:
+                if tid and os.name == "nt":
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    user32.PostThreadMessageW.argtypes = [
+                        ctypes.c_uint32,
+                        ctypes.c_uint,
+                        ctypes.c_size_t,
+                        ctypes.c_size_t,
+                    ]
+                    user32.PostThreadMessageW.restype = ctypes.c_bool
+                    user32.PostThreadMessageW(tid, _HK_WM_QUIT, 0, 0)
+            except Exception as exc:
+                log(f"[全局热键] 停止监听线程失败：{exc}")
+            th.join(timeout=1.5)
+
+    def _trigger_global_hotkey(self) -> None:
+        """WM_HOTKEY 到达：切回 GUI 线程执行窗口显隐（避免跨线程动 WinForms）。"""
+        try:
+            if not self._gui_invoke(self._toggle_main_window):
+                self._toggle_main_window()
+        except Exception as exc:
+            log(f"[全局热键] 触发切换失败：{exc}")
+
+    def _toggle_main_window(self) -> None:
+        """全局热键动作：主窗口可见且在前台 → 隐藏；否则唤出并抢前台。"""
+        try:
+            hwnd = self._hwnd()
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+            user32.IsWindowVisible.restype = ctypes.c_bool
+            user32.IsIconic.argtypes = [ctypes.c_void_p]
+            user32.IsIconic.restype = ctypes.c_bool
+            visible = bool(user32.IsWindowVisible(hwnd)) if hwnd else False
+            iconic = bool(user32.IsIconic(hwnd)) if hwnd else False
+            fg = int(user32.GetForegroundWindow() or 0)
+            if visible and not iconic and hwnd and fg == hwnd:
+                # 正在使用主窗口：隐藏到托盘（托盘不可用时退回最小化，别把窗口藏丢）
+                if self._tray_ready:
+                    self._window.hide()
+                else:
+                    self._window.minimize()
+                return
+            if iconic:
+                try:
+                    self._window.restore()
+                except Exception:
+                    pass
+            # 从托盘隐藏 / 最小化 / 被其它窗口盖住 → 显示并激活
+            self._on_tray_open()
+        except Exception as exc:
+            log(f"[全局热键] 切换主窗口显示/隐藏失败：{exc}")
+
+    def _apply_global_hotkeys(self, combos: list[str]) -> dict:
+        """（重新）注册全部全局热键；每个组合独立注册，失败项不影响其它项。"""
+        if os.name != "nt":
+            return {
+                "ok": False,
+                "supported": False,
+                "combos": [],
+                "results": [],
+                "message": "全局热键仅支持 Windows",
+            }
+        cleaned = [c.strip() for c in (combos or []) if isinstance(c, str) and c.strip()]
+        if len(cleaned) > 32:
+            cleaned = cleaned[:32]
+        with self._hotkey_lock:
+            self._stop_global_hotkeys()
+            if not cleaned:
+                self._hotkey_combos = []
+                self._hotkey_results = []
+                return {"ok": True, "supported": True, "combos": [], "results": [], "message": ""}
+
+            results: list[dict] = [{} for _ in cleaned]
+            ready = threading.Event()
+            holder: dict = {}
+
+            def worker() -> None:
+                try:
+                    from ctypes import wintypes
+
+                    user32 = ctypes.WinDLL("user32", use_last_error=True)
+                    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+                    user32.RegisterHotKey.argtypes = [
+                        wintypes.HWND,
+                        ctypes.c_int,
+                        wintypes.UINT,
+                        wintypes.UINT,
+                    ]
+                    user32.RegisterHotKey.restype = wintypes.BOOL
+                    user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+                    user32.UnregisterHotKey.restype = wintypes.BOOL
+                    user32.GetMessageW.argtypes = [
+                        ctypes.POINTER(wintypes.MSG),
+                        wintypes.HWND,
+                        wintypes.UINT,
+                        wintypes.UINT,
+                    ]
+                    user32.GetMessageW.restype = ctypes.c_int
+                    kernel32.GetCurrentThreadId.restype = wintypes.DWORD
+                    tid = int(kernel32.GetCurrentThreadId())
+                    holder["tid"] = tid
+                    self._hotkey_thread_id = tid
+
+                    registered: list[int] = []
+                    seen: set[str] = set()
+                    for idx, combo in enumerate(cleaned):
+                        parsed = parse_global_hotkey(combo)
+                        if parsed is None:
+                            results[idx] = {
+                                "combo": combo,
+                                "ok": False,
+                                "message": "组合键无效：最多 3 个键，且至少需要一个修饰键 + 一个主键",
+                            }
+                            continue
+                        mods, vk, norm = parsed
+                        if norm in seen:
+                            results[idx] = {
+                                "combo": norm,
+                                "ok": False,
+                                "message": "与前面的组合键重复",
+                            }
+                            continue
+                        hid = idx + 1
+                        ctypes.set_last_error(0)
+                        ok = bool(user32.RegisterHotKey(None, hid, mods | _HK_MOD_NOREPEAT, vk))
+                        if ok:
+                            seen.add(norm)
+                            registered.append(hid)
+                            results[idx] = {"combo": norm, "ok": True, "message": ""}
+                        else:
+                            err = ctypes.get_last_error()
+                            if err == 1409:
+                                msg = "已被系统或其他程序占用"
+                            elif err:
+                                msg = f"注册失败（错误码 {err}）"
+                            else:
+                                msg = "注册失败（可能被系统或其他程序占用）"
+                            results[idx] = {"combo": norm, "ok": False, "message": msg}
+
+                    ready.set()
+                    msg = wintypes.MSG()
+                    # 阻塞等消息：WM_HOTKEY 由系统投递到本线程消息队列，
+                    # PostThreadMessageW(WM_QUIT) 会让 GetMessageW 返回 0 退出。
+                    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                        if msg.message == _HK_WM_HOTKEY:
+                            self._trigger_global_hotkey()
+                        else:
+                            user32.TranslateMessage(ctypes.byref(msg))
+                            user32.DispatchMessageW(ctypes.byref(msg))
+                    for hid in registered:
+                        try:
+                            user32.UnregisterHotKey(None, hid)
+                        except Exception:
+                            pass
+                except Exception as exc:
+                    log(f"[全局热键] 监听线程异常：{exc}")
+                    if not ready.is_set():
+                        for idx, combo in enumerate(cleaned):
+                            if not results[idx]:
+                                results[idx] = {
+                                    "combo": combo,
+                                    "ok": False,
+                                    "message": "全局热键初始化失败",
+                                }
+                        ready.set()
+                finally:
+                    if self._hotkey_thread_id == holder.get("tid"):
+                        self._hotkey_thread_id = None
+
+            th = threading.Thread(target=worker, name="zeray-global-hotkey", daemon=True)
+            self._hotkey_thread = th
+            th.start()
+            ready.wait(timeout=2.0)
+            if not ready.is_set():
+                results = [{"combo": c, "ok": False, "message": "注册超时"} for c in cleaned]
+            normalized = [r.get("combo", c) for r, c in zip(results, cleaned)]
+            self._hotkey_combos = normalized
+            self._hotkey_results = results
+            return {
+                "ok": True,
+                "supported": True,
+                "combos": normalized,
+                "results": results,
+                "message": "",
+            }
+
+    def get_global_hotkeys(self) -> dict:
+        """读取当前全局热键绑定与每个组合的注册状态。"""
+        return {
+            "ok": True,
+            "supported": os.name == "nt",
+            "combos": list(self._hotkey_combos),
+            "results": list(self._hotkey_results),
+            "message": "" if os.name == "nt" else "全局热键仅支持 Windows",
+        }
+
+    def set_global_hotkeys(self, combos=None) -> dict:
+        """更新全局热键绑定（只能用于「唤出 / 隐藏主窗口」）。"""
+        supported = os.name == "nt"
+        if not isinstance(combos, (list, tuple)):
+            return {
+                "ok": False,
+                "supported": supported,
+                "combos": list(self._hotkey_combos),
+                "results": list(self._hotkey_results),
+                "message": "参数格式错误：需要组合键数组",
+            }
+        try:
+            return self._apply_global_hotkeys([c for c in combos if isinstance(c, str)])
+        except Exception as exc:
+            log(f"[全局热键] 应用绑定失败：{exc}")
+            return {
+                "ok": False,
+                "supported": supported,
+                "combos": list(self._hotkey_combos),
+                "results": list(self._hotkey_results),
+                "message": f"应用失败：{exc}",
+            }
 
     def _on_tray_open(self, sender=None, args=None) -> None:
         """从托盘恢复主界面（左键单击 / 菜单「打开主界面」/ 双击都会走这里）。"""
@@ -3249,6 +3599,10 @@ class Api:
                 log(f"[窗口] 设置最大化边界失败：{exc}")
             self._apply_window_icon()
             self._build_tray()
+            try:
+                self._apply_global_hotkeys(self._load_global_hotkeys_from_settings())
+            except Exception as exc:
+                log(f"[全局热键] 启动注册失败：{exc}")
             if self._start_minimized:
                 # 开机自启 + 勾了「开机最小化启动」：窗口刚建好就收进托盘
                 self.minimize_to_tray()

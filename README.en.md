@@ -67,7 +67,7 @@ After the card is created:
 | --- | --- |
 | General | Greetings (multiple / rotation / sequential or random), autostart, close-button behavior, default start page, nav position, sidebar labels |
 | Appearance | Theme style / color, app icon, fonts (incl. import), liquid glass / frosted glass / off, jelly bounce, custom backgrounds (preset / image / dynamic video / time-based switching) |
-| Advanced | How non-program files open, copy-on-add, directory auto-refresh interval, import count warnings, auto-compact threshold, fill missing icons, auto-backup & backup compression (zip / 7z), backup management, icon rules, thumbnail cache, always-on-top |
+| Advanced | How non-program files open, copy-on-add, directory auto-refresh interval, import count warnings, auto-compact threshold, fill missing icons, auto-backup & backup compression (zip / 7z), backup management, icon rules, thumbnail cache, always-on-top, global hotkey manager |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
 | About | App name, author Zeray, blue clickable project link, current version (click version to open GitHub; click the arrow to compare with the previous release) |
 
