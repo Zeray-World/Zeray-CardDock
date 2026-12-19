@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.0";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.1";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,30 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.0.1",
+    date: "2026-12-19",
+    sections: [
+      {
+        title: "新增",
+        items: [
+          "视频壁纸支持添加多个视频（最多 4 个，和图片背景一致）：点缩略图切换当前视频，右上角可移除，并支持自动轮播。",
+          "新增视频壁纸轮换规则：顺序轮换 / 随机轮换（只支持这两种）；随机轮换不会连续重复当前视频。",
+        ],
+      },
+      {
+        title: "修复",
+        items: [
+          "体检清理 / 删除卡片时如果自动刷新刚好写过新数据，界面不再用旧快照覆盖刷新结果。",
+          "同一张图片加进多个槽位、或同一视频同时被动态视频与时间变换分组引用（副本路径相同）时，移除其中一项不再误删共用的文件，其余引用不会破图 / 失效。",
+          "抖音下载的 HEVC/H.265 视频设为壁纸后一片空白、程序静默失败：导入时自动识别并转码为 H.264/MP4（本机有 ffmpeg 时）；没有 ffmpeg 或转码失败会给出明确中文原因，不再静默入库。",
+          "背景视频加载 / 解码失败时不再只写控制台，会弹出「背景视频播放不了」提示并保留可见底色；重新选择自动转码后的视频即可正常播放。",
+          "修改「标题用户名」后，没有自定义问候语时首页问候语不跟随新用户名更新的问题。",
+          "滚动页面后悬停右侧悬浮滚动条滑块，滑块会跳回旧位置的问题。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.0.0",
     date: "2026-12-19",

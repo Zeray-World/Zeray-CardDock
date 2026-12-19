@@ -63,6 +63,14 @@ export function MainLayout({ children }: MainLayoutProps) {
   const location = useLocation();
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoReady, setVideoReady] = useState(false);
+  /**
+   * 当前视频源加载 / 解码失败（典型：HEVC/H.265 视频在没装「HEVC 视频扩展」的
+   * Windows 上 WebView2 解不了）。以前 onError 只 console.error，界面就是
+   * 背景区一片空、程序静默失败；现在置失败态并弹提示，同时不再让重试循环空转。
+   */
+  const [videoFailed, setVideoFailed] = useState(false);
+  /** 已经为哪个视频 src 弹过「播不了」提示：同一 src 只弹一次，不刷屏 */
+  const videoErrorToastRef = useRef("");
   const idCounter = useRef(0);
 
   // ---- 退出确认弹窗（自绘，跟随主题）----
@@ -205,7 +213,10 @@ export function MainLayout({ children }: MainLayoutProps) {
   const activeImageUrl = useMemo(() => backgroundAssetUrl(activeImage), [activeImage]);
   const showImageBg = backgroundMode === "image" && !!activeImageUrl;
   const showPresetBg = backgroundMode === "preset" && activePreset;
-  const showVideoBg = backgroundMode === "dynamic" ? !!dynamicBgVideo : backgroundMode === "time" ? !!timeBgVideo : false;
+  // videoFailed：当前视频解不了 → 视为「不该显示视频」（body 恢复底色，也不再每 500ms 催播）
+  const showVideoBg =
+    !videoFailed &&
+    (backgroundMode === "dynamic" ? !!dynamicBgVideo : backgroundMode === "time" ? !!timeBgVideo : false);
   // 常驻 <video> 实际使用的源：离开视频模式时保留最后一个视频，
   // 切回时不用重新缓冲（沿用原先「元素常驻 DOM」的防卡顿设计）。
   const [retainedVideo, setRetainedVideo] = useState<string | null>(() => dynamicBgVideo);
@@ -296,6 +307,9 @@ export function MainLayout({ children }: MainLayoutProps) {
   // 换视频源后重新等待新视频加载完成，加载好再淡入
   useEffect(() => {
     setVideoReady(false);
+    // 换了新视频（比如设置页重新选了转码后的副本）：清掉上一个视频的失败态，重新给它机会
+    setVideoFailed(false);
+    videoErrorToastRef.current = "";
   }, [retainedVideo]);
   const videoSrc = useMemo(() => backgroundAssetUrl(retainedVideo), [retainedVideo]);
 
@@ -681,7 +695,28 @@ export function MainLayout({ children }: MainLayoutProps) {
             onStalled={resumeBackgroundVideo}
             onSuspend={resumeBackgroundVideo}
             onPause={resumeBackgroundVideo}
-            onError={(e) => console.error("视频加载失败:", e)}
+            onError={() => {
+              const err = videoRef.current?.error;
+              console.error("[背景视频] 加载失败：", err?.code, err?.message, videoSrc);
+              setVideoReady(false);
+              setVideoFailed(true);
+              const srcKey = videoSrc ?? "";
+              if (srcKey && videoErrorToastRef.current !== srcKey) {
+                videoErrorToastRef.current = srcKey;
+                // MEDIA_ERR_DECODE(3) / MEDIA_ERR_SRC_NOT_SUPPORTED(4)：多半是编码问题
+                // （抖音下载的 HEVC/H.265 最常见）。别的错误码按「文件损坏/被移走」提示。
+                const decodeIssue = err?.code === 3 || err?.code === 4;
+                toast({
+                  title: "背景视频播放不了",
+                  description: decodeIssue
+                    ? "这个视频的编码当前系统解不了（常见于 HEVC/H.265 视频）。请到 设置 → 外观 重新选择它：程序会自动转成兼容格式（需本机有 ffmpeg）；或换一个 H.264 编码的 MP4。"
+                    : "视频文件可能已损坏或被移走了，请到 设置 → 外观 重新选择背景视频。",
+                  status: "warning",
+                  duration: 8000,
+                  isClosable: true,
+                });
+              }
+            }}
             style={{
               width: "100%",
               height: "100%",

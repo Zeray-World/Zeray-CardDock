@@ -47,11 +47,26 @@ type IslandGlassMode = "real" | "frosted";
  */
 export type GlassStyle = "off" | "liquid" | "frost";
 
+/** 视频壁纸的轮换规则（只支持这两种） */
+export type DynamicVideoRotateMode = "sequential" | "random";
+
 interface BackgroundContextType {
   backgroundMode: BackgroundMode;
   customBgImages: string[];
   activeBgIndex: number;
+  /** 当前生效的视频壁纸（= dynamicBgVideos[activeDynamicVideoIndex]，兼容旧调用方） */
   dynamicBgVideo: string | null;
+  /** 视频壁纸列表（和图片背景一样可放多个，最多 MAX_BG_VIDEOS 个） */
+  dynamicBgVideos: string[];
+  activeDynamicVideoIndex: number;
+  /** 轮换规则：sequential = 顺序轮换，random = 随机轮换 */
+  dynamicVideoRotateMode: DynamicVideoRotateMode;
+  /** 新增一个视频壁纸；超过上限返回 false */
+  addDynamicBgVideo: (video: string) => boolean;
+  /** 移除第 index 个视频壁纸（不改磁盘文件，调用方负责清理副本） */
+  removeDynamicBgVideo: (index: number) => void;
+  setActiveDynamicVideoIndex: (index: number) => void;
+  setDynamicVideoRotateMode: (mode: DynamicVideoRotateMode) => void;
   /** 时间变换壁纸：分组列表（默认空） */
   timeBgGroups: TimeBgGroup[];
   /** 时间变换壁纸：当前选中的分组 id（为空时自动取第一个完整分组） */
@@ -101,6 +116,13 @@ const BackgroundContext = createContext<BackgroundContextType>({
   customBgImages: [],
   activeBgIndex: 0,
   dynamicBgVideo: null,
+  dynamicBgVideos: [],
+  activeDynamicVideoIndex: 0,
+  dynamicVideoRotateMode: "sequential",
+  addDynamicBgVideo: () => false,
+  removeDynamicBgVideo: () => {},
+  setActiveDynamicVideoIndex: () => {},
+  setDynamicVideoRotateMode: () => {},
   timeBgGroups: [],
   timeBgActiveGroupId: null,
   timeBgBoundaries: { ...DEFAULT_TIME_BG_BOUNDARIES },
@@ -144,12 +166,19 @@ export function useBackground() {
 
 
 export const MAX_BG_IMAGES = 4;
+/** 视频壁纸最多放几个（和图片背景一致） */
+export const MAX_BG_VIDEOS = 4;
 
 export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [backgroundMode, setBackgroundMode] = useState<BackgroundMode>("none");
   const [customBgImages, setCustomBgImages] = useState<string[]>([]);
   const [activeBgIndex, setActiveBgIndex] = useState(0);
-  const [dynamicBgVideo, setDynamicBgVideo] = useState<string | null>(null);
+  const [dynamicBgVideos, setDynamicBgVideos] = useState<string[]>([]);
+  const [activeDynamicVideoIndex, setActiveDynamicVideoIndexState] = useState(0);
+  const [dynamicVideoRotateMode, setDynamicVideoRotateModeState] =
+    useState<DynamicVideoRotateMode>("sequential");
+  /** 当前生效的视频（兼容旧的单视频读取方：main-layout / 标题取色） */
+  const dynamicBgVideo = dynamicBgVideos[activeDynamicVideoIndex] ?? dynamicBgVideos[0] ?? null;
   const [liquidGlassBlur, setLiquidGlassBlur] = useState(10);
   const [glassStyle, setGlassStyleState] = useState<GlassStyle>("off");
   // 由 glassStyle 派生：任何非 off 的玻璃样式都视为「启用玻璃」
@@ -167,7 +196,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const timeBgGroupsRef = useRef<TimeBgGroup[]>([]);
   const timeBgActiveGroupIdRef = useRef<string | null>(null);
   const timeBgBoundariesRef = useRef<TimeBgBoundaries>({ ...DEFAULT_TIME_BG_BOUNDARIES });
-  const dynamicBgVideoRef = useRef<string | null>(null);
+  /** 视频壁纸列表的同步镜像（事件回调 / 快速连点防闭包过期，同 customBgImagesRef） */
+  const dynamicBgVideosRef = useRef<string[]>([]);
+  const activeDynamicVideoIndexRef = useRef(0);
 
   const { colorMode } = useColorMode();
 
@@ -194,12 +225,15 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     async function loadSettings() {
       try {
         // 批量读取所有设置，减少 store IO 调用次数
-        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw] =
+        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw] =
           await Promise.all([
             store.get<string>("background-mode"),
             store.get<string[]>("custom-bg-images"),
             store.get<number>("active-bg-index"),
             store.get<string>("dynamic-bg-video"),
+            store.get<unknown>("dynamic-bg-videos"),
+            store.get<number>("active-dynamic-video-index"),
+            store.get<string>("dynamic-video-rotate-mode"),
             store.get<boolean>("liquid-glass-enabled"),
             store.get<number>("liquid-glass-blur"),
             store.get<boolean>("island-liquid-glass-enabled"),
@@ -249,7 +283,28 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         //   · 彻底丢了 → 清掉该设置；动态/图片背景丢失时回退预设壁纸，
         //     绝不再无声黑屏。写盘走统一的 persist（250ms 合并），只在校验结果
         //     有变化时才落盘，避免每次启动都写 设置.json。
-        let effectiveVideo = typeof savedDynamicVideo === "string" && savedDynamicVideo ? savedDynamicVideo : null;
+        // 视频壁纸：新数据是数组 dynamic-bg-videos；老数据只有单个 dynamic-bg-video → 迁移成第一项
+        const savedVideoArray =
+          savedVideosRaw && Array.isArray(savedVideosRaw)
+            ? savedVideosRaw.filter((v): v is string => typeof v === "string" && !!v.trim())
+            : [];
+        let effectiveVideos: string[] =
+          savedVideoArray.length > 0
+            ? [...new Set(savedVideoArray)].slice(0, MAX_BG_VIDEOS)
+            : typeof savedDynamicVideo === "string" && savedDynamicVideo
+              ? [savedDynamicVideo]
+              : [];
+        /** 老数据（只有单视频键）迁移后需要把新数组写回设置 */
+        const videoListWasLegacy =
+          (!savedVideosRaw || !Array.isArray(savedVideosRaw) || savedVideosRaw.length === 0) &&
+          effectiveVideos.length > 0;
+        let videosPersistedChanged = false;
+        let effectiveActiveVideoIndex =
+          typeof savedActiveVideoIndex === "number" && Number.isFinite(savedActiveVideoIndex)
+            ? Math.max(0, Math.min(Math.floor(savedActiveVideoIndex), MAX_BG_VIDEOS - 1))
+            : 0;
+        const effectiveRotateMode: DynamicVideoRotateMode =
+          savedRotateMode === "random" ? "random" : "sequential";
         // 先按原值初始化：校验失败/无后端时必须保留原列表继续用，
         // 不能留 null（后面会走 else 清空 customBgImages，再加新图就把设置里的旧列表覆盖掉）。
         const savedImageArray = savedImages && Array.isArray(savedImages) ? savedImages : null;
@@ -263,7 +318,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         let timeActiveId =
           typeof savedTimeActiveGroup === "string" && savedTimeActiveGroup ? savedTimeActiveGroup : null;
         const storedToCheck: string[] = [];
-        if (effectiveVideo) storedToCheck.push(effectiveVideo);
+        for (const v of effectiveVideos) storedToCheck.push(v);
         if (savedImages && Array.isArray(savedImages)) {
           for (const img of savedImages) {
             if (typeof img === "string" && img) storedToCheck.push(img);
@@ -279,16 +334,32 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             if (r?.ok && Array.isArray(r.results)) {
               const byStored = new Map(r.results.map((it) => [it.stored, it]));
 
-              // 视频：丢了清设置；同名自愈则写回新路径
-              if (effectiveVideo) {
-                const res = byStored.get(effectiveVideo);
-                if (!res || !res.exists) {
-                  effectiveVideo = null;
-                  videoMissing = true;
-                  persistDelete("dynamic-bg-video");
-                } else if (res.healed && res.path) {
-                  effectiveVideo = res.path;
-                  persist("dynamic-bg-video", res.path);
+              // 视频列表：丢失项剔除、同名自愈写回新路径；有变化才写盘
+              if (effectiveVideos.length > 0) {
+                const nextVideos: string[] = [];
+                let changed = false;
+                for (const v of effectiveVideos) {
+                  const res = byStored.get(v);
+                  if (!res || !res.exists) {
+                    changed = true;
+                    continue;
+                  }
+                  const finalV = res.healed && res.path ? res.path : v;
+                  if (finalV !== v) changed = true;
+                  nextVideos.push(finalV);
+                }
+                if (nextVideos.length === 0) videoMissing = true;
+                effectiveVideos = nextVideos;
+                if (changed) {
+                  videosPersistedChanged = true;
+                  if (effectiveVideos.length > 0) {
+                    persist("dynamic-bg-videos", effectiveVideos);
+                    const idx = Math.min(effectiveActiveVideoIndex, effectiveVideos.length - 1);
+                    persist("dynamic-bg-video", effectiveVideos[idx]);
+                  } else {
+                    persistDelete("dynamic-bg-videos");
+                    persistDelete("dynamic-bg-video");
+                  }
                 }
               }
 
@@ -415,10 +486,24 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         if (savedActiveIndex !== null && savedActiveIndex !== undefined && !effectiveImages) {
           setActiveBgIndex(savedActiveIndex);
         }
-        dynamicBgVideoRef.current = effectiveVideo;
-        if (effectiveVideo) {
-          setDynamicBgVideo(effectiveVideo);
+        // 视频壁纸列表 + 当前选中：越界收敛；新数组键写入设置，同时同步旧的单视频键（兼容旧读取方）
+        if (effectiveVideos.length > 0) {
+          const clamped = Math.max(0, Math.min(effectiveActiveVideoIndex, effectiveVideos.length - 1));
+          const needsWrite = videoListWasLegacy || videosPersistedChanged || clamped !== effectiveActiveVideoIndex;
+          effectiveActiveVideoIndex = clamped;
+          if (needsWrite) {
+            persist("dynamic-bg-videos", effectiveVideos);
+            persist("dynamic-bg-video", effectiveVideos[clamped]);
+            persist("active-dynamic-video-index", clamped);
+          }
+        } else {
+          effectiveActiveVideoIndex = 0;
         }
+        dynamicBgVideosRef.current = effectiveVideos;
+        activeDynamicVideoIndexRef.current = effectiveActiveVideoIndex;
+        setDynamicBgVideos(effectiveVideos);
+        setActiveDynamicVideoIndexState(effectiveActiveVideoIndex);
+        setDynamicVideoRotateModeState(effectiveRotateMode);
         // 时间变换分组：写入状态与镜像，选中的分组不存在时清掉
         if (timeActiveId && !effectiveTimeGroups.some((g) => g.id === timeActiveId)) {
           timeActiveId = null;
@@ -551,15 +636,98 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     [persist, carouselEnabled]
   );
 
-  const setDynamicBgVideoPersist = useCallback((video: string | null) => {
-    dynamicBgVideoRef.current = video;
-    setDynamicBgVideo(video);
-    if (video) {
-      persist("dynamic-bg-video", video);
+  /**
+   * 视频壁纸列表/当前选中项的统一切换入口：同步 ref + state + 写设置。
+   * 列表为空时清掉三个键；非空时同时写旧的单视频键 `dynamic-bg-video`（= 当前生效视频），
+   * 让旧读取方（以及旧版本回退）仍能看到当前视频。
+   */
+  const persistDynamicVideoState = useCallback((videos: string[], activeIndex: number) => {
+    const safeIdx = videos.length ? Math.max(0, Math.min(activeIndex, videos.length - 1)) : 0;
+    dynamicBgVideosRef.current = videos;
+    activeDynamicVideoIndexRef.current = safeIdx;
+    setDynamicBgVideos(videos);
+    setActiveDynamicVideoIndexState(safeIdx);
+    if (videos.length > 0) {
+      persist("dynamic-bg-videos", videos);
+      persist("dynamic-bg-video", videos[safeIdx]);
+      persist("active-dynamic-video-index", safeIdx);
     } else {
+      persistDelete("dynamic-bg-videos");
       persistDelete("dynamic-bg-video");
+      persistDelete("active-dynamic-video-index");
     }
   }, [persist, persistDelete]);
+
+  /** 添加一个视频壁纸（最多 MAX_BG_VIDEOS 个）；满了返回 false */
+  const addDynamicBgVideo = useCallback((video: string): boolean => {
+    const cur = dynamicBgVideosRef.current;
+    if (!video) return false;
+    // 同一源文件转码后的副本路径相同：不重复占槽位（否则删其中一项会把共用文件删掉），
+    // 直接切到已存在的那一项即可。⚠️ 必须先于上限判断：列表满了时重复上传也不该返回
+    // false（调用方会以为没加入而删掉刚复制的副本 —— 那正是别的槽位在用的同一个文件）。
+    const existing = cur.indexOf(video);
+    if (existing >= 0) {
+      activeDynamicVideoIndexRef.current = existing;
+      setActiveDynamicVideoIndexState(existing);
+      persist("active-dynamic-video-index", existing);
+      persist("dynamic-bg-video", video);
+      return true;
+    }
+    if (cur.length >= MAX_BG_VIDEOS) return false;
+    persistDynamicVideoState([...cur, video], activeDynamicVideoIndexRef.current);
+    return true;
+  }, [persist, persistDynamicVideoState]);
+
+  /** 移除第 index 个视频壁纸；当前索引跟着被删位置前移/收敛（同图片背景的索引修正） */
+  const removeDynamicBgVideo = useCallback((index: number) => {
+    const cur = dynamicBgVideosRef.current;
+    if (index < 0 || index >= cur.length) return;
+    const next = cur.filter((_, i) => i !== index);
+    let active = activeDynamicVideoIndexRef.current;
+    if (index < active) {
+      active -= 1;
+    } else if (index === active && active >= next.length) {
+      active = Math.max(0, next.length - 1);
+    }
+    persistDynamicVideoState(next, active);
+  }, [persistDynamicVideoState]);
+
+  /** 手动选定某个视频壁纸（同时关掉轮播，规则同图片/预设） */
+  const setActiveDynamicVideoIndex = useCallback((index: number) => {
+    const cur = dynamicBgVideosRef.current;
+    if (!cur.length || index < 0 || index >= cur.length) return;
+    activeDynamicVideoIndexRef.current = index;
+    setActiveDynamicVideoIndexState(index);
+    persist("active-dynamic-video-index", index);
+    persist("dynamic-bg-video", cur[index]);
+    if (carouselEnabled) {
+      setCarouselEnabled(false);
+      persist("carousel-enabled", false);
+    }
+  }, [persist, carouselEnabled]);
+
+  /** 轮换规则：只接受 sequential / random */
+  const setDynamicVideoRotateMode = useCallback((mode: DynamicVideoRotateMode) => {
+    const next: DynamicVideoRotateMode = mode === "random" ? "random" : "sequential";
+    setDynamicVideoRotateModeState(next);
+    persist("dynamic-video-rotate-mode", next);
+  }, [persist]);
+
+  /** 兼容旧接口：传 null 清空全部；传路径则替换当前生效视频（列表为空时即新增第一项） */
+  const setDynamicBgVideoPersist = useCallback((video: string | null) => {
+    if (!video) {
+      persistDynamicVideoState([], 0);
+      return;
+    }
+    const cur = dynamicBgVideosRef.current;
+    if (!cur.length) {
+      persistDynamicVideoState([video], 0);
+      return;
+    }
+    const active = Math.min(activeDynamicVideoIndexRef.current, cur.length - 1);
+    const next = cur.map((v, i) => (i === active ? video : v));
+    persistDynamicVideoState(next, active);
+  }, [persistDynamicVideoState]);
 
   const setGlassStylePersist = useCallback((style: GlassStyle) => {
     setGlassStyleState(style);
@@ -622,25 +790,40 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     persist("jelly-bounce-enabled", enabled);
   }, [persist]);
 
-  // 壁纸轮播定时器：预设壁纸与自定义图片共用 carouselEnabled 开关
-  // 轮播是临时展示，用内部 setActivePresetIndex / setActiveBgIndex（不持久化），
-  // 避免每 10 秒写一次磁盘；用户手动切换壁纸时才走对应的 *Persist 持久化。
+  // 壁纸轮播定时器：预设壁纸 / 自定义图片 / 多个视频壁纸共用 carouselEnabled 开关
+  // 轮播是临时展示，用内部 setActivePresetIndex / setActiveBgIndex / setActiveDynamicVideoIndexState
+  // （不持久化），避免每 10 秒写一次磁盘；用户手动切换壁纸时才走对应的 *Persist 持久化。
   const carouselTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const customBgImageCount = customBgImages.length;
+  const dynamicBgVideoCount = dynamicBgVideos.length;
 
   useEffect(() => {
     const isPresetCarousel = backgroundMode === "preset" && carouselEnabled;
     const isImageCarousel = backgroundMode === "image" && carouselEnabled && customBgImageCount > 1;
+    const isVideoCarousel = backgroundMode === "dynamic" && carouselEnabled && dynamicBgVideoCount > 1;
 
-    if (isPresetCarousel || isImageCarousel) {
-      const total = isPresetCarousel ? PRESET_BACKGROUNDS.length : customBgImageCount;
+    if (isPresetCarousel || isImageCarousel || isVideoCarousel) {
+      const total = isPresetCarousel
+        ? PRESET_BACKGROUNDS.length
+        : isVideoCarousel
+          ? dynamicBgVideoCount
+          : customBgImageCount;
       carouselTimerRef.current = setInterval(() => {
         // 窗口最小化/隐藏到托盘时暂停轮播，降低后台 CPU 占用
         if (document.hidden) return;
         if (isPresetCarousel) {
           setActivePresetIndex((prev) => (prev + 1) % total);
-        } else {
+        } else if (isImageCarousel) {
           setActiveBgIndex((prev) => (prev + 1) % total);
+        } else {
+          // 视频壁纸轮换：顺序 = +1 循环；随机 = 在「除当前项以外」的候选里抽，绝不连续重复
+          const cur = Math.max(0, Math.min(activeDynamicVideoIndexRef.current, total - 1));
+          const next =
+            dynamicVideoRotateMode === "random"
+              ? (cur + 1 + Math.floor(Math.random() * (total - 1))) % total
+              : (cur + 1) % total;
+          activeDynamicVideoIndexRef.current = next;
+          setActiveDynamicVideoIndexState(next);
         }
       }, 10000);
     } else {
@@ -656,7 +839,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         carouselTimerRef.current = null;
       }
     };
-  }, [backgroundMode, carouselEnabled, customBgImageCount]);
+  }, [backgroundMode, carouselEnabled, customBgImageCount, dynamicBgVideoCount, dynamicVideoRotateMode]);
 
   /**
    * 添加一张自定义壁纸。
@@ -734,7 +917,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
 
   // 某个视频文件是否还被别处引用（动态背景 / 自定义图片 / 其它时间段）
   const isVideoAssetReferenced = useCallback((path: string, groups: TimeBgGroup[]) => {
-    if (dynamicBgVideoRef.current === path) return true;
+    // 注意要查整个视频壁纸列表，不只是当前正在播的那个
+    if (dynamicBgVideosRef.current.includes(path)) return true;
     if (customBgImagesRef.current.includes(path)) return true;
     for (const g of groups) {
       for (const key of TIME_PERIOD_KEYS) {
@@ -833,6 +1017,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     customBgImages,
     activeBgIndex,
     dynamicBgVideo,
+    dynamicBgVideos,
+    activeDynamicVideoIndex,
+    dynamicVideoRotateMode,
     timeBgGroups,
     timeBgActiveGroupId,
     timeBgBoundaries,
@@ -852,6 +1039,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     removeCustomBgImage,
     setActiveBgIndex: setActiveBgIndexPersist,
     setDynamicBgVideo: setDynamicBgVideoPersist,
+    addDynamicBgVideo,
+    removeDynamicBgVideo,
+    setActiveDynamicVideoIndex,
+    setDynamicVideoRotateMode,
     addTimeBgGroup,
     renameTimeBgGroup,
     setTimeBgGroupVideo,
@@ -868,7 +1059,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setActivePresetIndex: setActivePresetIndexPersist,
     setCarouselEnabled: setCarouselEnabledPersist,
     setJellyBounceEnabled: setJellyBounceEnabledPersist,
-  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
+  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
 
   return (
     <BackgroundContext.Provider value={value}>

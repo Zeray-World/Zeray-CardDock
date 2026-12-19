@@ -408,6 +408,12 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   const [greetingText, setGreetingText] = useState("");
   /** 轮播列表（空 = 用自动问候） */
   const [greetingList, setGreetingList] = useState<string[]>([]);
+  /**
+   * greetingList 的同步镜像。
+   * 用户名变更监听器只在挂载时注册一次，闭包里的 greetingList 永远是初始的 []
+   * （后来加载出的自定义列表它看不到），要判断「有没有自定义问候语」必须读 ref。
+   */
+  const greetingListRef = useRef<string[]>([]);
   /** 当前显示列表里的第几条 */
   const [greetingIndex, setGreetingIndex] = useState(0);
   const greetingSettingsRef = useRef<GreetingSettings>(readGreetingSettingsSync());
@@ -497,6 +503,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     })();
   }, []);
 
+  useEffect(() => {
+    greetingListRef.current = greetingList;
+  }, [greetingList]);
+
   /**
    * 轮播定时器。
    * 只有「列表 ≥ 2 条」才启动 —— 单条没有切换的意义（用户明确要求不切）。
@@ -563,10 +573,13 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         } catch {
           usernameRef.current = "";
         }
-        // 没自定义问候语时，跟随新用户名刷新默认问候
-        setGreetingText((cur) =>
-          cur && cur !== computeDefaultGreeting() ? cur : computeDefaultGreeting()
-        );
+        // 没自定义问候语时，跟随新用户名刷新默认问候。
+        // ⚠️ 不能写成「cur !== computeDefaultGreeting() 才替换」：getGreeting 内部带
+        //    Math.random()（10% 彩蛋 / 40% 关怀语），每次调用都可能是不同文案，比较几乎恒为
+        //    true → 永远保留旧用户名的问候，改名后标题用户名不更新。改成按列表是否为空判断。
+        if (greetingListRef.current.length === 0) {
+          setGreetingText(computeDefaultGreeting());
+        }
       })();
     };
     window.addEventListener("home-username-setting-changed", handler);
@@ -2211,7 +2224,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       }
 
       // 批量删除后同样清理失去引用的 /user-icons 图标
-      const orphanIcons = orphanIconsBetween(data, next, prefs);
+      const orphanIcons = orphanIconsBetween(beforeBulkDelete, next, prefs);
       if (orphanIcons.length) void deleteIconAssets(orphanIcons);
       // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
       setRecent(removeRecentByIds(removed.map((it) => it.id)));
@@ -3411,8 +3424,9 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     // 曾经在加「删除记忆」时把 a) 换成只做 b)，结果：点删除后提示「已删除」、
     // 卡片却还在列表里，而且因为记了 ignored，刷新也不会再清理它 ——
     // 用户表现为"删除功能坏了，卡永远删不掉"（两个独立测试都复现到）。
+    // 用最新数据做基底：等待落盘的间隙里自动刷新可能已改过数据，闭包里的 data 是旧快照
     const beforeDelete = dataRef.current ?? data;
-    const withoutItem = patchItemAt(data, owner, () => null);
+    const withoutItem = patchItemAt(beforeDelete, owner, () => null);
     const nextWithMemory = rememberTabDeletion(withoutItem, owner, [item]);
     const saved = await persist(nextWithMemory);
     if (!saved.ok) {
@@ -3434,7 +3448,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
     // 卡片里从 exe 抽出来的图标（/user-icons/exe_*.png）不会自己消失，
     // 删卡后按「新数据 + 图标规则」求差集，把没人再用的清掉。
-    const orphanIcons = orphanIconsBetween(data, nextWithMemory, prefs);
+    const orphanIcons = orphanIconsBetween(beforeDelete, nextWithMemory, prefs);
     if (orphanIcons.length) void deleteIconAssets(orphanIcons);
     // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
     setRecent(removeRecentByIds([item.id]));
@@ -4277,21 +4291,25 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
   /** 体检里「删除选中」：只删记录，不动磁盘文件 */
   const applyHealthCleanup = (itemIds: string[]) => {
-    if (!data || !itemIds.length) return;
+    // ⚠️ 必须用最新数据（dataRef）而不是闭包里的 data：体检是慢操作（全量跑
+    //    paths_exist），期间自动刷新可能已经把新卡片 / 删除记忆写进数据；
+    //    拿旧快照展开会把那次刷新结果整体覆盖掉（和 refresh / patchTab 同一个坑）。
+    const live = dataRef.current ?? data;
+    if (!live || !itemIds.length) return;
     const idSet = new Set(itemIds);
     // 先记下要删的卡片，落盘之后再处理它们的 library 副本（和单张/批量删除保持一致）
     const removedItems: LauncherItem[] = [];
-    for (const p of data.pages) {
+    for (const p of live.pages) {
       for (const t of p.tabs) {
         for (const it of t.items) {
           if (idSet.has(it.id)) removedItems.push(it);
         }
       }
     }
-    const beforeHealthCleanup = dataRef.current ?? data;
+    const beforeHealthCleanup = live;
     const next: LauncherData = {
-      ...data,
-      pages: data.pages.map((p) => ({
+      ...live,
+      pages: live.pages.map((p) => ({
         ...p,
         tabs: p.tabs.map((t) => {
           const keptItems = t.items.filter((it) => !idSet.has(it.id));
@@ -4324,8 +4342,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         });
         return;
       }
-      // 体检清理后同样清理失去引用的 /user-icons 图标
-      const orphanIcons = orphanIconsBetween(data, next, prefs);
+      // 体检清理后同样清理失去引用的 /user-icons 图标（基线用清理前的最新快照）
+      const orphanIcons = orphanIconsBetween(beforeHealthCleanup, next, prefs);
       if (orphanIcons.length) void deleteIconAssets(orphanIcons);
       // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
       setRecent(removeRecentByIds(itemIds));

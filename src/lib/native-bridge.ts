@@ -205,6 +205,8 @@ export interface BackgroundFileResult {
   path: string;
   name: string;
   size: number;
+  /** 视频是 HEVC/H.265、已被后端自动转成 H.264 时为 true */
+  converted?: boolean;
   message: string;
 }
 

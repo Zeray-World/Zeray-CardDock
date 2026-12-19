@@ -4,6 +4,22 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.1] - 2026-12-19
+
+> 修复维护版：修掉 2.0.0 反馈的问题，并给视频壁纸补上多视频与轮换。
+
+### 新增
+
+- **视频壁纸支持多个视频 + 顺序 / 随机轮换**（`src/contexts/background-context.tsx`、`src/pages/SettingsPage.tsx`）：和图片背景一样最多可放 4 个视频壁纸，点缩略图切换当前视频、右上角 × 移除（同步删除副本）；新增 `dynamic-bg-videos` / `active-dynamic-video-index` / `dynamic-video-rotate-mode` 三个设置键（旧单视频 `dynamic-bg-video` 自动迁移并继续同步为当前视频）；支持自动轮播（沿用 `carousel-enabled`，每 10 秒切换）与轮换规则「顺序轮换 / 随机轮换」两种，随机模式不会连续重复当前视频；手动点选视频会像图片一样停用自动轮播。
+
+### 修复
+
+- **体检清理 / 单卡删除在等待落盘期间被自动刷新改过的数据会被旧快照覆盖**（`src/pages/HomePage.tsx`）：`applyHealthCleanup` 和 `deleteItemWithBackup` 仍以渲染时的闭包 `data` 为基底展开新数据；全量体检检查几千个路径、或删除等待写盘的间隙里自动刷新可能已经写完新卡片 / 删除记忆，再按旧快照 persist 就会把那次刷新结果整个覆盖掉。现在统一改用 `dataRef.current` 为基底，清理孤儿图标的基线也改用操作前的最新快照。
+- **同一副本被多个槽位 / 时间变换分组共用时，移除其中一个会误删共用文件**（`src/pages/SettingsPage.tsx`、`src/contexts/background-context.tsx`）：自定义图片可以重复添加同一张、动态视频同一源文件转码后的副本路径也完全相同；以前移除槽位时无条件 `deleteBackgroundAsset`，其余仍引用该路径的图片 / 时间变换视频直接破图或失效。现在移除前检查是否还被其它槽位或时间变换分组引用，仍被引用则保留文件；同时「添加视频」先去重再判上限，避免列表满时重复上传被误判失败而删掉共用副本。
+- **HEVC/H.265（抖音下载）视频设为壁纸后一片空白、静默失败**（`main.py`、`src/components/ui/main-layout.tsx`、`src/pages/SettingsPage.tsx`、`src/lib/native-bridge.ts`）：导入背景视频时读取 MP4 视频轨编码，遇到 `hvc1/hev1` 自动用 ffmpeg 转成 H.264/AAC 的 MP4（`_h264.mp4`）再入库，没有 ffmpeg 或转码失败返回明确中文原因；前端 `<video>` 触发 `onError` 时置失败态、停止催播并弹出「背景视频播放不了」提示，不再只打 `console.error`。
+- **修改「标题用户名」后首页问候语仍显示旧名字**（`src/pages/HomePage.tsx`）：旧逻辑用带 `Math.random()` 的默认问候做相等比较，永远判定为不相等而保留旧文案；改为按是否没有自定义问候语列表判断，直接重新生成。
+- **悬浮滚动条滑块悬停时跳回旧位置**（`src/components/ui/floating-scrollbar.tsx`）：滚动时位移只写 DOM 和 ref，JSX 不再从可能过期的 state 回写 `transform`。
+
 ## [2.0.0] - 2026-12-19
 
 ### 写在前面

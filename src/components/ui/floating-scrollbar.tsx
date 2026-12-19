@@ -52,6 +52,12 @@ export function FloatingScrollbar({ targetId = "app-main-scroll" }: FloatingScro
   const [dragging, setDragging] = useState(false);
   const elRef = useRef<HTMLElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
+  /**
+   * 最新的滑块位移。滚动时为了不触发重渲染，位移只写到 DOM 和这个 ref（不进 state）；
+   * 若 JSX 里用 state 里的 thumbTop，任何一次别的重渲染（比如 onPointerEnter 的
+   * setHover）都会把 React 的旧 transform 写回 DOM → 滑块瞬间跳回上次几何变化时的位置。
+   */
+  const thumbTopRef = useRef(0);
   const rafRef = useRef(0);
   const dragRef = useRef<{ startY: number; startScrollTop: number; max: number; travel: number } | null>(null);
 
@@ -64,6 +70,7 @@ export function FloatingScrollbar({ targetId = "app-main-scroll" }: FloatingScro
     const { scrollTop, scrollHeight, clientHeight } = el;
     const max = scrollHeight - clientHeight;
     if (max <= 1) {
+      thumbTopRef.current = 0;
       setGeom((prev) => (prev.visible ? HIDDEN : prev));
       return;
     }
@@ -76,6 +83,7 @@ export function FloatingScrollbar({ targetId = "app-main-scroll" }: FloatingScro
     const thumbHeight = Math.min(Math.max(ratio * trackHeight, MIN_THUMB), trackHeight * THUMB_CAP, THUMB_MAX);
     const travel = Math.max(trackHeight - thumbHeight, 0);
     const thumbTop = (scrollTop / max) * travel;
+    thumbTopRef.current = thumbTop;
     setGeom((prev) => {
       const same =
         prev.visible &&
@@ -200,7 +208,7 @@ export function FloatingScrollbar({ targetId = "app-main-scroll" }: FloatingScro
         left="50%"
         width={`${THUMB_W}px`}
         height={`${geom.thumbHeight}px`}
-        transform={`translate(-50%, ${geom.thumbTop}px)`}
+        transform={`translate(-50%, ${thumbTopRef.current}px)`}
         background={config.primaryColor}
         opacity={active ? 0.95 : 0.7}
         borderRadius="999px"

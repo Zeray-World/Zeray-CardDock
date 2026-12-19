@@ -25,7 +25,7 @@ import {
 } from "react-icons/lu";
 import { useState, useRef, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { useBackground, MAX_BG_IMAGES } from "@/contexts/background-context";
+import { useBackground, MAX_BG_IMAGES, MAX_BG_VIDEOS } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { useThemeMode } from "@/contexts/theme-mode-context";
 
@@ -986,11 +986,17 @@ function AppearanceSettings() {
     customBgImages,
     activeBgIndex,
     dynamicBgVideo,
+    dynamicBgVideos,
+    activeDynamicVideoIndex,
+    dynamicVideoRotateMode,
     setBackgroundMode,
     addCustomBgImage,
     removeCustomBgImage,
     setActiveBgIndex,
-    setDynamicBgVideo,
+    addDynamicBgVideo,
+    removeDynamicBgVideo,
+    setActiveDynamicVideoIndex,
+    setDynamicVideoRotateMode,
     liquidGlassEnabled,
     glassStyle,
     setGlassStyle,
@@ -1039,10 +1045,21 @@ function AppearanceSettings() {
     schedule();
     return () => window.clearTimeout(timer);
   }, [timeBgBoundaries]);
+  // 视频壁纸预览：只让「当前选中」的那一个自动播放，其余暂停（悬停任意卡片可临时预览）
+  const videoPreviewRefs = useRef<Array<HTMLVideoElement | null>>([]);
+  useEffect(() => {
+    if (backgroundMode !== "dynamic") return;
+    videoPreviewRefs.current.forEach((el, i) => {
+      if (!el) return;
+      if (i === activeDynamicVideoIndex) {
+        void el.play().catch(() => {});
+      } else {
+        el.pause();
+      }
+    });
+  }, [backgroundMode, activeDynamicVideoIndex, dynamicBgVideos]);
   // 刚添加的分组：名称输入框自动聚焦
   const [newTimeGroupId, setNewTimeGroupId] = useState<string | null>(null);
-  // 视频预览：走 /backgrounds/* 路由（视频存在程序数据目录）
-  const videoPreviewSrc = useMemo(() => backgroundAssetUrl(dynamicBgVideo), [dynamicBgVideo]);
   const titleColor = useColorModeValue("gray.800", "#ffffff");
   const cardBorder = useColorModeValue("gray.200", "#333333");
   const labelColor = useColorModeValue("gray.700", "#ffffff");
@@ -1133,7 +1150,12 @@ function AppearanceSettings() {
    * 背景视频上传：同样是「选文件 → 复制到程序目录 → 存副本路径」。
    * 视频体积大（10MB 起步），绝对不能走 base64，只能存路径。
    */
-  const pickAndCopyVideo = async (): Promise<{ path: string; name: string; size: number } | null> => {
+  const pickAndCopyVideo = async (): Promise<{
+    path: string;
+    name: string;
+    size: number;
+    converted?: boolean;
+  } | null> => {
     const picked = await pickBackgroundFile("video");
     if (!picked.ok) {
       if (picked.message && picked.message !== "已取消") {
@@ -1172,19 +1194,47 @@ function AppearanceSettings() {
       });
       return null;
     }
-    return { path: copied.path, name: copied.name, size: copied.size };
+    return {
+      path: copied.path,
+      name: copied.name,
+      size: copied.size,
+      converted: copied.converted === true,
+    };
   };
 
   const handleVideoUpload = async () => {
+    // 视频壁纸和图片背景一样支持多个（最多 MAX_BG_VIDEOS 个）
+    if (dynamicBgVideos.length >= MAX_BG_VIDEOS) {
+      toast({
+        title: `最多只能添加 ${MAX_BG_VIDEOS} 个视频壁纸`,
+        status: "warning",
+        duration: 2500,
+        isClosable: true,
+      });
+      return;
+    }
     const copied = await pickAndCopyVideo();
     if (!copied) return;
 
-    setDynamicBgVideo(copied.path);
+    const added = addDynamicBgVideo(copied.path);
+    if (!added) {
+      // 并发/上限兜底：刚复制进 backgrounds/ 的副本没人引用，顺手删掉别留垃圾
+      void deleteBackgroundAsset(copied.path);
+      toast({
+        title: `最多只能添加 ${MAX_BG_VIDEOS} 个视频壁纸`,
+        status: "warning",
+        duration: 2500,
+        isClosable: true,
+      });
+      return;
+    }
     toast({
       title: "背景视频已设置",
-      description: `${copied.name}（${(copied.size / 1024 / 1024).toFixed(1)} MB）`,
+      description: `${copied.name}（${(copied.size / 1024 / 1024).toFixed(1)} MB）${
+        copied.converted ? " · 原视频是 HEVC/H.265，已自动转成兼容格式" : ""
+      }`,
       status: "success",
-      duration: 2000,
+      duration: copied.converted ? 3200 : 2000,
       isClosable: true,
     });
   };
@@ -1201,9 +1251,11 @@ function AppearanceSettings() {
     setTimeBgGroupVideo(groupId, period, copied.path);
     toast({
       title: `已设置「${label}」视频`,
-      description: `${copied.name}（${(copied.size / 1024 / 1024).toFixed(1)} MB）`,
+      description: `${copied.name}（${(copied.size / 1024 / 1024).toFixed(1)} MB）${
+        copied.converted ? " · 已自动转成兼容格式" : ""
+      }`,
       status: "success",
-      duration: 2000,
+      duration: copied.converted ? 3200 : 2000,
       isClosable: true,
     });
   };
@@ -1899,8 +1951,8 @@ function AppearanceSettings() {
                   </LiquidGlassCard>
                 </HStack>
 
-                {/* 自动轮播：预设壁纸与自定义图片共用同一个开关 */}
-                {(backgroundMode === "preset" || backgroundMode === "image") && (
+                {/* 自动轮播：预设壁纸、自定义图片与多个视频壁纸共用同一个开关 */}
+                {(backgroundMode === "preset" || backgroundMode === "image" || backgroundMode === "dynamic") && (
                   <HStack justify="space-between" w="full">
                     <Box>
                       <Text fontSize="sm" color={labelColor} fontWeight="medium">
@@ -1909,13 +1961,42 @@ function AppearanceSettings() {
                       <Text fontSize="xs" color={subLabelColor} mt={0.5}>
                         {backgroundMode === "image"
                           ? t("settings.appearanceSettings.carouselDescImage")
-                          : t("settings.appearanceSettings.carouselDesc")}
+                          : backgroundMode === "dynamic"
+                            ? `每 10 秒按轮换规则自动切换视频壁纸（至少 2 个视频时生效）`
+                            : t("settings.appearanceSettings.carouselDesc")}
                       </Text>
                     </Box>
                     <ThemeSwitch
                       size="md"
                       isChecked={carouselEnabled}
                       onChange={() => setCarouselEnabled(!carouselEnabled)}
+                    />
+                  </HStack>
+                )}
+
+                {/* 视频壁纸轮换规则：只支持顺序轮换 / 随机轮换 */}
+                {backgroundMode === "dynamic" && dynamicBgVideos.length > 1 && (
+                  <HStack justify="space-between" w="full">
+                    <Box>
+                      <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                        轮换规则
+                      </Text>
+                      <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                        {dynamicVideoRotateMode === "random"
+                          ? "随机挑一个和当前不同的视频"
+                          : "按列表顺序依次切换"}
+                      </Text>
+                    </Box>
+                    <CustomSelect
+                      value={dynamicVideoRotateMode}
+                      onChange={(val) =>
+                        setDynamicVideoRotateMode(val === "random" ? "random" : "sequential")
+                      }
+                      width="140px"
+                      options={[
+                        { value: "sequential", label: "顺序轮换" },
+                        { value: "random", label: "随机轮换" },
+                      ]}
                     />
                   </HStack>
                 )}
@@ -2023,7 +2104,10 @@ function AppearanceSettings() {
                                 if (
                                   removedPath &&
                                   !removedPath.startsWith("data:") &&
-                                  /^[A-Za-z]:[\\/]/.test(removedPath)
+                                  /^[A-Za-z]:[\\/]/.test(removedPath) &&
+                                  // 同一张图片可以加进多个槽位（内容哈希同名）：
+                                  // 还有别的槽位指向它时不能删文件，否则剩下的那张直接破图
+                                  !customBgImages.some((p, i) => i !== index && p === removedPath)
                                 ) {
                                   void deleteBackgroundAsset(removedPath);
                                 }
@@ -2080,66 +2164,135 @@ function AppearanceSettings() {
                 )}
 
                 {backgroundMode === "dynamic" && (
-                  <HStack spacing={2} justify="flex-end">
-                    <Box
-                      position="relative"
-                      w="160px"
-                      h="90px"
-                      borderRadius="lg"
-                      overflow="hidden"
-                      border="2px solid"
-                      borderColor={dynamicBgVideo ? activeSlotBorder : emptySlotBorder}
-                    >
-                      {dynamicBgVideo ? (
-                        <>
-                          <video
-                            src={videoPreviewSrc!}
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                            }}
-                            muted
-                            loop
-                            autoPlay
-                          />
+                  <>
+                    <HStack spacing={2} justify="flex-end">
+                      {Array.from({ length: MAX_BG_VIDEOS }, (_, i) => i).map((index) => {
+                        const videoPath = dynamicBgVideos[index];
+                        const videoUrl = videoPath ? backgroundAssetUrl(videoPath) : null;
+                        const isActive = index === activeDynamicVideoIndex;
+                        return (
                           <Box
-                            position="absolute"
-                            top={1}
-                            right={1}
-                            onClick={() => setDynamicBgVideo(null)}
-                            bg="blackAlpha.600"
-                            borderRadius="full"
-                            p={0.5}
-                            cursor="pointer"
-                            _hover={{ bg: "blackAlpha.800" }}
+                            key={index}
+                            position="relative"
+                            w="160px"
+                            h="90px"
+                            borderRadius="lg"
+                            overflow="hidden"
+                            border="2px solid"
+                            borderColor={
+                              videoPath
+                                ? isActive
+                                  ? activeSlotBorder
+                                  : cardBorder
+                                : emptySlotBorder
+                            }
+                            cursor={videoPath ? "pointer" : "default"}
+                            onClick={() => {
+                              if (videoPath) setActiveDynamicVideoIndex(index);
+                            }}
                             transition="all 0.2s"
+                            _hover={videoPath ? { borderColor: activeSlotBorder, transform: "scale(1.02)" } : {}}
                           >
-                            <LuX size={12} color="white" />
+                            {videoPath && videoUrl ? (
+                              <>
+                                <video
+                                  ref={(el) => {
+                                    videoPreviewRefs.current[index] = el;
+                                  }}
+                                  src={videoUrl}
+                                  style={{
+                                    width: "100%",
+                                    height: "100%",
+                                    objectFit: "cover",
+                                    display: "block",
+                                  }}
+                                  muted
+                                  loop
+                                  playsInline
+                                  preload="metadata"
+                                  onMouseEnter={(e) => {
+                                    void e.currentTarget.play().catch(() => {});
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    if (!isActive) e.currentTarget.pause();
+                                  }}
+                                />
+                                <Box
+                                  position="absolute"
+                                  top={1}
+                                  right={1}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const removedPath = dynamicBgVideos[index];
+                                    removeDynamicBgVideo(index);
+                                    // 程序目录里的副本一起删（和图片背景一致）；
+                                    // ⚠️ 但同一个文件可能还被时间变换分组 / 其它槽位引用：
+                                    //    同一源文件复制出来的路径完全相同（按内容哈希命名），
+                                    //    直接删会把别处还在用的壁纸一起弄丢，必须确认没人引用再删。
+                                    if (removedPath && /^[A-Za-z]:[\\/]/.test(removedPath)) {
+                                      const usedByTimeGroup = timeBgGroups.some((g) =>
+                                        Object.values(g.videos).includes(removedPath)
+                                      );
+                                      const stillInList = dynamicBgVideos.some(
+                                        (p, i) => i !== index && p === removedPath
+                                      );
+                                      if (!usedByTimeGroup && !stillInList) {
+                                        void deleteBackgroundAsset(removedPath);
+                                      }
+                                    }
+                                  }}
+                                  bg="blackAlpha.600"
+                                  borderRadius="full"
+                                  p={0.5}
+                                  cursor="pointer"
+                                  _hover={{ bg: "blackAlpha.800" }}
+                                  transition="all 0.2s"
+                                >
+                                  <LuX size={12} color="white" />
+                                </Box>
+                                {isActive && (
+                                  <Box
+                                    position="absolute"
+                                    bottom={1}
+                                    left="50%"
+                                    transform="translateX(-50%)"
+                                    bg="blue.500"
+                                    borderRadius="full"
+                                    px={1.5}
+                                    py={0.5}
+                                  >
+                                    <LuCheck size={10} color="white" />
+                                  </Box>
+                                )}
+                              </>
+                            ) : (
+                              <Flex
+                                w="100%"
+                                h="100%"
+                                bg={emptySlotBg}
+                                align="center"
+                                justify="center"
+                                cursor="pointer"
+                                onClick={handleVideoAddClick}
+                                _hover={{ bg: cmv("gray.200", "#222222") }}
+                                transition="all 0.2s"
+                                flexDirection="column"
+                                gap={1}
+                              >
+                                <LuUpload size={18} color={subLabelColor} />
+                                <Text fontSize="xs" color={subLabelColor}>
+                                  {t("settings.appearanceSettings.uploadVideo")}
+                                </Text>
+                              </Flex>
+                            )}
                           </Box>
-                        </>
-                      ) : (
-                        <Flex
-                          w="100%"
-                          h="100%"
-                          bg={emptySlotBg}
-                          align="center"
-                          justify="center"
-                          cursor="pointer"
-                          onClick={handleVideoAddClick}
-                          _hover={{ bg: cmv("gray.200", "#222222") }}
-                          transition="all 0.2s"
-                          flexDirection="column"
-                          gap={1}
-                        >
-                          <LuUpload size={20} color={subLabelColor} />
-                          <Text fontSize="xs" color={subLabelColor}>
-                            {t("settings.appearanceSettings.uploadVideo")}
-                          </Text>
-                        </Flex>
-                      )}
-                    </Box>
-                  </HStack>
+                        );
+                      })}
+                    </HStack>
+                    <Text fontSize="xs" color={subLabelColor} textAlign="right">
+                      最多 {MAX_BG_VIDEOS} 个视频；点击某个视频设为当前并停用自动轮播，点右上角 × 移除。
+                    </Text>
+                  </>
                 )}
 
                 {backgroundMode === "time" && (

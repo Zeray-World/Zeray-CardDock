@@ -861,6 +861,161 @@ def _human_bytes(n: int) -> str:
     return f"{size:.1f} TB"
 
 
+# ---- 背景视频编码探测 / 转码（HEVC 在 WebView2 里放不出来）-----------------
+#
+# 用户实测：抖音下载的 mp4 多是 H.265/HEVC（MP4 里视频轨 fourcc 是 hvc1 / hev1）。
+# Windows 默认没装「HEVC 视频扩展」时，WebView2 的 <video> 解不了这种流：
+# 加载失败 → 背景区什么都看不到，以前 <video> 的 error 又只打了 console.error，
+# 用户看到的就是「选进去了但啥都没有、程序静默失败」。
+#
+# 这里在导入背景视频时先读 MP4 盒结构识别视频轨编码：
+#   · HEVC（hvc1 / hev1）→ 系统有 ffmpeg 就自动转成 H.264/MP4 再入库；
+#     没有 ffmpeg 就返回明确原因，不把放不出来的文件静默存进去
+#   · 其它编码（avc1 等）→ 原样复制，行为不变
+_MP4_VIDEO_CODECS_UNSUPPORTED = {"hvc1", "hev1"}
+
+
+def _mp4_video_codec(path: Path) -> str:
+    """读 MP4/MOV 里视频轨的编码 fourcc（如 hvc1 / avc1）；不是 MP4 / 读不出返回 ""。
+
+    纯标准库按盒结构 seek 解析（不整文件读入内存，几十 GB 也只读盒头 + stsd），
+    不依赖 ffprobe。解析容错：任何一步异常都当作「未知编码」返回 ""。
+    """
+    import struct as _struct
+
+    def read_at(f, off: int, n: int) -> bytes:
+        f.seek(off)
+        return f.read(n)
+
+    def iter_boxes(f, start: int, end: int):
+        """逐个产出 start..end 范围内的直接子盒 (类型, 负载起点, 盒子终点)。"""
+        off = start
+        while off + 8 <= end:
+            head = read_at(f, off, 8)
+            if len(head) < 8:
+                return
+            size, typ = _struct.unpack(">I4s", head)
+            hdr = 8
+            if size == 1:
+                ext = read_at(f, off + 8, 8)
+                if len(ext) < 8:
+                    return
+                size = _struct.unpack(">Q", ext)[0]
+                hdr = 16
+            elif size == 0:
+                size = end - off
+            if size < hdr or off + size > end:
+                return
+            yield typ, off + hdr, off + size
+            off += size
+
+    def codec_of_trak(f, body: int, box_end: int) -> str:
+        for typ, b2, e2 in iter_boxes(f, body, box_end):
+            if typ != b"mdia":
+                continue
+            handler = b""
+            minf = None
+            for t2, mb, me in iter_boxes(f, b2, e2):
+                if t2 == b"hdlr":
+                    # version/flags(4) + pre_defined(4) + handler_type(4)
+                    h = read_at(f, mb, 12)
+                    if len(h) >= 12:
+                        handler = h[8:12]
+                elif t2 == b"minf":
+                    minf = (mb, me)
+            if handler != b"vide" or minf is None:
+                continue
+            for t3, sb, se in iter_boxes(f, minf[0], minf[1]):
+                if t3 != b"stbl":
+                    continue
+                for t4, db, de in iter_boxes(f, sb, se):
+                    if t4 != b"stsd":
+                        continue
+                    # version/flags(4) + entry_count(4) 之后：entry_size(4) + format(4)
+                    entry = read_at(f, db + 8, 8)
+                    if len(entry) < 8:
+                        continue
+                    fmt = entry[4:8]
+                    if len(fmt) == 4 and all(32 <= c < 127 for c in fmt):
+                        return fmt.decode("ascii")
+        return ""
+
+    try:
+        with open(path, "rb") as f:
+            total = f.seek(0, 2)
+            if total <= 8:
+                return ""
+            for typ, body, box_end in iter_boxes(f, 0, total):
+                if typ != b"moov":
+                    continue
+                for t2, b2, e2 in iter_boxes(f, body, box_end):
+                    if t2 == b"trak":
+                        codec = codec_of_trak(f, b2, e2)
+                        if codec:
+                            return codec
+                return ""
+    except Exception:
+        return ""
+    return ""
+
+
+def _find_ffmpeg() -> str:
+    """找一个可用的 ffmpeg 可执行文件（PATH 或常见安装目录）；没有返回 ""。"""
+    return _first_existing_file(
+        [
+            _env_file("LOCALAPPDATA", "Programs", "ffmpeg", "bin", "ffmpeg.exe"),
+            _env_file("ProgramFiles", "ffmpeg", "bin", "ffmpeg.exe"),
+        ]
+    ) or _first_on_path(["ffmpeg", "ffmpeg.exe"])
+
+
+def _transcode_to_h264_mp4(src: Path, dst: Path) -> tuple[bool, str]:
+    """把视频转成 H.264/AAC 的 MP4（WebView2 稳定可播）；成功返回 (True, "")。
+
+    先写同目录 `.conv.tmp.mp4` 临时文件，ffmpeg 成功后再 os.replace 到目标，
+    失败就删临时文件 —— 绝不留下半截视频。宽高压成偶数（H.264 要求 yuv420p 宽高偶数，
+    部分手机/剪辑导出是奇数尺寸，不处理会直接编码失败）。
+    """
+    ffmpeg = _find_ffmpeg()
+    if not ffmpeg:
+        return False, "没找到 ffmpeg"
+    tmp = dst.with_name(dst.name + ".conv.tmp.mp4")
+    cmd = [
+        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+        "-i", str(src),
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+        "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(tmp),
+    ]
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=600,
+            creationflags=flags,
+        )
+        if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 0:
+            lines = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
+            reason = lines[-1][:200] if lines else f"ffmpeg 退出码 {proc.returncode}"
+            return False, reason
+        os.replace(tmp, dst)
+        return True, ""
+    except Exception as exc:
+        return False, str(exc)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
 def _rel_to_app(p: Path) -> str:
     """取相对程序目录的路径字符串（不在程序目录内返回空串）。
 
@@ -2437,7 +2592,9 @@ class Api:
         直接引用原路径会导致「上次好好的壁纸这次打不开」。
         复制到**项目根目录的 backgrounds/** 之后，只有用户主动清数据才会消失。
 
-        返回 {"ok": bool, "path": str, "name": str, "size": int, "message": str}
+        返回 {"ok": bool, "path": str, "name": str, "size": int, "converted": bool, "message": str}
+        kind="video" 时：HEVC/H.265 会自动用 ffmpeg 转成 H.264（converted=True）；
+        没有 ffmpeg 或转码失败则 ok=False 并说明原因（不能静默存一个 WebView2 放不出的视频）。
         """
         try:
             src = Path(source)
@@ -2477,10 +2634,41 @@ class Api:
                 suffix = ""
             dst = dst_dir / f"{ascii_stem}_{stem_hash}{suffix}"
 
+            # ── 背景视频：HEVC/H.265 自动转成 H.264 再入库 ────────────────
+            # WebView2 在没装「HEVC 视频扩展」的 Windows 上放不出 HEVC 视频，
+            # 存进去只会让背景区一片空（用户实测的「静默失败」）。
+            # 有 ffmpeg 就转成 H.264；没有就明确报错让用户自己转，绝不静默入库。
+            converted = False
+            if kind == "video":
+                codec = _mp4_video_codec(src)
+                if codec in _MP4_VIDEO_CODECS_UNSUPPORTED:
+                    if not _find_ffmpeg():
+                        msg = (
+                            "这个视频是 HEVC（H.265）编码，Windows 自带的 WebView 无法解码播放。"
+                            "请把它转成 H.264 编码的 MP4 再选（剪映 / 格式工厂 / HandBrake 都可以），"
+                            "或安装微软「HEVC 视频扩展」后再试。"
+                        )
+                        log(f"[背景] 拒绝 HEVC 视频（没有 ffmpeg 可转码）：{src}")
+                        return {"ok": False, "path": "", "name": src.name, "size": 0, "message": msg}
+                    # 转码产物固定是 .mp4（H.264 + AAC），文件名带 _h264 后缀：
+                    # 和历史上直接拷进来的 HEVC 同名副本区分开，前端靠路径变化重新加载 <video>。
+                    dst = dst_dir / f"{ascii_stem}_{stem_hash}_h264.mp4"
+                    ok_conv, conv_err = _transcode_to_h264_mp4(src, dst)
+                    if not ok_conv:
+                        msg = (
+                            f"这个视频是 HEVC（H.265）编码，自动转成兼容格式失败：{conv_err}。"
+                            "请手动转成 H.264 编码的 MP4 再选。"
+                        )
+                        log(f"[背景] HEVC 视频转码失败 {src}：{conv_err}")
+                        return {"ok": False, "path": "", "name": src.name, "size": 0, "message": msg}
+                    converted = True
+                    log(f"[背景] HEVC 视频已自动转成 H.264：{src} -> {dst}")
+
             # 内容文件名里带 hash（路径+大小+mtime），所以同名必然同内容。
             # 但**不能**因为 exists 就跳过：可能是上次复制中断留下的半截文件。
             # 用 _copy_atomic 覆盖它（原子替换，中途失败不会破坏已有文件）。
-            _copy_atomic(src, dst)
+            if not converted:
+                _copy_atomic(src, dst)
 
             # ── 隐藏备份：防外部删除的兜底 ─────────────────────────────
             # 实测 backgrounds/ 下的文件会被程序之外的进程反复删除（删除者身份
@@ -2497,7 +2685,7 @@ class Api:
             size = dst.stat().st_size if dst.exists() else 0
             log(f"[背景] 已复制 {src.name} -> {dst}（{size} 字节）")
             # name 必须是用户能看懂的原文件名（toast 直接展示它）；磁盘名是哈希
-            return {"ok": True, "path": str(dst), "name": src.name, "size": size, "message": ""}
+            return {"ok": True, "path": str(dst), "name": src.name, "size": size, "converted": converted, "message": ""}
         except OSError as exc:
             log(f"[背景] 复制失败：{exc}")
             return {"ok": False, "path": "", "name": "", "size": 0, "message": f"复制失败：{exc}"}
