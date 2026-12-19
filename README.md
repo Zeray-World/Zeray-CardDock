@@ -178,3 +178,7 @@ python -m py_compile main.py 启动.py
 ## 许可证
 
 见 [LICENSE](./LICENSE)。
+
+---
+
+完整功能清单见 [`全功能介绍.md`](./全功能介绍.md)。
