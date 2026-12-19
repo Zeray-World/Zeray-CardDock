@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.10";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "1.1.11";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,27 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "1.1.11",
+    date: "2026-12-19",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "批量复制结束后全屏遮罩不再永远卡住，结果面板可以正常打开；超过 100 项时提示会如实说明剩余待复制数量。",
+          "一键提权成功后会真正关闭旧窗口，不再出现双实例、固定端口被占导致设置丢失的问题。",
+          "文件夹卡片与其它内置大图标在网格 / 极简模式下正常显示图标，不再退化成首字母色块。",
+          "编辑卡片改路径时旧路径会记入删除记忆，刷新不再长出重复卡；旧程序副本会按统一口径进备份，换成另一个 exe 时不再保留旧程序图标。",
+          "设置页问候语与默认启动页以 设置.json 为权威，不再因为 localStorage 过期而显示空数据并覆盖原配置。",
+          "复制模式导入进度不再卡在 100%，进入复制阶段会归零重算并隐藏无法生效的取消按钮，不再显示假的「已取消」。",
+          "重定向弹窗在探测新路径期间禁用「下一步」，选路径后清空旧探测结果，不再能绕过库内路径与磁盘空间校验。",
+          "背景资源校验失败时保留原壁纸列表；移除壁纸同步清理隐藏备份、不再自动复活；上传提示显示原始文件名。",
+          "修复缩略图批量同名目标互相覆盖、7z 备份丢空目录、EXIF 照片缩略图方向错误、单文件复制进度停在 0%、3 位十六进制颜色输入异常。",
+          "修复冷启动只读保护在后端超时时失效、开机自启失败被误判为不支持、备份 delete-page 提示错误、删除非当前分页后重启打开错误标签、界面原样显示 Markdown 符号、安装依赖 --check 仍会安装等问题。",
+        ],
+      },
+    ],
+  },
   {
     version: "1.1.10",
     date: "2026-12-18",

@@ -624,6 +624,7 @@ function fmtSize(bytes: number): string {
 
 const REASON_LABEL: Record<string, string> = {
   delete: "删除时备份",
+  "delete-page": "删除分页时备份",
   redirect: "重定向时备份",
   cleanup: "批量删除时备份",
 };

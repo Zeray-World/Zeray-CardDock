@@ -326,8 +326,11 @@ def find_node() -> str | None:
     return None
 
 
-def check_frontend(skip: bool) -> bool:
-    """检查 Node.js 与 pnpm；必要的话装依赖并构建 dist/。"""
+def check_frontend(skip: bool, check_only: bool = False) -> bool:
+    """检查 Node.js 与 pnpm；必要的话装依赖并构建 dist/。
+
+    check_only=True（--check）时只报告缺什么、不执行安装或构建。
+    """
     title("前端环境")
 
     if skip:
@@ -372,6 +375,10 @@ def check_frontend(skip: bool) -> bool:
     # 1) 装 node 依赖（node_modules 不存在或为空才装）
     need_install = not node_modules.exists() or not any(node_modules.iterdir())
     if need_install:
+        if check_only:
+            say("[缺失] 尚未安装前端依赖（node_modules 不存在或为空）。")
+            say("       去掉 --check 运行 `python 安装依赖.py` 即可自动安装。")
+            return False
         say("[安装] 正在安装前端依赖（首次约 1~3 分钟，请耐心等待）…")
         cmd = runner + ["install"]
         code, out = run(cmd, timeout=1200)
@@ -389,6 +396,10 @@ def check_frontend(skip: bool) -> bool:
 
     # 2) 构建产物（没有 dist/index.html 才构建）
     if not dist_index.exists():
+        if check_only:
+            say("[缺失] 前端尚未构建（dist/index.html 不存在）。")
+            say("       去掉 --check 运行 `python 安装依赖.py` 即可自动构建。")
+            return False
         say("[构建] 正在构建前端页面（约 30 秒）…")
         cmd = runner + ["run", "build"]
         code, out = run(cmd, timeout=900)
@@ -471,7 +482,7 @@ def main() -> int:
             say("       运行 `python 安装依赖.py` 即可自动安装。")
             return 1
         say("[结论] Python 依赖齐全。")
-        if not check_frontend(args.skip_frontend):
+        if not check_frontend(args.skip_frontend, check_only=True):
             return 1
         say("[结论] 全部就绪，可以直接双击 `启动.py`。")
         return 0

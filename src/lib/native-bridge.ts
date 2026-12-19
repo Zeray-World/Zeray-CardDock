@@ -313,17 +313,13 @@ export interface DataStatus {
  *     调用方会看到 exists:true + healthy:false 并进保护模式。
  *     如果这里把它也兜成 healthy:true，就又开了一条覆盖真文件的路径。
  */
-export async function dataStatus(kind: AppDataKind): Promise<DataStatus> {
+export async function dataStatus(kind: AppDataKind): Promise<DataStatus | null> {
   const r = await native.call<DataStatus>("data_status", kind);
   if (r && typeof r === "object") return r;
-  return {
-    ok: false,
-    exists: false,
-    bytes: 0,
-    healthy: true,
-    quarantinePath: "",
-    message: "",
-  };
+  // null = 真的问不到后端（接口不存在 / 冷启动超时）。
+  // 不能返回兜底对象：调用方会误以为「状态已知且文件不存在」，
+  // 桌面端冷启动等待超时时就会跳过只读保护、把旧镜像当健康数据。
+  return null;
 }
 
 /**

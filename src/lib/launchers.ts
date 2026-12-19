@@ -690,7 +690,7 @@ export async function saveLaunchers(
   // ── 写前校验：磁盘上那份文件还能读吗？ ──
   try {
     const st = await dataStatus("launchers");
-    if (st.exists && !st.healthy) {
+    if (st && st.exists && !st.healthy) {
       const where = st.quarantinePath ? `（原文件已备份到 ${st.quarantinePath}）` : "";
       return {
         ok: false,

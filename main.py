@@ -589,7 +589,7 @@ def _archive_rel(p: Path, base: Path) -> str:
 
 
 def _walk_archive_entries(src: Path):
-    """遍历要归档的文件，产出 (绝对路径, 归档内相对路径)。
+    """遍历要归档的条目，产出 (绝对路径, 归档内相对路径)。
 
     归档根就是源文件/目录**本身的名字** —— 和原来的备份目录结构一致
     （backups/<id>/<原名>），还原时才能原样放回 library。
@@ -604,6 +604,20 @@ def _walk_archive_entries(src: Path):
                 yield fp, _archive_rel(fp, base)
     else:
         yield src, src.name
+
+
+def _walk_empty_dirs(src: Path):
+    """产出目录树里的空目录（归档内相对路径，以 / 结尾），保留空目录用。"""
+    if not src.is_dir():
+        return
+    base = src.parent
+    for root, _dirs, files in os.walk(src):
+        rootp = Path(root)
+        try:
+            if not files and not any(True for _ in os.scandir(rootp)):
+                yield _archive_rel(rootp, base).rstrip("/") + "/"
+        except OSError:
+            continue
 
 
 def _create_zip_archive(src: Path, arc: Path) -> None:
@@ -653,6 +667,15 @@ def _create_7z_py7zr(src: Path, arc: Path) -> None:
             except OSError as exc:
                 skipped.append((str(fp), str(exc)))
                 log(f"[备份] 7z 写入失败（文件无法写入压缩包）：{fp}：{exc}")
+        # ‼️ py7zr 只写文件不会自动带入空目录；有些项目/游戏依赖空目录
+        #    （logs、save 之类），缺了还原后启动会报错，必须显式写空目录条目。
+        if src.is_dir():
+            for rel in _walk_empty_dirs(src):
+                try:
+                    zf.write(str(src.parent / rel.rstrip("/")), rel)
+                except OSError as exc:
+                    skipped.append((str(src.parent / rel), str(exc)))
+                    log(f"[备份] 7z 写入空目录失败：{rel}：{exc}")
     if skipped:
         preview = "；".join(f"{p}（{e}）" for p, e in skipped[:3])
         raise OSError(
@@ -1146,7 +1169,7 @@ def _copytree_with_progress(
     shutil.copytree(src, dst, copy_function=_hook, dirs_exist_ok=dirs_exist_ok)
 
 
-def _copy_atomic(src: Path, dst: Path) -> None:
+def _copy_atomic(src: Path, dst: Path, on_progress=None) -> None:
     """把 src 复制到 dst：先写临时文件、成功后再原子替换。
 
     ⚠️ 为什么不能直接 `if not dst.exists(): shutil.copy2(src, dst)`：
@@ -1160,10 +1183,27 @@ def _copy_atomic(src: Path, dst: Path) -> None:
       2. 校验字节数与源一致（防"写了一半却报成功"）
       3. 用 os.replace 原子替换到目标名
       4. 任何一步失败都清掉临时文件，不让残骸留在目录里
+
+    on_progress：可选，按已写字节数回调（单文件大文件复制进度用）。
     """
     tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.part")
     try:
-        shutil.copy2(src, tmp)
+        if on_progress is None:
+            shutil.copy2(src, tmp)
+        else:
+            with open(src, "rb") as fsrc, open(tmp, "wb") as fdst:
+                while True:
+                    chunk = fsrc.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    fdst.write(chunk)
+                    on_progress(len(chunk))
+                fdst.flush()
+                os.fsync(fdst.fileno())
+            try:
+                shutil.copystat(src, tmp)
+            except OSError:
+                pass
         expected = src.stat().st_size
         actual = tmp.stat().st_size
         if actual != expected:
@@ -2350,7 +2390,8 @@ class Api:
 
             size = dst.stat().st_size if dst.exists() else 0
             log(f"[背景] 已复制 {src.name} -> {dst}（{size} 字节）")
-            return {"ok": True, "path": str(dst), "name": dst.name, "size": size, "message": ""}
+            # name 必须是用户能看懂的原文件名（toast 直接展示它）；磁盘名是哈希
+            return {"ok": True, "path": str(dst), "name": src.name, "size": size, "message": ""}
         except OSError as exc:
             log(f"[背景] 复制失败：{exc}")
             return {"ok": False, "path": "", "name": "", "size": 0, "message": f"复制失败：{exc}"}
@@ -2383,6 +2424,16 @@ class Api:
             if resolved.exists():
                 resolved.unlink()
                 log(f"[背景] 已删除 {resolved}")
+            # 同步清理隐藏备份：否则用户删除的壁纸会永远残留在
+            # backups/backgrounds_backup（界面不允许清理），且下次启动
+            # resolve_background_assets 还会把它从备份自动复活。
+            try:
+                bak = _backgrounds_backup_dir() / resolved.name
+                if bak.is_file():
+                    bak.unlink()
+                    log(f"[背景] 已同步删除备份副本 {bak}")
+            except OSError as exc:
+                log(f"[背景] 备份副本删除失败（不影响移除）：{exc}")
             return {"ok": True, "message": ""}
         except OSError as exc:
             log(f"[背景] 删除失败：{exc}")
@@ -4149,8 +4200,15 @@ class Api:
                         "current": src.name,
                     }
                 )
+            def _tick(n: int) -> None:
+                with _COPY_PROGRESS_LOCK:
+                    _COPY_PROGRESS["done_bytes"] = int(_COPY_PROGRESS.get("done_bytes") or 0) + n
+
             try:
-                _copy_atomic(src, dst)
+                _copy_atomic(src, dst, on_progress=_tick)
+                with _COPY_PROGRESS_LOCK:
+                    _COPY_PROGRESS["done_files"] = 1
+                    _COPY_PROGRESS["done_bytes"] = src_size
             finally:
                 _copy_progress_finish()
             size = dst.stat().st_size if dst.exists() else 0
@@ -5985,7 +6043,10 @@ class Api:
 
             raw_list = [p for p in (paths or []) if isinstance(p, str) and p.strip()]
             resolved: list[str] = []
-            key_map: dict[str, str] = {}  # 绝对路径 -> 原始路径
+            # 绝对路径 -> 原始路径列表（多个原路径可能解析到同一目标，如
+            # app.exe 与指向它的 app.lnk，或相对/绝对写法各出现一次；
+            # 用 list 回填，不能用一个 raw 覆盖另一个，否则其中一张卡永远查不到结果）。
+            raw_by_abs: dict[str, list[str]] = {}
             for raw in raw_list:
                 p = _resolve_app_path(raw)
                 if p is None:
@@ -5996,15 +6057,24 @@ class Api:
                         p = Path(real)
                 abs_s = str(p)
                 resolved.append(abs_s)
-                key_map[abs_s] = raw
+                raw_by_abs.setdefault(abs_s, []).append(raw)
 
             r = thumbnails.make_thumbnails_batch(
                 resolved, size=size, force_icon_for=list(force_icon_exts or [])
             )
-            # 把结果 key 换回调用方传进来的原路径
+            # 把结果 key 换回调用方传进来的每一个原路径
+            raw_items = r.get("items") or {}
             items = {}
-            for abs_s, info in (r.get("items") or {}).items():
-                items[key_map.get(abs_s, abs_s)] = info
+            for abs_s, raws in raw_by_abs.items():
+                info = raw_items.get(abs_s)
+                if info is None:
+                    continue
+                for raw in raws:
+                    items[raw] = info
+            # 未解析到的原路径（解析失败等）保持原样返回（若有）
+            for abs_s, info in raw_items.items():
+                if abs_s not in raw_by_abs:
+                    items[abs_s] = info
             return {**r, "items": items}
         except Exception as exc:
             log(f"[缩略图] 批量生成失败：{exc}")
@@ -6204,6 +6274,13 @@ class Api:
                 return {"ok": False, "message": msg}
 
             log("[提权] 已启动管理员实例，准备关闭当前窗口")
+            # ⚠️ 必须先放行关闭事件：destroy() → window.destroy() 在本机 pywebview
+            #    WinForms 里走的是 Form.Close() → FormClosing → on_window_closing()。
+            #    ask 行为下 _exit_confirmed 为 False 会弹退出确认框、窗口根本不关；
+            #    minimize 行为下会被收进托盘——而 destroy() 已先销毁托盘 → 留下
+            #    看不见的旧进程占着 5200 端口，新实例只能换随机端口（设置读不到）。
+            self._exit_confirmed = True
+            self._exit_dialog_open = False
             # 稍等让新窗口起来，再关掉自己，避免"闪一下没了"
             threading.Timer(1.2, self.destroy).start()
             return {"ok": True, "message": "已以管理员身份重新启动"}

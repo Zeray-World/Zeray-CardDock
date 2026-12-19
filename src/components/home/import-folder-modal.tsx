@@ -430,7 +430,7 @@ export function ImportFolderModal({
                     </Text>
                     <Text fontSize="11px" color={TEXT_SUB} mt={0.5} lineHeight="tall">
                       拷完之后就和这个文件夹没关系了 —— 原目录可以直接删，
-                      卡片照样能打开。但也因为脱离了源目录，**不会自动同步**。
+                      卡片照样能打开。但也因为脱离了源目录，<b>不会自动同步</b>。
                     </Text>
                   </Box>
                 </HStack>

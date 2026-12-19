@@ -46,6 +46,8 @@ export function useAddProgress() {
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const totalTasksRef = useRef(1);
   const cancelledRef = useRef(false);
+  /** 复制阶段一旦开始就无法取消，锁定后忽略取消点击并隐藏取消按钮 */
+  const cancelLockedRef = useRef(false);
 
   const stopPoll = useCallback(() => {
     if (timerRef.current) {
@@ -83,6 +85,7 @@ export function useAddProgress() {
       percentRef.current = 0;
       totalTasksRef.current = Math.max(1, options.totalTasks ?? 1);
       cancelledRef.current = false;
+      cancelLockedRef.current = false;
 
       island.showPersistent({
         id: ISLAND_ID,
@@ -96,6 +99,8 @@ export function useAddProgress() {
         elevated: options.elevated,
         onCancel: options.onCancel
           ? () => {
+              // 复制阶段开始后后端不会中途停，点击取消不能伪造「已取消」
+              if (cancelLockedRef.current) return;
               cancelledRef.current = true;
               island.updatePersistent(
                 ISLAND_ID,
@@ -164,10 +169,49 @@ export function useAddProgress() {
     [push]
   );
 
+  /**
+   * 进入新阶段（如建卡 → 复制文件）时把百分比归零，
+   * 否则上一阶段已到 100% 会把后续真实进度用 Math.max 钳死在 100%。
+   */
+  const reset = useCallback(
+    (right?: string) => {
+      if (cancelledRef.current) return;
+      percentRef.current = 0;
+      island.updatePersistent(
+        ISLAND_ID,
+        {
+          progress: 0,
+          progressMode: "text",
+          description: right ?? "处理中…",
+          status: "success",
+        },
+        false
+      );
+    },
+    [island]
+  );
+
+  /** 复制阶段开始后无法取消：隐藏取消按钮并锁住取消逻辑 */
+  const disableCancel = useCallback(() => {
+    cancelLockedRef.current = true;
+    island.updatePersistent(ISLAND_ID, { onCancel: undefined }, false);
+  }, [island]);
+
   const finish = useCallback(
     (ok: boolean, message?: string, cancelled = false) => {
       stopPoll();
       if (closeTimerRef.current) clearTimeout(closeTimerRef.current);
+      // ok=true 代表操作真的完成了，优先于可能残留的 cancelledRef（取消点得太晚时）
+      if (ok) {
+        percentRef.current = 100;
+        island.updatePersistent(
+          ISLAND_ID,
+          { progress: 100, description: "完成", status: "success", progressMode: "text" },
+          true
+        );
+        closeTimerRef.current = setTimeout(() => island.closePersistent(ISLAND_ID), DONE_HOLD_MS);
+        return;
+      }
       if (cancelled || cancelledRef.current) {
         percentRef.current = Math.min(percentRef.current, 100);
         island.updatePersistent(
@@ -178,26 +222,16 @@ export function useAddProgress() {
         closeTimerRef.current = setTimeout(() => island.closePersistent(ISLAND_ID), DONE_HOLD_MS);
         return;
       }
-      if (ok) {
-        percentRef.current = 100;
-        island.updatePersistent(
-          ISLAND_ID,
-          { progress: 100, description: "完成", status: "success", progressMode: "text" },
-          true
-        );
-        closeTimerRef.current = setTimeout(() => island.closePersistent(ISLAND_ID), DONE_HOLD_MS);
-      } else {
-        island.updatePersistent(
-          ISLAND_ID,
-          {
-            description: message || "失败",
-            status: "error",
-            progressMode: "text",
-          },
-          true
-        );
-        closeTimerRef.current = setTimeout(() => island.closePersistent(ISLAND_ID), FAIL_HOLD_MS);
-      }
+      island.updatePersistent(
+        ISLAND_ID,
+        {
+          description: message || "失败",
+          status: "error",
+          progressMode: "text",
+        },
+        true
+      );
+      closeTimerRef.current = setTimeout(() => island.closePersistent(ISLAND_ID), FAIL_HOLD_MS);
     },
     [island, stopPoll]
   );
@@ -210,5 +244,5 @@ export function useAddProgress() {
     [stopPoll]
   );
 
-  return { start, update, finish };
+  return { start, update, reset, disableCancel, finish };
 }

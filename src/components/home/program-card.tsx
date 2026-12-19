@@ -17,7 +17,7 @@ import { Box, Flex, HStack, Text, Tooltip } from "@chakra-ui/react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Check, FolderOpen, MoreVertical } from "lucide-react";
 import { useRef, useState } from "react";
-import { LauncherIconView, isImageIcon } from "@/components/home/launcher-icons";
+import { LauncherIconView, isImageIcon, presetKeyOf } from "@/components/home/launcher-icons";
 import { useThemeSurface } from "@/hooks/use-theme-surface";
 import { useThumbnail } from "@/hooks/use-thumbnail";
 import { getContrastColor, hexToRgba } from "@/lib/color-utils";
@@ -269,6 +269,7 @@ export function ProgramCard({
                 ? "transparent"
                 : t.cardTileBg
             }
+            color={t.cardText}
             overflow="hidden"
           >
             {thumb.url && isImageIcon(thumb.url) ? (
@@ -280,6 +281,8 @@ export function ProgramCard({
                 style={{ objectFit: "contain", display: "block", pointerEvents: "none" }}
                 draggable={false}
               />
+            ) : presetKeyOf(thumb.url) ? (
+              <LauncherIconView icon={thumb.url} size={iconSize - 10} />
             ) : (
               <LetterTile name={item.name} size={iconSize - 10} />
             )}
@@ -494,6 +497,22 @@ export function ProgramCard({
                 ) : (
                   <LauncherIconView icon={thumb.url} size={s.iconInner} />
                 )}
+              </Flex>
+            ) : presetKeyOf(thumb.url) ? (
+              <Flex
+                w={`${s.icon}px`}
+                h={`${s.icon}px`}
+                align="center"
+                justify="center"
+                borderRadius={`${s.iconRadius}px`}
+                bg={t.cardTileBg}
+                border={`1px solid ${t.cardTileBorder}`}
+                boxShadow={`inset 0 1px 0 ${t.cardTileBorder}`}
+                color={t.cardText}
+                overflow="hidden"
+                position="relative"
+              >
+                <LauncherIconView icon={thumb.url} size={s.iconInner} />
               </Flex>
             ) : (
               <LetterTile name={item.name} size={s.icon} />

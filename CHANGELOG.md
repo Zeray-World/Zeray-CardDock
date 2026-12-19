@@ -4,6 +4,68 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.1.11] - 2026-12-19
+
+### 修复
+
+- **批量复制完成后界面永久卡在遮罩上、结果面板打不开**（`src/pages/BatchPage.tsx`）：
+  `busy` 以前用 `running !== null` 判断，复制结束后 `running` 仍是数组，遮罩永不消失，
+  而结果面板条件 `!busy && running !== null` 恒假。现在引入 `phase = idle / copying / done`，
+  结束后进入结果面板、点「知道了」回到页面。
+- **批量队列超过 100 项时提示「队列已清空」**（`src/pages/BatchPage.tsx`）：
+  第 101+ 项保持 `pending` 并留在队列中，但 toast 固定写「全部复制完成 / 队列已清空」；
+  现在按实际 `pending` 数量提示还有多少项没开始，状态用 warning。
+- **「一键提权」后旧窗口不关闭，造成双实例 / 占端口 / 设置丢失**（`main.py`）：
+  `restart_as_admin` 未设 `_exit_confirmed`，`destroy()` 触发 `FormClosing` 后被
+  `on_window_closing` 拦下（ask 弹确认框、minimize 藏进已被销毁托盘的隐形窗口）。
+  现在销毁前先放行关闭事件。
+- **文件夹卡等内置大图标退化成首字母色块**（`src/components/home/program-card.tsx`）：
+  卡片渲染只认 `isImageIcon`，`preset:folder` 等预设图标落入 `LetterTile`。
+  现在预设图标走 `LauncherIconView`，网格 / 极简模式都能正常显示文件夹图标。
+- **编辑卡片改路径后刷新冒出旧文件重复卡、旧副本变孤儿**（`src/pages/HomePage.tsx`）：
+  `submitProgram` 的 `pathChanged` 分支补上 `addIgnored` 记录旧路径，并用
+  `planLibraryRemoval` 把不再被引用的旧副本按统一口径移入备份；同时重新读取最新快照，
+  避免 `getPathInfo` 的等待期间覆盖自动刷新结果。
+- **编辑程序卡换 exe 仍显示旧程序图标**（`src/pages/HomePage.tsx`）：
+  路径变化时若图标不是用户本次修改 / 已锁定图标，会重新从新 exe / lnk 抽取；抽不到就清空，
+  不再沿用旧程序图标。
+- **设置页问候语只读 localStorage，编辑会覆盖 设置.json 里的原配置**
+  （`src/pages/SettingsPage.tsx`）：进入设置页时从 store 加载权威问候语列表 / 间隔 / 模式。
+- **默认启动页面忽略 设置.json**（`src/App.tsx`）：启动跳转改为优先读取 store 的
+  `nexbox_startup_page`，localStorage 只做镜像回填。
+- **背景资源校验失败时清空自定义壁纸并覆盖配置**
+  （`src/contexts/background-context.tsx`）：`effectiveImages` 先用保存值初始化，
+  校验失败 / 无后端时保留原列表继续使用。
+- **移除背景资源后隐藏备份残留，且可能被自动复活**（`main.py`）：
+  `delete_background_asset` 同步删除 `backups/backgrounds_backup/` 下同名副本。
+- **背景上传成功提示显示哈希磁盘名**（`main.py`）：`copy_background_asset` 返回原文件名。
+- **复制模式导入进度卡在 100% / 取消后显示假「已取消」**
+  （`src/hooks/use-add-progress.ts`、`src/pages/HomePage.tsx`）：
+  进入复制阶段归零进度并隐藏取消按钮；`finish(ok=true)` 优先显示完成，不再被残留的取消标记覆盖。
+- **单文件复制进度永远 0%**（`main.py`）：`_copy_atomic` 支持分块进度回调，
+  `copy_program_to_library` 实时累计 `done_bytes` 并在结束写满 100%。
+- **重定向弹窗可绕过库内 / 磁盘空间校验**（`src/components/home/redirect-modal.tsx`）：
+  选文件 / 选目录与探测开始时清空旧 `info/space`，`canNext` 增加 `!checking`。
+- **批量缩略图重复路径互相覆盖**（`main.py`）：`make_thumbnails_batch` 改为绝对路径对应
+  原始路径列表，回填每一个原路径的结果。
+- **7z（py7zr）备份静默丢失空子目录**（`main.py`）：新增 `_walk_empty_dirs`，显式写入空目录条目。
+- **手机照片缩略图方向错误**（`thumbnails.py`）：Pillow 快路先 `ImageOps.exif_transpose`。
+- **3 位十六进制颜色输入打断 6 位输入 / MR 自定义色不生效**
+  （`src/components/special/custom-color-picker.tsx`、`src/contexts/background-context.tsx`）：
+  输入框只在完整 6 位时提交，3 位与非法值在失焦时归一化 / 还原；MR 颜色统一存 `#RRGGBB`。
+- **冷启动只读保护在后端超时 / 方法缺失时失效**（`src/lib/native-bridge.ts`）：
+  `dataStatus` 改为拿不到后端返回 `null`，`statusKnown` 不再被兜底对象误置为 true。
+- **开机自启写注册表失败被误判为环境不支持**（`src/pages/SettingsPage.tsx`）：
+  只有后端不可用才禁用开关；后端返回 `ok:false` 时展示真实原因且允许重试。
+- **备份 delete-page 还原提示错误、列表显示英文键**（`src/pages/AdvancedPage.tsx`、
+  `src/components/home/launcher-tools.tsx`）：补齐 `delete-page` 分支与中文标签。
+- **删除非当前分页后重启打开错误标签**（`src/pages/HomePage.tsx`）：
+  删除非当前小分页 / 大分页时保留当前停留的 `lastTabId`。
+- **界面原样显示 Markdown 符号**（`import-folder-modal.tsx`、`BatchPage.tsx`、
+  `AdvancedPage.tsx`、`entry-picker-modal.tsx`）：把 `**` 与反引号改为正常 JSX 文本 / `<b>`。
+- **`安装依赖.py --check` 实际会安装依赖并构建**：`check_frontend` 增加 `check_only`，
+  `--check` 只报告缺失项，不执行安装 / 构建。
+
 ## [1.1.10] - 2026-12-18
 
 ### 修复

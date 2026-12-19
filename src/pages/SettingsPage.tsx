@@ -48,7 +48,7 @@ import {
   readStartupPage,
 } from "@/config/startup-pages";
 import { cmv } from "@/lib/cmv";
-import { GREETING_INTERVAL_OPTIONS, MAX_GREETINGS, MAX_GREETING_LENGTH, normalizeGreeting, normalizeGreetingList, normalizeInterval, normalizeMode, readGreetingSettingsSync, saveGreetingSettings, type GreetingRotateMode, type GreetingSettings } from "@/lib/greeting-rotation";
+import { GREETING_INTERVAL_OPTIONS, MAX_GREETINGS, MAX_GREETING_LENGTH, normalizeGreeting, normalizeGreetingList, normalizeInterval, normalizeMode, readGreetingSettingsSync, loadGreetingSettings, saveGreetingSettings, type GreetingRotateMode, type GreetingSettings } from "@/lib/greeting-rotation";
 import {
   pickBackgroundFile,
   copyBackgroundAsset,
@@ -177,6 +177,15 @@ function GeneralSettings() {
         localStorage.setItem(STARTUP_PAGE_STORE_KEY, next);
       })
       .catch(() => {});
+
+    // 问候语以 store（设置.json）为权威：localStorage 可能缺失/过期（换机、清缓存、
+    // 手改设置.json）。以前只读 localStorage，设置页会显示空列表，用户一编辑就把
+    // 原有问候语整份覆盖掉。这里回填与首页同一份权威值。
+    void loadGreetingSettings().then((s) => {
+      setGreetingItems(s.list);
+      setGreetingInterval(s.interval);
+      setGreetingMode(s.mode);
+    });
 
     // 读取"开机最小化启动"设置
     store
@@ -357,17 +366,33 @@ function GeneralSettings() {
               .then(() => store.save())
               .catch(() => {});
           }
-          setAutoStartUnavailable(true);
-          toast({
-            title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
-            description: t(
-              "settings.generalSettings.autoStartUnavailableHint",
-              "需要在桌面版里运行本程序，浏览器预览模式没有写注册表的能力"
-            ),
-            status: "warning",
-            duration: 4200,
-            isClosable: true,
-          });
+          if (!ret) {
+            // 真的拿不到后端（浏览器预览 / 冷启动超时）才是「环境不支持」
+            setAutoStartUnavailable(true);
+            toast({
+              title: t("settings.generalSettings.autoStartUnavailable", "当前环境不支持开机自启"),
+              description: t(
+                "settings.generalSettings.autoStartUnavailableHint",
+                "需要在桌面版里运行本程序，浏览器预览模式没有写注册表的能力"
+              ),
+              status: "warning",
+              duration: 4200,
+              isClosable: true,
+            });
+          } else {
+            // 后端明确返回失败（杀软拦截 / 权限不足）：展示真实原因，
+            // 不禁用开关，用户处理完权限后可以立刻重试。
+            toast({
+              title: t("settings.generalSettings.autoStartError", "开机自启设置失败"),
+              description: ret.message || t(
+                "settings.generalSettings.autoStartErrorHint",
+                "请尝试以管理员身份运行后再试"
+              ),
+              status: "error",
+              duration: 6000,
+              isClosable: true,
+            });
+          }
           return;
         }
         setAutoStart(newValue);

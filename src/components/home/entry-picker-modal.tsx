@@ -281,7 +281,7 @@ export function EntryPickerModal({
             <Text as="span" color="rgba(255,205,130,0.95)">
               列表只列这一层的文件
             </Text>
-            ，入口在子目录里（比如 `bin\win64\Game.exe`）就点下面「手动选其它文件」。
+            ，入口在子目录里（比如 bin\win64\Game.exe）就点下面「手动选其它文件」。
           </Text>
 
           {/* 搜索 */}

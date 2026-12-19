@@ -4,6 +4,7 @@ import { createContext, useContext, useState, ReactNode, useEffect, useRef, useC
 import { useColorMode } from "@chakra-ui/react";
 import { store } from "@/lib/store";
 import { native } from "@/lib/native-bridge";
+import { isValidHexColor, normalizeHexColor } from "@/lib/color-utils";
 
 type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "mr";
 
@@ -203,7 +204,13 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         //     绝不再无声黑屏。写盘走统一的 persist（250ms 合并），只在校验结果
         //     有变化时才落盘，避免每次启动都写 设置.json。
         let effectiveVideo = typeof savedDynamicVideo === "string" && savedDynamicVideo ? savedDynamicVideo : null;
-        let effectiveImages: string[] | null = null;
+        // 先按原值初始化：校验失败/无后端时必须保留原列表继续用，
+        // 不能留 null（后面会走 else 清空 customBgImages，再加新图就把设置里的旧列表覆盖掉）。
+        const savedImageArray = savedImages && Array.isArray(savedImages) ? savedImages : null;
+        let effectiveImages: string[] | null =
+          savedImageArray && savedImageArray.length > 0
+            ? savedImageArray.filter((img): img is string => typeof img === "string" && !!img)
+            : null;
         let videoMissing = false;
         const storedToCheck: string[] = [];
         if (effectiveVideo) storedToCheck.push(effectiveVideo);
@@ -518,8 +525,11 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   }, [persist]);
 
   const setMrCustomColorPersist = useCallback((color: string) => {
-    setMrCustomColorState(color);
-    persist("mr-custom-color", color);
+    // 只接受合法色值并统一成 #RRGGBB：读取与 deriveSplashColors 都只认 6 位
+    const trimmed = color.trim();
+    const normalized = isValidHexColor(trimmed) ? normalizeHexColor(trimmed) : color;
+    setMrCustomColorState(normalized);
+    persist("mr-custom-color", normalized);
   }, [persist]);
 
   // 壁纸轮播定时器：预设壁纸与自定义图片共用 carouselEnabled 开关

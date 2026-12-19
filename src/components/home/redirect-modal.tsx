@@ -156,6 +156,10 @@ export function RedirectModal({
     const seq = ++probeSeqRef.current;
     setChecking(true);
     setLocalError("");
+    // 探测期间旧路径的结果不再有效，先清空再等新结果
+    setInfo(null);
+    setSpace(null);
+    setProbeUnverified(false);
     try {
       const r = await getPathInfo(path);
       if (seq !== probeSeqRef.current) return;
@@ -218,7 +222,13 @@ export function RedirectModal({
     try {
       const r = await pickProgramFile("any");
       if (!r.ok) return;
+      // 新路径还没探测完之前必须清掉旧路径的 info / space（并作废在途探测），
+      // 否则 canNext 会用旧路径的探测结果放行未经验证的新路径
+      probeSeqRef.current += 1;
       setSourcePath(r.path);
+      setInfo(null);
+      setSpace(null);
+      setProbeUnverified(false);
       setIsDir(false);
       setDirExes([]);
       setName(r.name);
@@ -235,7 +245,11 @@ export function RedirectModal({
     try {
       const r = await pickFolder();
       if (!r.ok) return;
+      probeSeqRef.current += 1;
       setSourcePath(r.path);
+      setInfo(null);
+      setSpace(null);
+      setProbeUnverified(false);
       setIsDir(true);
       setName(r.name);
       await probe(r.path);
@@ -253,7 +267,10 @@ export function RedirectModal({
    * 探测失败（后端不可用）→ 放行，让执行阶段给出真实错误，别把用户卡在弹窗里。
    */
   const canNext =
-    !!sourcePath.trim() && (probeUnverified || (!!info?.ok && info.exists)) && !localError;
+    !checking &&
+    !!sourcePath.trim() &&
+    (probeUnverified || (!!info?.ok && info.exists)) &&
+    !localError;
   // space 只在「需要复制（复制型卡片或目录目标）」时才会被 probe 设值
   const blockedBySpace = !!space && !space.enough;
 

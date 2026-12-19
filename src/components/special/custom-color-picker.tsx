@@ -8,7 +8,7 @@ import {
   useColorModeValue,
 } from "@chakra-ui/react";
 import { useState, useRef, useEffect, useCallback } from "react";
-import { isValidHexColor, hexToHsv, hsvToHex, colorToHex } from "@/lib/color-utils";
+import { isValidHexColor, normalizeHexColor, hexToHsv, hsvToHex, colorToHex } from "@/lib/color-utils";
 import { cmv } from "@/lib/cmv";
 
 const SV_PANEL_W = 200;
@@ -132,8 +132,23 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
 
   const handleHexInputChange = (value: string) => {
     setHexInput(value);
-    if (isValidHexColor(value)) {
+    // ⚠️ 只把完整 6 位当提交：3 位也是合法色值，若在第 3 个字符就 onChange，
+    //    上层会把它归一化成 6 位（#123 → #112233）再回写输入框，
+    //    用户根本没法逐字输入 6 位颜色。3 位在失焦时统一归一化提交。
+    if (/^#[0-9a-fA-F]{6}$/.test(value)) {
       onChange(value);
+    }
+  };
+
+  const commitHexInput = () => {
+    const v = hexInput.trim();
+    if (isValidHexColor(v)) {
+      const normalized = normalizeHexColor(v);
+      setHexInput(normalized);
+      onChange(normalized);
+    } else {
+      // 非法输入恢复为当前生效的颜色
+      setHexInput(colorToHex(color));
     }
   };
 
@@ -161,6 +176,7 @@ export function CustomColorPicker({ color, onChange, compact }: { color: string;
           <Input
             value={hexInput}
             onChange={(e) => handleHexInputChange(e.target.value)}
+            onBlur={commitHexInput}
             placeholder="#98DDD0"
             size="sm"
             width="120px"

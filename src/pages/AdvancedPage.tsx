@@ -346,8 +346,10 @@ export default function AdvancedPage() {
       //   delete   → 卡片已经删了，得重新添加
       //   redirect → 卡片还在，只是指向别的内容，还原出来要自己去改指向
       const hint =
-        item.reason === "delete"
-          ? "原来的卡片已经删掉了，需要在首页重新添加一次。"
+        item.reason === "delete" || item.reason === "delete-page"
+          ? item.reason === "delete-page"
+            ? "原来的分页和卡片已经删掉了，需要在首页重新添加一次。"
+            : "原来的卡片已经删掉了，需要在首页重新添加一次。"
           : "这张卡片还在（只是已指向别的内容），如果要用回这份旧副本，去卡片的 ⋮ → 重定向到它。";
       toast({
         title: "已还原到 library",
@@ -645,7 +647,7 @@ export default function AdvancedPage() {
                 添加时复制到程序目录
               </Text>
               <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                开启后，新添加的程序 / 文件会复制一份到 `程序根\library\`，卡片指向副本：
+                开启后，新添加的程序 / 文件会复制一份到 程序根\library\，卡片指向副本：
                 原文件可以删，整个文件夹拷到别的电脑也能用。快捷方式（.lnk）会先展开成
                 它真正指向的程序，再复制那个程序。
               </Text>
@@ -888,7 +890,7 @@ export default function AdvancedPage() {
               </Text>
               <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
                 开启后，删掉或重定向「复制进程序目录」的卡片时，程序内部的原文件会先移到
-                `程序根/backups/`（不是真删），之后可以在这里还原。
+                程序根\backups\（不是真删），之后可以在这里还原。
                 「复制目录」进来的卡片会连整个项目目录一起备份，不会只剩一个入口 exe。
                 关掉的话就是直接删除，删了就找不回来了。
               </Text>

@@ -116,8 +116,15 @@ export default function BatchPage() {
 
   /** 队列（存盘） */
   const [queue, setQueue] = useState<BatchTask[]>(() => readBatchQueueSync());
-  /** 正在复制（null = 没在跑） */
+  /** 这一批的运行时状态（null = 没有批次结果可展示） */
   const [running, setRunning] = useState<RunState[] | null>(null);
+  /**
+   * 批次阶段：copying = 正在复制（全屏遮罩挡住界面）；
+   * done = 复制结束（显示结果面板，可点「知道了」回到页面）。
+   * ⚠️ 不能用 `running !== null` 当复制中的判据：复制结束后 running 仍是数组，
+   *    会导致遮罩永不消失、结果面板的条件永远为假，整页被永久锁死。
+   */
+  const [phase, setPhase] = useState<"idle" | "copying" | "done">("idle");
   /** 进度快照 */
   const [progress, setProgress] = useState<CopyProgress | null>(null);
   /** 轮询定时器 */
@@ -230,6 +237,7 @@ export default function BatchPage() {
       message: "",
     }));
     setRunning(init);
+    setPhase("copying");
     setProgress(null);
     addProgress.start({
       totalTasks: Math.min(queue.length, MAX_BATCH_TASKS),
@@ -335,6 +343,7 @@ export default function BatchPage() {
       };
     });
     setRunning(final);
+    setPhase("done");
     setProgress(await getCopyProgress());
 
     // ⭐ 复制成功的目录登记成「待建卡片」，首页下次挂载/聚焦时会建卡。
@@ -356,13 +365,21 @@ export default function BatchPage() {
 
     const okCount = final.filter((f) => f.status === "done").length;
     const failCount = final.filter((f) => f.status === "failed").length;
+    const pendingCount = final.filter((f) => f.status === "pending").length;
     toast({
-      title: failCount === 0 ? "全部复制完成" : `完成 ${okCount} 个，失败 ${failCount} 个`,
+      title:
+        failCount === 0
+          ? pendingCount > 0
+            ? `完成 ${okCount} 个，还有 ${pendingCount} 个没开始`
+            : "全部复制完成"
+          : `完成 ${okCount} 个，失败 ${failCount} 个`,
       description:
         failCount === 0
-          ? "回首页就能看到新卡片；队列已清空"
+          ? pendingCount > 0
+            ? `本批已拷完；剩下 ${pendingCount} 个仍留在队列里，再点一次「开始复制」继续`
+            : "回首页就能看到新卡片；队列已清空"
           : "失败项已标出，可单独移除后重试",
-      status: failCount === 0 ? "success" : "warning",
+      status: failCount === 0 && pendingCount === 0 ? "success" : "warning",
       duration: 5200,
       isClosable: true,
     });
@@ -377,10 +394,11 @@ export default function BatchPage() {
   /** 关掉结果面板：成功的卡片已经登记好了，去首页就会建出来 */
   const closeResult = () => {
     setRunning(null);
+    setPhase("idle");
     setProgress(null);
   };
 
-  const busy = running !== null;
+  const busy = phase === "copying";
 
   return (
     <Box>
@@ -735,7 +753,7 @@ export default function BatchPage() {
               </Text>
             </HStack>
             <Text fontSize="11.5px" color="var(--z-text-sub)" mb={3} lineHeight="tall">
-              成功的目录已进 library，**卡片会在你打开首页时自动建好**。
+              成功的目录已进 library，<b>卡片会在你打开首页时自动建好</b>。
               失败的项还留在队列里，可以移除或修好后重试。
             </Text>
             <Button

@@ -1305,7 +1305,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       const pathChanged =
         !!curSnapshot &&
         normalizeStoredPath(value.path) !== normalizeStoredPath(curSnapshot.path);
+      const iconChangedBeforeProbe =
+        !!curSnapshot && !!value.icon && value.icon !== curSnapshot.icon;
       let probedIsDir = false;
+      let probedIcon: string | undefined;
       if (pathChanged) {
         try {
           const info = await getPathInfo(value.path);
@@ -1313,8 +1316,38 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         } catch {
           probedIsDir = false;
         }
+        // 换成另一个程序：没被用户自定义/锁定的旧图标不能留在新路径上，
+        // 尝试从新 exe / lnk 抽图标；抽不到就清空，交给缩略图 / 首字母兜底。
+        if (
+          !probedIsDir &&
+          !iconChangedBeforeProbe &&
+          !curSnapshot?.iconLocked &&
+          /\.(exe|lnk)$/i.test(value.path)
+        ) {
+          try {
+            const ic = await extractProgramIcon(value.path);
+            if (ic.ok && ic.url) probedIcon = ic.url;
+          } catch {
+            probedIcon = undefined;
+          }
+        }
       }
-      const next = patchItemAt(latest, freshOwner, (it) => {
+      // ⚠️ 上面有 await（目录探测最长 2 秒），期间自动刷新 / 其它写盘可能已更新数据；
+      //    必须重新读最新快照再打补丁，不能拿 await 之前的旧对象整体覆盖。
+      const latestNow = dataRef.current ?? data;
+      const freshNow = findItemOwner(latestNow, target.id);
+      if (!freshNow) {
+        setProgramModal(null);
+        toast({
+          title: "卡片已经不在了",
+          description: "这张卡片在编辑期间被删除或移动了，本次修改没有保存。",
+          status: "warning",
+          duration: 4200,
+          isClosable: true,
+        });
+        return;
+      }
+      let next = patchItemAt(latestNow, freshNow, (it) => {
         const iconChangedByUser = !!value.icon && value.icon !== it.icon;
         if (!pathChanged) {
           return {
@@ -1354,13 +1387,16 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             iconChangedByUser && value.icon && value.icon !== "preset:folder"
               ? value.icon
               : "preset:folder";
-        } else if (it.isDir && !iconChangedByUser) {
-          // 文件夹卡改成文件：旧的内置文件夹图标不能留着，清掉让缩略图/抽图标接管；
-          // 用户自己设过的自定义图片仍保留
-          nextIcon =
-            value.icon && value.icon !== "preset:folder" ? value.icon : undefined;
-        } else {
+        } else if (iconChangedByUser) {
+          // 用户在这个弹窗里亲手换的图标：保留
           nextIcon = value.icon || undefined;
+        } else if (it.iconLocked && it.icon && it.icon !== "preset:folder") {
+          // 以前用户锁定过的自定义图标：保留
+          nextIcon = it.icon;
+        } else {
+          // 普通程序换路径 / 文件夹改成文件：旧图标（旧 exe 抽的、文件夹图标）
+          // 不能留着，换成新 exe 抽到的图标；抽不到就清空交给缩略图接管。
+          nextIcon = probedIcon;
         }
         return {
           ...it,
@@ -1384,12 +1420,37 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               : it.iconLocked,
         };
       });
+      const oldPath = curSnapshot?.path ?? "";
+      if (pathChanged && oldPath && normalizeStoredPath(oldPath) !== normalizeStoredPath(value.path)) {
+        // ⚠️ 旧路径必须记进分页的删除记忆（和重定向分支同一口径）：
+        //    否则绑定了源目录的分页下次刷新会把旧文件当成「目录里有、卡片里没有」
+        //    再补一张重复卡。
+        const pageOfNext = next.pages.find((p) => p.id === freshNow.pageId);
+        const tabOfNext = pageOfNext?.tabs.find((t) => t.id === freshNow.tabId);
+        const sourceToForget = tabOfNext?.source;
+        if (sourceToForget?.dir) {
+          const forgotten = addIgnored(sourceToForget, [oldPath]);
+          next = {
+            ...next,
+            pages: next.pages.map((p) =>
+              p.id !== freshNow.pageId
+                ? p
+                : {
+                    ...p,
+                    tabs: p.tabs.map((t) =>
+                      t.id !== freshNow.tabId ? t : { ...t, source: forgotten }
+                    ),
+                  }
+            ),
+          };
+        }
+      }
       const saved = await persist(next);
       if (!saved.ok) {
         // persist 已经先 setData(next) 做了乐观更新；写盘失败必须回滚内存，
         // 否则界面上的卡片与提示「仍是修改前的内容」不一致，下次成功写盘还会把它带上去。
-        setData(latest);
-        dataRef.current = latest;
+        setData(latestNow);
+        dataRef.current = latestNow;
         toast({
           title: "修改没有保存",
           description: `程序列表.json 写入失败（${saved.message || "原因未知"}），卡片仍是修改前的内容。`,
@@ -1398,6 +1459,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
           isClosable: true,
         });
         return;
+      }
+      if (pathChanged && curSnapshot?.copied) {
+        // 原卡是复制卡、现在改走别的路径：旧 library 副本不再被这张卡引用，
+        // 按「删除 / 重定向」同一套口径处理（整份副本或入口文件，仍被别的卡用就保留），
+        // 移到备份区（可还原），不留孤儿文件。
+        const removalTarget = planLibraryRemoval(next, curSnapshot);
+        if (removalTarget) {
+          void backupPath(removalTarget, "redirect", curSnapshot.name || target.name, {
+            archive: backupArchiveOf(prefs),
+          });
+        }
       }
       setProgramModal(null);
       toast({ title: "已保存", status: "success", duration: 1800, isClosable: true });
@@ -2551,6 +2623,8 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
     setImportFolder(null);
     importCancelRef.current = false;
+    /** 复制阶段已开始：此时引擎不再响应取消，不能再伪造「已取消」 */
+    let copyStageStarted = false;
     // 灵动岛立即显示进度（不再用全屏遮罩挡界面）；取消入口放在岛右侧
     addProgress.start({
       onCancel: () => {
@@ -2565,10 +2639,19 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         // 复制模式：把文件拷进 library，卡片指向副本（彻底独立）
         copyIntoLibrary: target.copyIntoLibrary === true,
         onProgress: (p) => {
+          const stage = p.stage || "";
+          // 进入复制阶段：归零进度（上一阶段建卡已到 100%，不归零会把它钳死），
+          // 并隐藏取消按钮（文件已经在真拷了，中途停会留下孤儿副本）。
+          if (!copyStageStarted && stage.startsWith("正在复制")) {
+            copyStageStarted = true;
+            addProgress.reset(stage);
+            addProgress.disableCancel();
+            return;
+          }
           // 扫描/建卡阶段：用 done/total 算百分比，右侧显示当前阶段
           const total = p.total > 0 ? p.total : 0;
-          if (total > 0) addProgress.update((p.done / total) * 100, p.stage);
-          else addProgress.update(0, p.stage);
+          if (total > 0) addProgress.update((p.done / total) * 100, stage);
+          else addProgress.update(0, stage);
         },
         shouldCancel: () => importCancelRef.current,
       });
@@ -4573,11 +4656,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       removingTabs = target.tabs;
       const remaining = data.pages.filter((p) => p.id !== target.id);
       const nextPage = remaining.find((p) => p.id === data.lastPageId) ?? remaining[0];
+      // 删的是别的分页时，当前大分页和它记住的小分页都还在，不能改成目标页的第一个标签
+      const keepTab =
+        nextPage && nextPage.id !== target.id
+          ? nextPage.tabs.find((t) => t.id === data.lastTabId) ??
+            nextPage.tabs.find((t) => t.id === activeTabId)
+          : undefined;
       nextData = {
         ...data,
         pages: remaining,
         lastPageId: nextPage?.id ?? HOME_PAGE_ID,
-        lastTabId: nextPage?.tabs[0]?.id ?? DEFAULT_TAB_ID,
+        lastTabId: keepTab?.id ?? nextPage?.tabs[0]?.id ?? DEFAULT_TAB_ID,
       };
     } else {
       const page = data.pages.find((p) => p.id === pick.pageId);
@@ -4585,10 +4674,15 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       if (!page || !tab) return;
       removingTabs = [tab];
       const nextTabs = page.tabs.filter((t) => t.id !== tab.id);
+      // 只有删的是当前小分页才换到第一个；删别的标签时保留当前停留的标签
+      const currentSurvives =
+        pick.tabId !== activeTab?.id
+          ? nextTabs.find((t) => t.id === activeTabId) ?? nextTabs.find((t) => t.id === data.lastTabId)
+          : undefined;
       nextData = {
         ...data,
         pages: data.pages.map((p) => (p.id === page.id ? { ...p, tabs: nextTabs } : p)),
-        lastTabId: nextTabs[0]?.id ?? DEFAULT_TAB_ID,
+        lastTabId: currentSurvives?.id ?? nextTabs[0]?.id ?? DEFAULT_TAB_ID,
       };
     }
 

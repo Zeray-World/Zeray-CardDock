@@ -588,7 +588,19 @@ def _try_pillow_image(p: Path, size: int):
         return None
 
     try:
+        from PIL import ImageOps
+    except ImportError:
+        ImageOps = None
+
+    try:
         img = Image.open(p)
+        # 按 EXIF Orientation 先把手机竖拍照片转正：Pillow 默认不应用方向，
+        # 转成 PNG 后 EXIF 也会丢失，缩略图会横着 / 倒着。
+        if ImageOps is not None:
+            try:
+                img = ImageOps.exif_transpose(img)
+            except Exception:
+                pass
         img.load()
         # 统一成 RGBA：带透明通道的 png/webp 不会丢掉 alpha
         if img.mode not in ("RGB", "RGBA"):

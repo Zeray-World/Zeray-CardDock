@@ -6,8 +6,9 @@ import HomePage from "./pages/HomePage";
 import SettingsPage from "./pages/SettingsPage";
 import { ErrorBoundary } from "./components/ui/error-boundary";
 import { DynamicIslandHost } from "./components/ui/dynamic-island";
-import { readStartupPage } from "./config/startup-pages";
+import { readStartupPage, isValidStartupPage, STARTUP_PAGE_STORE_KEY } from "./config/startup-pages";
 import { HOME_PAGE_ID } from "./lib/launchers";
+import { store } from "./lib/store";
 
 /**
  * 纯 UI 外壳版
@@ -40,11 +41,39 @@ function useStartupRedirect() {
     }
     done.current = true;
 
-    // readStartupPage 内部已做白名单校验，非法值（历史脏数据）返回 "/"
-    const target = readStartupPage();
-    if (target && target !== "/") {
-      navigate(target, { replace: true });
-    }
+    // 设置.json（store）是权威，localStorage 只是首帧镜像：镜像缺失/过期
+    // （换机、清 WebView 数据、手改设置.json）时必须以 store 为准。
+    let cancelled = false;
+    let finished = false;
+    (async () => {
+      let target = "/";
+      try {
+        const saved = await store.get<string>(STARTUP_PAGE_STORE_KEY);
+        if (isValidStartupPage(saved)) {
+          target = saved;
+          try {
+            localStorage.setItem(STARTUP_PAGE_STORE_KEY, saved);
+          } catch {
+            /* 镜像写失败不影响本次跳转 */
+          }
+        } else {
+          // readStartupPage 内部已做白名单校验，非法值返回 "/"
+          target = readStartupPage();
+        }
+      } catch {
+        target = readStartupPage();
+      }
+      if (cancelled) return;
+      finished = true;
+      if (target && target !== "/") {
+        navigate(target, { replace: true });
+      }
+    })();
+    return () => {
+      cancelled = true;
+      // StrictMode 开发模式会「挂载→清理→再挂载」：还没跑完就允许下次重跑
+      if (!finished) done.current = false;
+    };
   }, [location.pathname, navigate]);
 }
 
