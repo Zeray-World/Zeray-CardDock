@@ -137,6 +137,9 @@ export function isImageIcon(icon: string | undefined): boolean {
     // （ProgramModal 会用 libraryUrl() 把副本当图标）。不认这个前缀的话，
     // JSON 里明明存了图，卡片却退化成首字母色块（实测踩过）。
     icon.startsWith("/user-library/") ||
+    // 「图标管理（按后缀名）」里历史/手改配置可能指向内置预设背景图；
+    // 不认这个前缀时设置页预览正常、卡片却退化成首字母色块。
+    icon.startsWith("/backgrounds/") ||
     icon.startsWith("data:") ||
     icon.startsWith("blob:") ||
     /^https?:/.test(icon)

@@ -25,7 +25,7 @@
  *   3. 本 hook 生成系统缩略图/图标
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { makeThumbnail } from "@/lib/native-bridge";
 import { iconForExt, type IconRule } from "@/lib/launchers";
 
@@ -70,10 +70,33 @@ const resultCache = new Map<string, string>();
 /** 正在请求中的（key → Promise），避免同一张图被两个卡片同时请求 */
 const inflight = new Map<string, Promise<string>>();
 
-/** 清空内存缓存（清理缩略图缓存后调用，否则还会显示旧图） */
+/**
+ * 清空内存缓存（清理缩略图缓存后调用，否则还会显示旧图）。
+ *
+ * ⚠️ 光清 Map 不够：已经挂载的卡片把上一次生成的 URL 存在组件自己
+ *    useState 里，依赖没变化就不会重跑 effect，<img> 仍指向被删掉的文件
+ *    （整片破图，直到刷新或重新挂载）。所以这里递增版本号通知所有
+ *    useThumbnail 重新生成。
+ */
+let memoVersion = 0;
+const memoListeners = new Set<() => void>();
+
 export function clearThumbnailMemo(): void {
   resultCache.clear();
   inflight.clear();
+  memoVersion += 1;
+  for (const listener of memoListeners) listener();
+}
+
+function subscribeMemoVersion(listener: () => void): () => void {
+  memoListeners.add(listener);
+  return () => {
+    memoListeners.delete(listener);
+  };
+}
+
+function getMemoVersion(): number {
+  return memoVersion;
 }
 
 /**
@@ -103,19 +126,22 @@ async function fetchThumb(path: string, size: number, forceIcon: boolean): Promi
   const existing = inflight.get(key);
   if (existing) return existing;
 
+  const version = memoVersion;
   const task = (async () => {
     await acquire();
     try {
       const r = await makeThumbnail(path, size, forceIcon);
       const url = r.ok ? r.url : "";
-      resultCache.set(key, url);
+      // 清理缓存期间发起的旧请求完成后不能再把过期 URL 写回缓存
+      if (version === memoVersion) resultCache.set(key, url);
       return url;
     } catch {
-      resultCache.set(key, "");
+      if (version === memoVersion) resultCache.set(key, "");
       return "";
     } finally {
       release();
-      inflight.delete(key);
+      // 期间若被 clearThumbnailMemo 清过，inflight 里可能是新请求，不能误删
+      if (version === memoVersion) inflight.delete(key);
     }
   })();
 
@@ -187,6 +213,12 @@ export function useThumbnail(
   const ref = useRef<HTMLDivElement>(null);
   const [url, setUrl] = useState("");
   const [loading, setLoading] = useState(false);
+  /** 缩略图缓存被整体清理时递增，驱动已挂载的卡片重新生成 */
+  const memoVersion = useSyncExternalStore(
+    subscribeMemoVersion,
+    getMemoVersion,
+    getMemoVersion
+  );
 
   // ① 已经有大图标（用户选的 / exe 抽的 / 之前生成的）→ 直接用
   const explicit = icon?.trim() ? icon : "";
@@ -208,6 +240,8 @@ export function useThumbnail(
     }
     if (!enabled) return;
 
+    // 重新生成前先清掉旧 URL，避免继续指向已被清理的文件
+    setUrl("");
     let cancelled = false;
     const node = ref.current;
 
@@ -251,7 +285,7 @@ export function useThumbnail(
       cancelled = true;
       io.disconnect();
     };
-  }, [explicit, ruled, locked, isDir, path, size, enabled]);
+  }, [explicit, ruled, locked, isDir, path, size, enabled, memoVersion]);
 
   // 最终 URL：卡片自己的图标 > 后缀规则 > 生成的缩略图
   const finalUrl = explicit || ruled || url;

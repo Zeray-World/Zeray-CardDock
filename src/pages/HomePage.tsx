@@ -670,14 +670,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     return () => window.removeEventListener("home-username-setting-changed", handler);
   }, []);
 
-  // 进入编辑态时聚焦输入框
+  // 进入编辑态时初始化草稿并聚焦输入框。
+  // ⚠️ 只能在「进入编辑态」这一次初始化：轮播定时器在编辑期间仍会切换
+  //    greetingIndex / greetingText，若把它们放进依赖，每次轮播都会把用户
+  //    正在输入的内容覆盖成下一条问候语。
   useEffect(() => {
-    if (isEditing) {
-      // 编辑的是「当前正在显示的那条」：列表里就取对应项，否则就是自动问候
-      setDraft(greetingList[greetingIndex] || greetingText);
-      requestAnimationFrame(() => inputRef.current?.focus());
-    }
-  }, [isEditing, greetingList, greetingIndex, greetingText]);
+    if (!isEditing) return;
+    // 编辑的是「当前正在显示的那条」：列表里就取对应项，否则就是自动问候
+    setDraft(greetingList[greetingIndex] || greetingText);
+    requestAnimationFrame(() => inputRef.current?.focus());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isEditing]);
 
   const persistGreeting = async (value: string) => {
     try {

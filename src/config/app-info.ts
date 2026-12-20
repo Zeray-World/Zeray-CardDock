@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.3.0";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.3.1";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,25 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.3.1",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "修复选择「MP4 自带音乐」后首页播放 / 暂停图标不随视频播放状态同步的问题：背景视频的 play / pause 监听器改为稳定回调。",
+          "修复静态 / 图片背景时隐藏的 <video> 被误判为可播放视频的问题：未显示视频背景时不注册背景视频，点击播放会正确提示「播放失败，没有音乐」。",
+          "修复 Wallpaper Engine 壁纸列表为空或全部失效时「启用本机 Wallpaper Engine 壁纸」仍停留在勾选状态的问题：自动取消启用并回退背景模式。",
+          "修复首页编辑自定义问候语时，轮播切换下一条会把正在输入的草稿覆盖的问题：草稿只在进入编辑态时初始化一次。",
+          "修复视频背景连续失败后，切到其它背景再切回同一个视频仍停在预设兜底、不重试的问题：重新进入视频背景模式时重置失败态并重新加载。",
+          "修复设置.json 与本地缓存的覆盖关系：以 设置.json 为准整体替换内存，删掉的键不再被 localStorage 旧缓存复活；合法的空对象 {} 也能正常读取与保存。",
+          "修复清理缩略图缓存后已打开的卡片不重建缩略图的问题：清理时通知已挂载卡片重新生成，并防止清理前发出的旧请求写回过期缓存。",
+          "修复「图标管理」规则指向 /backgrounds/ 预设图时，设置页预览正常但卡片退化为首字母色块的问题。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.3.0",
     date: "2026-12-20",

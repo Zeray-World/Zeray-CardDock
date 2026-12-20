@@ -208,6 +208,8 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
     if (hydration) return hydration;
     hydration = (async () => {
       let fromFile: Record<string, unknown> | null = null;
+      /** 设置.json 是否是合法的 JSON 对象（包括 {}）—— {} 也是合法配置，不能被当成"读不出来" */
+      let fileParsed = false;
       let fileExists = false;
       let statusKnown = false;
       // ① 先问后端：这个文件是不是坏了？（区分「没有文件」和「文件坏了」）
@@ -237,6 +239,7 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
           const parsed = JSON.parse(text) as unknown;
           if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
             fromFile = parsed as Record<string, unknown>;
+            fileParsed = true;
           }
         }
       } catch (e) {
@@ -244,7 +247,12 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
         console.warn("[设置] 设置.json 读取失败，本次沿用本地缓存：", e);
       }
 
-      if (fromFile && Object.keys(fromFile).length) {
+      if (fileParsed && fromFile) {
+        // ⚠️ 文件是权威：先整体清空再灌入。
+        //    以前只往 memStore 里合并、不删旧键，localStorage 里残留的、
+        //    已经从 设置.json 删掉的键会一直活着，并在下一次保存时被写回文件。
+        //    另外合法的空对象 {} 也算"读到了权威配置"，不能再落到下面的只读保护分支。
+        memStore.clear();
         for (const [k, v] of Object.entries(fromFile)) memStore.set(k, v);
         settingsHydrated = true;
         // 本地缓存可能落后于文件，顺手刷一遍，下次启动首帧就准了

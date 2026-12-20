@@ -4,6 +4,21 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.1] - 2026-12-20
+
+> 修复维护版：集中修复音频 / 背景视频联动、Wallpaper 空列表状态、问候语编辑、视频背景失败恢复、设置.json 同步、缩略图缓存清理与图标规则显示等问题。
+
+### 修复
+
+- **选择「MP4 自带音乐」后首页播放 / 暂停图标不随视频播放状态更新**（`src/contexts/audio-context.tsx`、`src/components/ui/main-layout.tsx`）：`registerBackgroundVideo` 以前通过 ref 绑定监听器，`MainLayout` 的 effect 早于 Provider 的 effect 执行时拿到的是初始空函数，`play` / `pause` 事件永远不触发状态同步。现在改为稳定的 `videoPlayHandler` / `videoPauseHandler`（`useCallback`，空依赖）直接 `addEventListener` / `removeEventListener`，视频播放时首页按钮正确显示暂停图标。
+- **静态 / 图片背景时隐藏的 `<video>` 被误判为可播放**（`src/components/ui/main-layout.tsx`）：常驻 `<video>` 元素离开视频模式后仍留在 DOM 里，以前无条件注册给音频上下文，导致音频来源选「MP4 自带音乐」后点击播放没有反应也不提示；现在仅在 `showVideoBg` 为真时注册（依赖 `[showVideoBg, videoSrc, videoAttempt, registerBackgroundVideo]`），点击会正确提示「播放失败，没有音乐」。
+- **Wallpaper Engine 壁纸列表为空 / 全部失效时启用状态残留**（`src/contexts/background-context.tsx`）：启动加载时若库不可用或校验后列表为空，强制把 `wallpaper-engine-enabled` 写回 `false` 并回退背景模式；`setWallpaperEngineItemsPersist` 清空列表时同步取消启用，避免开关卡在勾选态、背景模式停在已无壁纸的 `wallpaper`。
+- **首页编辑自定义问候语时被轮播覆盖**（`src/pages/HomePage.tsx`）：初始化草稿的 effect 依赖里含有 `greetingList / greetingIndex / greetingText`，轮播定时器每切一条都会重跑 `setDraft`，把正在输入的内容覆盖成下一条问候语。现在只在进入编辑态（`isEditing` 翻转）时初始化一次草稿并聚焦。
+- **视频背景连续失败后，切换背景模式再切回原视频无法恢复**（`src/components/ui/main-layout.tsx`）：重试用尽置 `videoFailed=true` 后，若切回的是同一个视频，`retainedVideo` 不变导致清理失败态的 effect 不重跑，一直停在预设壁纸兜底。现在用 `wasVideoModeRef` 记录上次模式，从非视频模式进入视频模式时重置 `videoFailed` / `videoAttempt` / 错误提示去重标记 / 重试定时器。
+- **设置.json 被 localStorage 旧缓存污染 / 合法空对象被误判只读**（`src/lib/browser-mock.ts`）：`hydrateSettings` 以前只把文件里的键合并进 `memStore`，不删除旧键，用户手改 / 回滚 `设置.json` 删掉的键会被旧缓存复活并在启动保存时写回文件；同时 `{}` 因键数量为 0 落入「读不出来」的只读保护分支。现在用 `fileParsed` 标记解析成功，合法文件（含 `{}`）整体清空 `memStore` 后灌入。
+- **清理缩略图缓存后已打开的卡片不重建缩略图**（`src/hooks/use-thumbnail.ts`）：`clearThumbnailMemo()` 只清模块级 Map，已挂载卡片把上次生成的 URL 存在组件 state 里，依赖没变不会重跑 effect，清空文件后回首页不重建缩略图。现在增加 `memoVersion` + `useSyncExternalStore` 订阅，清理时通知所有已挂载卡片重跑 effect 并先清旧 URL 再生成；`fetchThumb` 记录发起时版本，防止清理前发出的旧请求把过期 URL 写回缓存或误删新请求的 `inflight`。
+- **图标管理规则指向 `/backgrounds/` 预设图时卡片退化为字母块**（`src/components/home/launcher-icons.tsx`）：`isImageIcon()` 不认识 `/backgrounds/` 前缀，设置页规则预览（直接 `<img src>`）正常但卡片退化成首字母色块；补充识别 `/backgrounds/`。
+
 ## [2.3.0] - 2026-12-20
 
 ### 优化与新增

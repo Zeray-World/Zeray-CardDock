@@ -339,6 +339,28 @@ export function MainLayout({ children }: MainLayoutProps) {
       videoRetryTimerRef.current = null;
     }
   }, [retainedVideo]);
+  // 从静态背景切回视频背景时，给视频一次重新尝试的机会。
+  // 视频连续失败后 videoFailed=true；若切回的是同一个视频，retainedVideo 不变
+  // （setState 相同值不会触发上面的清理 effect），不清掉失败态就会一直停在
+  // 预设壁纸兜底，只能换视频或重启才能恢复。
+  const wasVideoModeRef = useRef<boolean>(
+    backgroundMode === "dynamic" || backgroundMode === "time" || backgroundMode === "wallpaper"
+  );
+  useEffect(() => {
+    const isVideoMode =
+      backgroundMode === "dynamic" || backgroundMode === "time" || backgroundMode === "wallpaper";
+    const enteredVideoMode = isVideoMode && !wasVideoModeRef.current;
+    wasVideoModeRef.current = isVideoMode;
+    if (!enteredVideoMode) return;
+    setVideoFailed(false);
+    videoErrorToastRef.current = "";
+    videoAttemptRef.current = 0;
+    setVideoAttempt(0);
+    if (videoRetryTimerRef.current !== null) {
+      window.clearTimeout(videoRetryTimerRef.current);
+      videoRetryTimerRef.current = null;
+    }
+  }, [backgroundMode]);
   // 卸载时清掉重试定时器，避免对着已卸载的 video 重试
   useEffect(() => {
     return () => {

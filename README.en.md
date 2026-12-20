@@ -66,9 +66,10 @@ After the card is created:
 | Tab | Contents |
 | --- | --- |
 | General | Greetings (multiple / rotation / sequential or random), autostart, close-button behavior, default start page, nav position, sidebar labels |
-| Appearance | Theme style / color, app icon, fonts (incl. import), liquid glass / frosted glass / off, jelly bounce, custom backgrounds (preset / image / dynamic video: up to 4, sequential or random rotation / time-based switching; HEVC videos are auto-transcoded to H.264) |
+| Appearance | Theme style / color, app icon, fonts (incl. import), liquid glass / frosted glass / off, jelly bounce, custom backgrounds (preset / image / dynamic video: up to 4, sequential or random rotation / time-based switching; HEVC videos are auto-transcoded to H.264), local Wallpaper Engine wallpapers (scan workshop video wallpapers and rotate, powered by the author's own `local-wallpapers` library) |
 | Advanced | How non-program files open, copy-on-add, directory auto-refresh interval, import count warnings, auto-compact threshold, fill missing icons, auto-backup & backup compression (zip / 7z), backup management, icon rules, thumbnail cache, always-on-top, global hotkey manager |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
+| Audio | "Stop playing music" master switch (stops all sound and locks every control below), candidate music (add MP3 or batch-add a folder, copied to root `audio/`, click-to-play, drag reorder, absurd-name check) / MP4 built-in music (mutually exclusive), sequential / random playback, loop current track, 0–200% global volume; home play / previous / next controls |
 | About | App name, author Zeray, blue clickable project link, current version (click version to open GitHub; click the arrow to compare with the previous release) |
 
 ### Copy once, use anywhere
@@ -86,6 +87,7 @@ icon / name / favorite / badge are all preserved, and the original file can be d
 
 > Card data lives in `程序列表.json` (pages & cards); theme / wallpaper / greetings / nav order live in `设置.json`.
 > Both are at the project root and travel with the folder (`localStorage` is only a first-paint cache, not the authority).
+> Manual edits or rolling back `设置.json` replace memory as a whole, so removed keys are not resurrected by the stale local cache, and a valid empty object `{}` can still be saved.
 
 > **About "old data shows up on first launch"**: WebView2 data (localStorage / session) is stored in
 > `.webview_data/` inside the app folder, so it travels with the folder and is not shared between copies.
