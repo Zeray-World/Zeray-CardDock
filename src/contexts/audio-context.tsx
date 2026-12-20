@@ -179,8 +179,6 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
   const endedRef = useRef<() => void>(() => {});
-  const videoPlayRef = useRef<() => void>(() => {});
-  const videoPauseRef = useRef<() => void>(() => {});
 
   // ─── 持久化（合并 200ms，避免拖音量滑块疯狂写盘） ───
   const pendingRef = useRef<Record<string, unknown>>({});
@@ -373,24 +371,22 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     endedRef.current = handleEnded;
   }, [handleEnded]);
 
+  // 固定引用的监听器：子组件（MainLayout）的 effect 会早于本 Provider 的 effect 执行，
+  // 如果通过 ref 绑定，注册时拿到的还是初始空函数，play/pause 永远无法同步播放状态。
   const videoPlayHandler = useCallback(() => setVideoPlaying(true), []);
   const videoPauseHandler = useCallback(() => setVideoPlaying(false), []);
-  useEffect(() => {
-    videoPlayRef.current = videoPlayHandler;
-    videoPauseRef.current = videoPauseHandler;
-  }, [videoPlayHandler, videoPauseHandler]);
 
   const registerBackgroundVideo = useCallback(
     (el: HTMLVideoElement | null) => {
       const prev = videoElRef.current;
       if (prev && prev !== el) {
-        prev.removeEventListener("play", videoPlayRef.current);
-        prev.removeEventListener("pause", videoPauseRef.current);
+        prev.removeEventListener("play", videoPlayHandler);
+        prev.removeEventListener("pause", videoPauseHandler);
       }
       videoElRef.current = el;
       if (el) {
-        el.addEventListener("play", videoPlayRef.current);
-        el.addEventListener("pause", videoPauseRef.current);
+        el.addEventListener("play", videoPlayHandler);
+        el.addEventListener("pause", videoPauseHandler);
         setVideoAvailable(true);
         setVideoPlaying(!el.paused && !el.ended);
         syncMediaOutputs();
@@ -399,7 +395,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         setVideoPlaying(false);
       }
     },
-    [syncMediaOutputs]
+    [syncMediaOutputs, videoPlayHandler, videoPauseHandler]
   );
 
   // 卸载时清掉持久化定时器

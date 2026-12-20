@@ -613,12 +613,14 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         // 本机 Wallpaper Engine 壁纸：写入状态与镜像；校验把失效项剔掉了就同步写回设置
         wallpaperEngineItemsRef.current = effectiveWallpaperItems;
         activeWallpaperEngineIndexRef.current = effectiveWallpaperActiveIndex;
-        const wallpaperEnabledEffective = wallpaperEngineEnabledEffective && wallpaperLibAvailable;
+        // 没有可用壁纸 / 库缺失时不能保持“已启用”：否则背景回退预设后，
+        // 上方自定义背景开关会显示已勾选但被禁用、下方开关也仍勾着（状态错乱）。
+        const wallpaperEnabledEffective =
+          wallpaperEngineEnabledEffective && wallpaperLibAvailable && effectiveWallpaperItems.length > 0;
         setWallpaperEngineEnabledState(wallpaperEnabledEffective);
         setWallpaperEngineItemsState(effectiveWallpaperItems);
         setActiveWallpaperEngineIndexState(effectiveWallpaperActiveIndex);
-        if (wallpaperEngineEnabledEffective && !wallpaperLibAvailable) {
-          // 库被卸载后启动：持久化关闭勾选，避免状态与界面不一致
+        if (wallpaperEngineEnabledEffective && !wallpaperEnabledEffective) {
           persist("wallpaper-engine-enabled", false);
         }
         if (wallpaperItemsChanged) {
@@ -987,9 +989,14 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         if (backgroundMode === "wallpaper") {
           setBackgroundModePersist("none");
         }
+        // 列表清空（扫描为空 / 壁纸全部失效）时自动取消勾选，避免开关一直卡在启用态
+        if (wallpaperEngineEnabled) {
+          setWallpaperEngineEnabledState(false);
+          persist("wallpaper-engine-enabled", false);
+        }
       }
     },
-    [persist, persistDelete, backgroundMode, setBackgroundModePersist]
+    [persist, persistDelete, backgroundMode, wallpaperEngineEnabled, setBackgroundModePersist]
   );
 
   /** 手动选定某个工坊壁纸：设为当前背景（同时关掉自动轮播，规则同动态视频/图片） */

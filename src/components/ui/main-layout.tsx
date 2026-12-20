@@ -355,11 +355,13 @@ export function MainLayout({ children }: MainLayoutProps) {
     return isWorkshopVideo ? workshopWallpaperUrl(retainedVideo) : backgroundAssetUrl(retainedVideo);
   }, [retainedVideo, wallpaperEngineItems]);
 
-  // 把背景 <video> 交给全局音频上下文：控制静音 / 0-200% 增益 / MP4 自带音乐播放
+  // 把当前真正显示中的背景 <video> 交给全局音频上下文：
+  // 控制静音 / 0-200% 增益 / MP4 自带音乐播放。切到静态背景时显存元素仍常驻 DOM 但已隐藏，
+  // 必须传 null，否则「MP4 自带音乐」会误以为有视频可播（点播放毫无反应且不弹提示）。
   useEffect(() => {
-    registerBackgroundVideo(videoRef.current);
+    registerBackgroundVideo(showVideoBg ? videoRef.current : null);
     return () => registerBackgroundVideo(null);
-  }, [videoSrc, videoAttempt, registerBackgroundVideo]);
+  }, [showVideoBg, videoSrc, videoAttempt, registerBackgroundVideo]);
 
   /**
    * 背景视频加载 / 解码失败的处理。
