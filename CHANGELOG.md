@@ -4,6 +4,23 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.2.0] - 2026-12-20
+
+> 新功能：全局音频系统（候选音乐 + 壁纸 MP4 自带音乐）。新增「音频」设置分页、首页播放/上一首/下一首按钮、0–200% 全局音量、顺序/随机播放、单曲无限循环与长按拖拽排序。
+
+### 新增
+
+- **全局音频上下文**（`src/contexts/audio-context.tsx`、`src/main.tsx`）：
+  - 候选音乐列表 `{id, name, file}`（`file` 为根目录 `audio/` 内相对文件名）、当前索引、播放模式 `sequential/random`、单曲无限循环 `loop-single`、全局音量 `0–200`、音频来源 `source-mode`（`none/music/video`，候选音乐与壁纸自带音乐互斥）。
+  - 候选音乐用单个 `HTMLAudioElement` 播放，路径走 `/user-audio/*`；曲目结束按播放模式切下一首（随机模式不连续重复当前），开启无限循环则重播当前曲。
+  - **MP4 自带音乐**：将主界面背景 `<video>` 注册到音频上下文（`registerBackgroundVideo`），只有来源选 `video` 时取消静音并套用增益；选 `music` 时暂停并静音 `<video>`，不会同时出声；静态背景没有视频时点击播放提示没有自带音乐。
+  - **0–200% 音量**：`AudioContext` + `GainNode` 统一接管候选 `<audio>` 与背景 `<video>` 的增益（100%→1.0，200%→2.0），首次用户交互时恢复 AudioContext；上限可能失真已在界面注明。
+  - 持久化设置键：`audio-tracks`、`audio-current-index`、`audio-play-mode`、`audio-loop-single`、`audio-volume`、`audio-source-mode`，重启后保留列表顺序、播放模式、无限循环、音量与来源；启动时经 `validate_audio_tracks` 校验并剔除失效文件。
+- **后端音频存储**（`main.py`、`src/lib/native-bridge.ts`）：
+  - 新增 `audio/` 目录与只读路由 `/user-audio/*`（复用 Range 发送）；`pick_audio_file()` 选择 MP3；`copy_audio_asset()` 原子复制 MP3 到 `audio/`（ASCII+哈希命名），先探测程序目录是否可写并给出明确中文错误；`delete_audio_asset()` 仅允许删除 `audio/` 内文件；`validate_audio_tracks()` 启动自愈。
+- **设置 → 音频分页**（`src/pages/SettingsPage.tsx`）：侧栏顺序改为 通用 / 外观 / 高级 / 批量 / **音频** / 关于。顶部胶囊按钮选择「候选音乐 / MP4 自带音乐」二选一；顺序 / 随机胶囊；无限循环开关（开启时提示「选择了无限循环」）；候选音乐常驻列表 + 添加音乐（复制到根目录 `audio/`）+ 删除；长按约 320ms 后拖动调整顺序（Pointer Events 自实现）；最下方胶囊为 0–200% 全局音乐音量滑块。
+- **首页音频控制**（`src/pages/HomePage.tsx`）：左上角「一键提权」右侧常驻播放小按钮；没有候选音乐时点击播放提示「播放失败，没有音乐」；有候选音乐且来源不是 MP4 时左右各显示上一首 / 下一首；选择 MP4 自带音乐后隐藏上一首 / 下一首。
+
 ## [2.1.0] - 2026-12-20
 
 > 新功能：设置 → 外观新增「本机 Wallpaper Engine 壁纸」，直接扫描并复用本机 Wallpaper Engine 工坊里的视频壁纸，支持轮换与顺序 / 随机轮换规则。

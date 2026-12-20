@@ -367,6 +367,38 @@ def _resolve_workshop_wallpaper_file(raw: str) -> Path | None:
     return None
 
 
+def _user_audio_dir() -> Path:
+    """候选音乐存放目录：**项目根下的 audio/**（随程序文件夹一起拷贝即可换电脑）。
+
+    URL 前缀 `/user-audio/*`（和 /user-backgrounds、/user-icons、/user-library、/user-thumbs 都不撞）。
+    """
+    d = APP_DIR / "audio"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+_AUDIO_EXTS = {".mp3"}
+
+
+def _resolve_audio_file(file_name: str) -> Path | None:
+    """校验并解析 audio/ 目录内的音频文件（防目录穿越，只允许 audio/ 内存在的文件）。"""
+    if not isinstance(file_name, str) or not file_name.strip():
+        return None
+    if "/" in file_name or "\\" in file_name or ".." in file_name:
+        return None
+    try:
+        audio_dir = _user_audio_dir().resolve()
+        target = (audio_dir / file_name).resolve()
+    except (OSError, ValueError):
+        return None
+    if target.parent != audio_dir or not target.is_file():
+        return None
+    return target
+
+
 def _resolve_app_path(raw: str) -> Path | None:
     """把「程序目录内的相对路径」解析成绝对路径。
 
@@ -1732,6 +1764,17 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
             self._bg_serve_path = str(target)
             return False
 
+        # ── /user-audio/* 映射到程序根 audio/（候选音乐）──
+        # 支持 Range 请求（由 _serve_background_file 统一发送），<audio> 可正常拖动进度。
+        if path.startswith("/user-audio/"):
+            rel = path[len("/user-audio/") :]
+            target = _resolve_audio_file(rel)
+            if target is None:
+                self.send_error(404)
+                return True
+            self._bg_serve_path = str(target)
+            return False
+
         # ── /user-backgrounds/* 映射到程序数据目录里的用户上传背景 ──
         # ⚠️ 前缀必须和 public/backgrounds 区分开！
         # 预设壁纸的 URL 是 `/backgrounds/preset1.webp`（来自 dist/backgrounds/），
@@ -2693,6 +2736,140 @@ class Api:
         except Exception as exc:
             log(f"[背景] 选择文件失败：{exc}")
             return {"ok": False, "path": "", "name": "", "size": 0, "message": f"选择文件失败：{exc}"}
+
+    def pick_audio_file(self) -> dict:
+        """弹出原生文件对话框选择候选音乐（MP3）。不复制，复制走 copy_audio_asset。"""
+        if self._window is None:
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": "窗口未就绪"}
+        try:
+            import webview  # type: ignore
+
+            file_types = (
+                "音频文件 (*.mp3)",
+                "所有文件 (*.*)",
+            )
+            dialog_type = getattr(
+                getattr(webview, "FileDialog", None), "OPEN", None
+            ) or webview.OPEN_DIALOG
+            result = self._window.create_file_dialog(
+                dialog_type, allow_multiple=False, file_types=file_types
+            )
+            if not result:
+                return {"ok": False, "path": "", "name": "", "size": 0, "message": "已取消"}
+            chosen = result[0] if isinstance(result, (list, tuple)) else result
+            p = Path(chosen)
+            try:
+                size = p.stat().st_size
+            except OSError:
+                size = 0
+            return {"ok": True, "path": str(p), "name": p.name, "size": size, "message": ""}
+        except Exception as exc:  # noqa: BLE001
+            log(f"[音频] 选择文件失败：{exc}")
+            return {"ok": False, "path": "", "name": "", "size": 0, "message": f"选择音乐失败：{exc}"}
+
+    def copy_audio_asset(self, source: str) -> dict:
+        """把选中的 MP3 原子复制到程序根 audio/ 目录（换电脑也能用）。
+
+        返回 {"ok", "file": 相对文件名, "name": 原始文件名, "size", "message"}。
+        目录不可写 / 非 MP3 / 复制失败都返回明确中文原因，不崩溃。
+        """
+        try:
+            src = Path(source)
+        except (TypeError, ValueError):
+            return {"ok": False, "file": "", "name": "", "size": 0, "message": "路径无效"}
+        if not src.is_file():
+            return {"ok": False, "file": "", "name": src.name, "size": 0, "message": "文件不存在或无法访问"}
+        if src.suffix.lower() not in _AUDIO_EXTS:
+            return {
+                "ok": False,
+                "file": "",
+                "name": src.name,
+                "size": 0,
+                "message": "只支持 MP3 格式的音乐文件",
+            }
+        try:
+            audio_dir = _user_audio_dir()
+            audio_dir.mkdir(parents=True, exist_ok=True)
+            # 检查程序根目录是否可写：不可写时给明确提示（便携版放在只读目录时常见）
+            probe = audio_dir / f".write_test_{os.getpid()}"
+            try:
+                probe.write_bytes(b"")
+                probe.unlink()
+            except OSError as exc:
+                log(f"[音频] 程序目录不可写：{exc}")
+                return {
+                    "ok": False,
+                    "file": "",
+                    "name": src.name,
+                    "size": 0,
+                    "message": f"程序目录不可写，无法保存音乐：{exc}",
+                }
+
+            import hashlib
+            import re
+
+            try:
+                st = src.stat()
+                digest = hashlib.sha1(f"{src.resolve()}-{st.st_size}-{st.st_mtime_ns}".encode()).hexdigest()[:10]
+            except OSError:
+                digest = hashlib.sha1(str(src).encode()).hexdigest()[:10]
+            ascii_stem = re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:40] or "music"
+            dst = audio_dir / f"{ascii_stem}_{digest}.mp3"
+            _copy_atomic(src, dst)
+            size = dst.stat().st_size
+            log(f"[音频] 已复制 {src.name} -> {dst}（{size} 字节）")
+            return {
+                "ok": True,
+                "file": dst.name,
+                "name": src.name,
+                "size": size,
+                "message": "",
+            }
+        except OSError as exc:
+            log(f"[音频] 复制失败：{exc}")
+            return {
+                "ok": False,
+                "file": "",
+                "name": src.name,
+                "size": 0,
+                "message": f"复制音乐失败：{exc}",
+            }
+
+    def delete_audio_asset(self, file_name: str) -> dict:
+        """删除 audio/ 里的候选音乐文件（只允许 audio/ 目录内的文件）。"""
+        target = _resolve_audio_file(file_name)
+        if target is None:
+            return {"ok": False, "message": "文件不存在或路径不合法"}
+        try:
+            target.unlink()
+            log(f"[音频] 已删除 {target}")
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            log(f"[音频] 删除失败：{exc}")
+            return {"ok": False, "message": f"删除失败：{exc}"}
+
+    def validate_audio_tracks(self, items=None) -> dict:
+        """启动时校验候选音乐文件是否仍存在（换电脑 / 手动删文件后的自愈）。"""
+        if not isinstance(items, list):
+            return {"ok": True, "items": []}
+        kept: list[dict] = []
+        seen: set[str] = set()
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            file_name = raw.get("file")
+            target = _resolve_audio_file(file_name if isinstance(file_name, str) else "")
+            if target is None:
+                continue
+            if target.name in seen:
+                continue
+            seen.add(target.name)
+            name = raw.get("name")
+            clean_name = name if isinstance(name, str) and name.strip() else target.stem
+            track_id = raw.get("id")
+            clean_id = track_id if isinstance(track_id, str) and track_id.strip() else target.name
+            kept.append({"id": clean_id, "name": clean_name, "file": target.name})
+        return {"ok": True, "items": kept}
 
     def copy_background_asset(self, source: str, kind: str = "image") -> dict:
         """把用户选中的背景文件复制到程序数据目录，返回可长期使用的本地路径。

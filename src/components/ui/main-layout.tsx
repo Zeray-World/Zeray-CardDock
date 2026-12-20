@@ -9,6 +9,7 @@ import { FloatingScrollbar } from "./floating-scrollbar";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
 import { backgroundAssetUrl, workshopWallpaperUrl } from "@/lib/native-bridge";
+import { useAudio } from "@/contexts/audio-context";
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
@@ -56,6 +57,7 @@ const MAX_BG_VIDEO_RETRIES = 2;
 
 export function MainLayout({ children }: MainLayoutProps) {
   const toast = useDynamicIsland("settings");
+  const { registerBackgroundVideo } = useAudio();
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
   const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, wallpaperEngineVideo, wallpaperEngineItems, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled } = useBackground();
   const { config } = useThemeColor();
@@ -352,6 +354,12 @@ export function MainLayout({ children }: MainLayoutProps) {
     const isWorkshopVideo = wallpaperEngineItems.some((it) => it.path === retainedVideo);
     return isWorkshopVideo ? workshopWallpaperUrl(retainedVideo) : backgroundAssetUrl(retainedVideo);
   }, [retainedVideo, wallpaperEngineItems]);
+
+  // 把背景 <video> 交给全局音频上下文：控制静音 / 0-200% 增益 / MP4 自带音乐播放
+  useEffect(() => {
+    registerBackgroundVideo(videoRef.current);
+    return () => registerBackgroundVideo(null);
+  }, [videoSrc, videoAttempt, registerBackgroundVideo]);
 
   /**
    * 背景视频加载 / 解码失败的处理。

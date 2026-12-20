@@ -13,6 +13,7 @@ import "./index.css";
 import { I18nextProvider } from "react-i18next";
 import i18n from "./lib/i18n";
 import { BackgroundProvider } from "./contexts/background-context";
+import { AudioProvider } from "./contexts/audio-context";
 import { ThemeColorProvider } from "./contexts/theme-color-context";
 import { FontProvider } from "./contexts/font-context";
 import { ThemeModeProvider } from "./contexts/theme-mode-context";
@@ -52,16 +53,18 @@ function Root() {
           <ChakraProvider theme={theme}>
             <BrowserRouter>
               <BackgroundProvider>
-                <ThemeColorProvider>
-                  <FontProvider>
-                    <LiquidGlassSvgFilter />
-                    <ThemeModeProvider>
-                      <ErrorBoundary area="主界面">
-                        <App />
-                      </ErrorBoundary>
-                    </ThemeModeProvider>
-                  </FontProvider>
-                </ThemeColorProvider>
+                <AudioProvider>
+                  <ThemeColorProvider>
+                    <FontProvider>
+                      <LiquidGlassSvgFilter />
+                      <ThemeModeProvider>
+                        <ErrorBoundary area="主界面">
+                          <App />
+                        </ErrorBoundary>
+                      </ThemeModeProvider>
+                    </FontProvider>
+                  </ThemeColorProvider>
+                </AudioProvider>
               </BackgroundProvider>
             </BrowserRouter>
           </ChakraProvider>

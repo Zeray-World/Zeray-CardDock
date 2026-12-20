@@ -33,8 +33,9 @@ import {
   LuShieldAlert,
   LuShieldCheck,
 } from "react-icons/lu";
-import { CheckCheck, ChevronRight, Heart, LayoutGrid, Plus, FolderPlus, Search, Sparkles, Stethoscope, Trash2, X, RefreshCw, ArrowUpDown, AlertTriangle, Grid2X2, Rows3 } from "lucide-react";
+import { CheckCheck, ChevronRight, Heart, LayoutGrid, Plus, FolderPlus, Search, Sparkles, Stethoscope, Trash2, X, RefreshCw, ArrowUpDown, AlertTriangle, Grid2X2, Rows3, Play, Pause, SkipBack, SkipForward } from "lucide-react";
 import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import { useAudio } from "@/contexts/audio-context";
 import { useNavigate } from "react-router-dom";
 import {
   copyFolderToLibrary,
@@ -405,6 +406,14 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   const navigate = useNavigate();
   const adaptiveTextColor = useAdaptiveTextColor();
   const toast = useDynamicIsland();
+  const {
+    tracks: audioTracks,
+    isPlaying: audioIsPlaying,
+    sourceMode: audioSourceMode,
+    togglePlay: toggleAudioPlay,
+    next: nextAudioTrack,
+    prev: prevAudioTrack,
+  } = useAudio();
   const [greetingText, setGreetingText] = useState("");
   /** 轮播列表（空 = 用自动问候） */
   const [greetingList, setGreetingList] = useState<string[]>([]);
@@ -453,6 +462,50 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       });
     } finally {
       setElevating(false);
+    }
+  };
+
+  const handleAudioPlayClick = () => {
+    const r = toggleAudioPlay();
+    if (r === "no_music") {
+      toast({
+        title: "播放失败，没有音乐",
+        status: "warning",
+        duration: 2500,
+        isClosable: true,
+      });
+      return;
+    }
+    if (r === "no_video") {
+      toast({
+        title: "播放失败，没有音乐",
+        description: "当前背景不是视频，没有可播放的自带音乐",
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
+    if (r === "error") {
+      toast({
+        title: "播放失败",
+        description: "音频文件可能已损坏或被移除",
+        status: "error",
+        duration: 3200,
+        isClosable: true,
+      });
+    }
+  };
+
+  const handleAudioPrev = () => {
+    if (!prevAudioTrack()) {
+      toast({ title: "播放失败，没有音乐", status: "warning", duration: 2500, isClosable: true });
+    }
+  };
+
+  const handleAudioNext = () => {
+    if (!nextAudioTrack()) {
+      toast({ title: "播放失败，没有音乐", status: "warning", duration: 2500, isClosable: true });
     }
   };
 
@@ -5032,43 +5085,119 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
             </Text>
           )}
 
-          {/* 一键提权：只在主页显示（其它分页顶上放分页名，不重复这个全局动作） */}
+          {/* 一键提权 + 音频播放控制：只在主页显示 */}
           <Box mt={3}>
-            {!isHome
-              ? null
-              : adminLoading
-                ? null
-                : isAdminUser
-                  ? (
-                    <HStack spacing={1.5} opacity={0.75}>
-                      <LuShieldCheck size={13} color="#38A169" />
-                      <Text fontSize="xs" color={subColor}>
-                        已以管理员权限运行
-                      </Text>
-                    </HStack>
-                  )
-                  : (
-                    <Tooltip label="以管理员身份重新启动（会弹出 UAC 确认）" hasArrow>
-                      <Button
+            {isHome && (
+              <HStack spacing={2} align="center">
+                {adminLoading
+                  ? null
+                  : isAdminUser
+                    ? (
+                      <HStack spacing={1.5} opacity={0.75}>
+                        <LuShieldCheck size={13} color="#38A169" />
+                        <Text fontSize="xs" color={subColor}>
+                          已以管理员权限运行
+                        </Text>
+                      </HStack>
+                    )
+                    : (
+                      <Tooltip label="以管理员身份重新启动（会弹出 UAC 确认）" hasArrow>
+                        <Button
+                          size="xs"
+                          borderRadius="full"
+                          leftIcon={<LuShieldAlert size={13} />}
+                          bg={t.controlBg}
+                          color={t.controlText}
+                          border="1px solid"
+                          borderColor={t.controlBorder}
+                          backdropFilter={t.backdropFilter}
+                          _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
+                          fontSize="xs"
+                          fontWeight="normal"
+                          isLoading={elevating}
+                          loadingText="正在提权…"
+                          onClick={handleElevate}
+                        >
+                          一键提权
+                        </Button>
+                      </Tooltip>
+                    )}
+
+                {/* 音频控制：候选音乐为空且来源不是 MP4 时只有播放按钮；有候选音乐时左右出现上一首/下一首 */}
+                <HStack spacing={1.5} align="center">
+                  {audioSourceMode !== "video" && audioTracks.length > 0 && (
+                    <Tooltip label="上一首" hasArrow>
+                      <IconButton
+                        aria-label="上一首"
+                        icon={<SkipBack size={13} />}
                         size="xs"
+                        h="28px"
+                        w="28px"
+                        minW="28px"
                         borderRadius="full"
-                        leftIcon={<LuShieldAlert size={13} />}
                         bg={t.controlBg}
                         color={t.controlText}
                         border="1px solid"
                         borderColor={t.controlBorder}
                         backdropFilter={t.backdropFilter}
                         _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
-                        fontSize="xs"
-                        fontWeight="normal"
-                        isLoading={elevating}
-                        loadingText="正在提权…"
-                        onClick={handleElevate}
-                      >
-                        一键提权
-                      </Button>
+                        _active={{ transform: "scale(0.94)" }}
+                        onClick={handleAudioPrev}
+                      />
                     </Tooltip>
                   )}
+                  <Tooltip
+                    label={
+                      audioSourceMode === "video"
+                        ? "开关壁纸自带音乐"
+                        : audioIsPlaying
+                          ? "暂停"
+                          : "播放"
+                    }
+                    hasArrow
+                  >
+                    <IconButton
+                      aria-label={audioIsPlaying ? "暂停音乐" : "播放音乐"}
+                      icon={audioIsPlaying ? <Pause size={13} /> : <Play size={13} />}
+                      size="xs"
+                      h="28px"
+                      w="28px"
+                      minW="28px"
+                      borderRadius="full"
+                      bg={t.controlBg}
+                      color={t.controlText}
+                      border="1px solid"
+                      borderColor={t.controlBorder}
+                      backdropFilter={t.backdropFilter}
+                      _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
+                      _active={{ transform: "scale(0.94)" }}
+                      onClick={handleAudioPlayClick}
+                    />
+                  </Tooltip>
+                  {audioSourceMode !== "video" && audioTracks.length > 0 && (
+                    <Tooltip label="下一首" hasArrow>
+                      <IconButton
+                        aria-label="下一首"
+                        icon={<SkipForward size={13} />}
+                        size="xs"
+                        h="28px"
+                        w="28px"
+                        minW="28px"
+                        borderRadius="full"
+                        bg={t.controlBg}
+                        color={t.controlText}
+                        border="1px solid"
+                        borderColor={t.controlBorder}
+                        backdropFilter={t.backdropFilter}
+                        _hover={{ bg: t.controlBgHover, borderColor: t.cardBorderHover }}
+                        _active={{ transform: "scale(0.94)" }}
+                        onClick={handleAudioNext}
+                      />
+                    </Tooltip>
+                  )}
+                </HStack>
+              </HStack>
+            )}
           </Box>
         </Box>
 

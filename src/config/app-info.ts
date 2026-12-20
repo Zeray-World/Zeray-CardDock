@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.1.0";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.2.0";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,27 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.2.0",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "新增",
+        items: [
+          "设置新增「音频」分页（在「批量」下面、「关于」上面）：候选音乐与 MP4 自带音乐二选一（互斥，不会同时出声），支持顺序 / 随机播放、无限循环当前这一首、长按拖拽调整播放顺序。",
+          "候选音乐支持添加 MP3：程序自动复制到根目录 audio/ 目录（相对文件名，换电脑也能用），支持点击播放、删除；全局音乐音量胶囊支持 0–200%（通过 Web Audio 增益实现真正两倍音量，对候选音乐与 MP4 自带音乐同时生效）。",
+          "首页「一键提权」右侧新增音频控制：默认只有播放按钮，无候选音乐时点击提示「播放失败，没有音乐」；添加候选音乐后左右出现上一首 / 下一首（选择 MP4 自带音乐时隐藏上一首 / 下一首）；开启无限循环时提示「选择了无限循环」。",
+          "播放模式、无限循环、音量、来源选择、候选音乐列表与拖拽后的顺序全部持久化，重启保留；启动时自动校验并剔除失效的候选音乐文件。",
+        ],
+      },
+      {
+        title: "容错",
+        items: [
+          "程序目录不可写时添加音乐给出明确错误提示；候选音乐缺失 / 损坏、壁纸没有自带音乐时都有友好提示；切换来源时先暂停一路再启用另一路，避免同时出声；音量上限可能失真已在界面注明。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.1.0",
     date: "2026-12-20",

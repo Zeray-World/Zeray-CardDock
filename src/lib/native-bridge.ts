@@ -406,6 +406,51 @@ export function workshopWallpaperUrl(stored: string | null | undefined): string 
   return `/workshop-wallpapers?path=${encodeURIComponent(stored)}`;
 }
 
+/* ---- 候选音乐（MP3 复制到程序根 audio/）---- */
+
+export interface AudioPickResult {
+  ok: boolean;
+  path: string;
+  name: string;
+  size: number;
+  message: string;
+}
+
+export interface AudioCopyResult {
+  ok: boolean;
+  file: string;
+  name: string;
+  size: number;
+  message: string;
+}
+
+/** 弹出原生对话框选择一首 MP3（只返回原文件信息，不复制） */
+export async function pickAudioFile(): Promise<AudioPickResult> {
+  const r = await native.call<AudioPickResult>("pick_audio_file");
+  return (
+    r ?? { ok: false, path: "", name: "", size: 0, message: "当前不在桌面环境，无法选择文件" }
+  );
+}
+
+/** 把选中的 MP3 复制进程序根 audio/，返回相对文件名（换电脑也能用） */
+export async function copyAudioAsset(source: string): Promise<AudioCopyResult> {
+  const r = await native.call<AudioCopyResult>("copy_audio_asset", source);
+  return (
+    r ?? { ok: false, file: "", name: "", size: 0, message: "当前不在桌面环境，无法保存音乐" }
+  );
+}
+
+export async function deleteAudioAsset(fileName: string): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("delete_audio_asset", fileName);
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
+/** 候选音乐相对文件名 → 本地只读播放 URL */
+export function audioAssetUrl(file: string | null | undefined): string | null {
+  if (!file) return null;
+  return `/user-audio/${encodeURIComponent(file)}`;
+}
+
 /* ---- 灵动岛常驻（窗口置顶） ---- */
 export interface AlwaysOnTopResult {
   /** 操作是否成功（区别于「操作后的置顶状态」） */
