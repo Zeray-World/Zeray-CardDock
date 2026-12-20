@@ -43,12 +43,16 @@ import time
 import zipfile
 from pathlib import Path
 
-# Windows 控制台默认 GBK，中文提示会乱码，强制切到 UTF-8
+# Windows 控制台默认 GBK，中文提示会乱码，强制切到 UTF-8。
+# ⚠️ pythonw / 无黑窗口 exe 启动时没有控制台（stdout/stderr 为 None），
+#    此时不能调用 os.system("chcp")，否则会闪一个黑色 cmd 窗口。
 try:
-    if os.name == "nt":
+    if os.name == "nt" and sys.stdout is not None:
         os.system("chcp 65001 >nul 2>&1")
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if sys.stderr is not None:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 

@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.3.1";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.3.2";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,24 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.3.2",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "新增",
+        items: [
+          "根目录新增「启动（无黑窗口）.exe」：把 启动.py 打包成不弹黑色控制台窗口的启动器，使用根目录 Zeray女仆装.ico 图标；同样检查依赖 / 按需构建 / 打开原生窗口，支持 --rebuild / --dev / --debug / --autostart 参数。需要本机已安装 Python 与 pywebview（与运行 启动.py 相同），仅保留单个 exe 在根目录、不携带打包临时文件。",
+        ],
+      },
+      {
+        title: "修复",
+        items: [
+          "修复无控制台模式（pythonw / 无黑窗口 exe）启动时仍调用 chcp 导致闪出黑色 cmd 窗口的问题：启动.py 与 main.py 仅在存在控制台时才切换编码/重配输出，启动器在无控制台时用 pythonw 启动 main.py，构建子进程也隐藏窗口。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.3.1",
     date: "2026-12-20",

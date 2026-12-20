@@ -29,17 +29,43 @@ import sys
 import time
 from pathlib import Path
 
+def _has_console() -> bool:
+    """当前进程是否有可用控制台。
+
+    pythonw / 打包后的无黑窗口 exe 没有控制台：sys.stdout / sys.stderr 为 None。
+    此时绝不能调用 os.system("chcp ...")（cmd 会闪一下黑窗口），也不该
+    调用 sys.stdout.reconfigure() —— 统一用这个判断守住。
+    """
+    return sys.stdout is not None
+
+
 # Windows 控制台默认是 GBK，中文会变乱码。这里强制切到 UTF-8 输出。
 # 失败也不影响功能，只是回显可能仍是乱码。
 try:
-    if os.name == "nt":
+    if os.name == "nt" and _has_console():
         os.system("chcp 65001 >nul 2>&1")
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    if sys.stdout is not None:
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if sys.stderr is not None:
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 except Exception:
     pass
 
-APP_DIR = Path(__file__).resolve().parent
+
+def _resolve_app_dir() -> Path:
+    """程序根目录。
+
+    源码运行：脚本所在目录。
+    PyInstaller 打包后（sys.frozen）：sys.executable 是 exe 自己，而 __file__
+    指向临时解包目录 _MEIxxxx —— 必须用 exe 所在目录，否则找不到 main.py /
+    dist / 启动.py。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+APP_DIR = _resolve_app_dir()
 DIST_INDEX = APP_DIR / "dist" / "index.html"
 NODE_MODULES = APP_DIR / "node_modules"
 SRC_DIR = APP_DIR / "src"
@@ -90,7 +116,13 @@ def run_build() -> bool:
     log(f"[构建] 正在构建前端（约 {BUILD_HINT_SECONDS} 秒，请稍候）…")
     started = time.time()
     try:
-        result = subprocess.run(cmd, cwd=str(APP_DIR), check=False)
+        # 无控制台模式（pythonw / 无黑窗口 exe）下构建子进程也不要弹黑窗口
+        creationflags = 0
+        if os.name == "nt" and not _has_console():
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        result = subprocess.run(
+            cmd, cwd=str(APP_DIR), check=False, creationflags=creationflags
+        )
     except OSError as exc:
         log(f"[错误] 启动构建失败：{exc}")
         return False
@@ -161,6 +193,116 @@ def need_build() -> tuple[bool, str]:
     return False, "构建产物是最新的"
 
 
+def _show_error_box(title: str, message: str) -> None:
+    """无控制台版启动失败时用系统弹窗告知原因（否则用户只看到「双击没反应」）。"""
+    try:
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, message, title, 0x10)
+    except Exception:
+        pass
+
+
+def _candidate_pythonw_commands() -> list[list[str]]:
+    """寻找能无黑窗口运行的 Python（pythonw / pyw）命令。"""
+    cmds: list[list[str]] = []
+    # 项目目录自带虚拟环境优先
+    for venv in (".venv", "venv"):
+        p = APP_DIR / venv / "Scripts" / "pythonw.exe"
+        if p.is_file():
+            cmds.append([str(p)])
+    for name in ("pythonw.exe", "pythonw"):
+        p = shutil.which(name)
+        if p:
+            cmds.append([p])
+    for name in ("python.exe", "python"):
+        p = shutil.which(name)
+        if p:
+            pw = Path(p).with_name("pythonw.exe")
+            if pw.is_file():
+                cmds.append([str(pw)])
+    for name in ("pyw.exe", "pyw"):
+        p = shutil.which(name)
+        if p:
+            cmds.append([p, "-3"])
+    for name in ("py.exe", "py"):
+        p = shutil.which(name)
+        if p:
+            cmds.append([p, "-3"])
+
+    seen: set[tuple[str, ...]] = set()
+    out: list[list[str]] = []
+    for c in cmds:
+        key = tuple(c)
+        if key not in seen:
+            seen.add(key)
+            out.append(c)
+    return out
+
+
+def _python_has_webview(cmd: list[str]) -> bool:
+    """探测某个 Python 是否能导入 pywebview（多 Python 环境时挑对解释器）。"""
+    try:
+        creationflags = (
+            getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+        )
+        r = subprocess.run(
+            cmd + ["-c", "import webview"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=10,
+            check=False,
+            creationflags=creationflags,
+        )
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _run_frozen_launcher() -> int:
+    """PyInstaller 打包版入口：用系统 Python 无黑窗口运行同目录的 启动.py。
+
+    本 exe 只是「无黑窗口」外壳（和之前用户用的 启动-需PY.exe 同类），
+    仍依赖本机已安装 Python + pywebview（与双击 启动.py 完全一致）。
+    """
+    launcher = APP_DIR / "启动.py"
+    if not launcher.is_file():
+        _show_error_box(
+            "Zeray-CardDock",
+            f"找不到启动脚本：{launcher}\n请把本 exe 放在项目根目录（和 启动.py 同级）后再运行。",
+        )
+        return 1
+
+    candidates = _candidate_pythonw_commands()
+    if not candidates:
+        _show_error_box(
+            "Zeray-CardDock",
+            "没有找到 Python 环境（pythonw.exe / pyw.exe）。\n"
+            "请先安装 Python 3.9+，并运行 安装依赖.py 或执行 pip install pywebview。",
+        )
+        return 1
+
+    chosen = next((c for c in candidates if _python_has_webview(c)), candidates[0])
+    cmd = chosen + [str(launcher)] + sys.argv[1:]
+    try:
+        proc = subprocess.Popen(cmd, cwd=str(APP_DIR))
+    except OSError as exc:
+        _show_error_box(
+            "Zeray-CardDock",
+            f"启动失败：{exc}\n请在本目录运行 python 启动.py 查看详细报错。",
+        )
+        return 1
+
+    code = proc.wait()
+    if code != 0:
+        _show_error_box(
+            "Zeray-CardDock",
+            f"程序未能启动（退出码 {code}）。\n"
+            "请先运行 安装依赖.py，或在命令行执行 python 启动.py 查看详细原因。",
+        )
+    return code
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Zeray-CardDock 启动器", add_help=True)
     parser.add_argument("--rebuild", action="store_true", help="强制重新构建后再启动")
@@ -170,6 +312,9 @@ def main() -> int:
         "--autostart", action="store_true", help="开机自启模式（启动后收进托盘）"
     )
     args = parser.parse_args()
+
+    if getattr(sys, "frozen", False):
+        return _run_frozen_launcher()
 
     log("=" * 52)
     log("  Zeray-CardDock  ·  分类管理启动器")
@@ -252,7 +397,13 @@ def main() -> int:
         log("[错误] 找不到 main.py，无法启动窗口。")
         return 1
 
-    cmd = [sys.executable, str(main_py)]
+    # 无控制台启动（pythonw）时继续用 pythonw 跑 main.py，避免弹黑窗口
+    interpreter = sys.executable
+    if os.name == "nt" and not _has_console():
+        pyw = Path(interpreter).with_name("pythonw.exe")
+        if pyw.is_file():
+            interpreter = str(pyw)
+    cmd = [interpreter, str(main_py)]
     if args.dev:
         cmd.append("--dev")
     if args.debug:

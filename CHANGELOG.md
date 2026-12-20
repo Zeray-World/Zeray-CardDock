@@ -4,6 +4,20 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.2] - 2026-12-20
+
+### 新增
+
+- **根目录新增「启动（无黑窗口）.exe」**（`启动（无黑窗口）.exe`、`启动.py`）：
+  - 把 `启动.py` 打包成不弹出黑色控制台窗口的启动器，程序图标使用根目录的 `Zeray女仆装.ico`（作者个人 OC 图标）；根目录只放置这一个 exe，打包临时文件（`build/`、`*.spec`、PyInstaller 缓存等）均不进入项目目录。
+  - 功能与 `启动.py` 一致：检查依赖与 `dist/`、源码比产物新时自动构建、用 pywebview 打开原生窗口，并支持原参数 `--rebuild` / `--dev` / `--debug` / `--autostart`。
+  - 仍是轻量启动外壳：**需要本机已安装 Python 与 pywebview**（和直接运行 `启动.py` 的要求完全一致）。打包版会优先寻找 `.venv` / 系统 `pythonw.exe` / `pyw.exe` / `py.exe` 中能导入 `pywebview` 的解释器，再用 `pythonw` 无黑窗口运行同目录 `启动.py`；找不到 Python、缺少 `启动.py` 或启动失败时会弹出系统提示框说明原因。
+  - `启动.py` 在 PyInstaller 冻结环境（`sys.frozen`）下用 **exe 所在目录**作为程序根目录，而不是临时解包目录 `_MEIxxxx`，确保能找到同目录的 `启动.py`、`main.py`、`dist/`。
+
+### 修复
+
+- **无控制台启动时闪出黑色 cmd 窗口**（`启动.py`、`main.py`）：以前脚本顶部无条件执行 `os.system("chcp 65001 >nul 2>&1")`，用 `pythonw` 或无黑窗口 exe 启动时没有控制台仍会弹出一下 cmd；现在仅在 `sys.stdout` 存在（有控制台）时才执行 `chcp` 与输出编码重配。`启动.py` 在无控制台时改用 `pythonw.exe` 启动 `main.py`，自动构建的子进程也加 `CREATE_NO_WINDOW` 保持无窗口。
+
 ## [2.3.1] - 2026-12-20
 
 > 修复维护版：集中修复音频 / 背景视频联动、Wallpaper 空列表状态、问候语编辑、视频背景失败恢复、设置.json 同步、缩略图缓存清理与图标规则显示等问题。

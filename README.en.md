@@ -108,6 +108,7 @@ python 启动.py
 ```
 
 `启动.py` checks dependencies, rebuilds automatically when sources are newer than `dist/` (~20 s), then opens the native window.
+You can also double-click **`启动（无黑窗口）.exe`** in the project root: same behavior without a black console window, using the root `Zeray女仆装.ico` icon. It requires Python + pywebview installed (same as `启动.py`); it finds `pythonw` / `pyw` and runs `启动.py` in the same folder. Keep `main.py`, `dist/` etc. in the root.
 
 | Argument | Effect |
 | --- | --- |
@@ -127,6 +128,7 @@ python 启动.py
 Zeray-CardDock/
 ├─ main.py                    ← pywebview window + js_api + local static server (SPA fallback, file routes)
 ├─ 启动.py                    ← smart launcher (dependency check / on-demand build / open window)
+├─ 启动（无黑窗口）.exe        ← no-console packaged launcher (Zeray女仆装.ico icon; needs system Python + pywebview)
 ├─ 安装依赖.py                ← one-click install of pywebview / Pillow (auto-picks a mirror)
 ├─ shortcuts.py               ← .lnk shortcut parsing (MS-SHLLINK)
 ├─ reflect.py                 ← directory scanning / diff / refresh

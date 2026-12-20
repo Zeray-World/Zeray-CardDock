@@ -100,6 +100,8 @@ python 启动.py
 ```
 
 `启动.py` 会检查依赖、源码比产物新就自动重建（约 20 秒），再打开原生窗口。
+也可以直接双击根目录的 **`启动（无黑窗口）.exe`**：功能完全一致，但不弹出黑色控制台窗口，图标用根目录的 `Zeray女仆装.ico`。
+它需要本机已安装 Python 与 pywebview（和 `启动.py` 相同），启动时自动寻找 `pythonw` / `pyw` 运行同目录的 `启动.py`；`main.py`、`dist/` 等仍需保留在根目录。
 
 | 参数 | 作用 |
 | --- | --- |
@@ -119,6 +121,7 @@ python 启动.py
 Zeray-CardDock/
 ├─ main.py                    ← pywebview 窗口 + js_api + 本地静态服务（含 SPA 回退、四个用户文件路由）
 ├─ 启动.py                    ← 智能启动器（依赖检查 / 按需构建 / 开窗口）
+├─ 启动（无黑窗口）.exe        ← 启动.py 的无控制台打包版（图标 Zeray女仆装.ico，需要本机 Python + pywebview）
 ├─ 安装依赖.py                ← 一键安装 pywebview / Pillow（自动选镜像源）
 ├─ shortcuts.py               ← .lnk 快捷方式解析（MS-SHLLINK）
 ├─ reflect.py                 ← 目录扫描 / 对比 / 刷新
