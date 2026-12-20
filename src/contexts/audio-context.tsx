@@ -33,6 +33,8 @@ interface AudioContextType {
   /** 全局音量 0-200（100 = 原音量，200 = 两倍） */
   volume: number;
   sourceMode: AudioSourceMode;
+  /** 总开关：「停止播放音乐」开启后停止全部声音，并禁用音频页下方全部设置 */
+  audioStopped: boolean;
   /** 当前是否存在可用的背景视频元素（MP4 自带音乐依赖它） */
   videoAvailable: boolean;
   addTrack: (track: AudioTrack) => boolean;
@@ -43,8 +45,9 @@ interface AudioContextType {
   setLoopSingle: (enabled: boolean) => void;
   setVolume: (volume: number) => void;
   setSourceMode: (mode: AudioSourceMode) => void;
+  setAudioStopped: (stopped: boolean) => void;
   playTrackAt: (index: number) => boolean;
-  togglePlay: () => "ok" | "no_music" | "no_video" | "error";
+  togglePlay: () => "ok" | "no_music" | "no_video" | "stopped" | "error";
   next: () => boolean;
   prev: () => boolean;
   registerBackgroundVideo: (el: HTMLVideoElement | null) => void;
@@ -58,6 +61,7 @@ const AudioContext = createContext<AudioContextType>({
   loopSingle: false,
   volume: 100,
   sourceMode: "none",
+  audioStopped: false,
   videoAvailable: false,
   addTrack: () => false,
   removeTrack: () => null,
@@ -67,6 +71,7 @@ const AudioContext = createContext<AudioContextType>({
   setLoopSingle: () => {},
   setVolume: () => {},
   setSourceMode: () => {},
+  setAudioStopped: () => {},
   playTrackAt: () => false,
   togglePlay: () => "no_music",
   next: () => false,
@@ -154,6 +159,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const [loopSingle, setLoopSingleState] = useState(false);
   const [volume, setVolumeState] = useState(100);
   const [sourceMode, setSourceModeState] = useState<AudioSourceMode>("none");
+  const [audioStopped, setAudioStoppedState] = useState(false);
   const [videoPlaying, setVideoPlaying] = useState(false);
   const [videoAvailable, setVideoAvailable] = useState(false);
   const [videoAudioEnabled, setVideoAudioEnabled] = useState(true);
@@ -165,6 +171,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const loopSingleRef = useRef(false);
   const volumeRef = useRef(100);
   const sourceModeRef = useRef<AudioSourceMode>("none");
+  const audioStoppedRef = useRef(false);
   const videoAudioEnabledRef = useRef(true);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const videoElRef = useRef<HTMLVideoElement | null>(null);
@@ -222,10 +229,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   /** 按当前来源同步候选音频与背景视频的静音 / 增益（确保不会同时出声） */
   const syncMediaOutputs = useCallback(() => {
+    const stopped = audioStoppedRef.current;
     const mode = sourceModeRef.current;
     const audio = audioElRef.current;
     if (audio) {
-      const musicActive = mode === "music";
+      const musicActive = !stopped && mode === "music";
       try {
         audio.muted = !musicActive;
       } catch {
@@ -239,7 +247,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     }
     const video = videoElRef.current;
     if (video) {
-      const videoActive = mode === "video" && videoAudioEnabledRef.current;
+      const videoActive = !stopped && mode === "video" && videoAudioEnabledRef.current;
       try {
         video.muted = !videoActive;
         if (videoActive) {
@@ -417,7 +425,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     let cancelled = false;
     (async () => {
       try {
-        const [rawTracks, savedIndex, savedMode, savedLoop, savedVolume, savedSource] =
+        const [rawTracks, savedIndex, savedMode, savedLoop, savedVolume, savedSource, savedStopped] =
           await Promise.all([
             store.get<unknown>("audio-tracks"),
             store.get<number>("audio-current-index"),
@@ -425,6 +433,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
             store.get<boolean>("audio-loop-single"),
             store.get<number>("audio-volume"),
             store.get<string>("audio-source-mode"),
+            store.get<boolean>("audio-stopped"),
           ]);
         let list: AudioTrack[] = Array.isArray(rawTracks)
           ? rawTracks
@@ -467,6 +476,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
             : 100;
         const source: AudioSourceMode =
           savedSource === "music" || savedSource === "video" ? savedSource : "none";
+        const stopped = savedStopped === true;
 
         tracksRef.current = list;
         currentIndexRef.current = idx;
@@ -474,12 +484,14 @@ export function AudioProvider({ children }: { children: ReactNode }) {
         loopSingleRef.current = loop;
         volumeRef.current = vol;
         sourceModeRef.current = source;
+        audioStoppedRef.current = stopped;
         setTracks(list);
         setCurrentIndexState(idx);
         setPlayModeState(mode);
         setLoopSingleState(loop);
         setVolumeState(vol);
         setSourceModeState(source);
+        setAudioStoppedState(stopped);
         if (changed) {
           if (list.length > 0) persist("audio-tracks", list);
           else persistDelete("audio-tracks");
@@ -636,6 +648,27 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     [persist, syncMediaOutputs]
   );
 
+  const setAudioStopped = useCallback(
+    (stopped: boolean) => {
+      const v = !!stopped;
+      audioStoppedRef.current = v;
+      setAudioStoppedState(v);
+      persist("audio-stopped", v);
+      if (v) {
+        const el = audioElRef.current;
+        if (el && !el.paused) {
+          try {
+            el.pause();
+          } catch {
+            /* 忽略 */
+          }
+        }
+      }
+      syncMediaOutputs();
+    },
+    [persist, syncMediaOutputs]
+  );
+
   const setSourceMode = useCallback(
     (mode: AudioSourceMode) => {
       const next: AudioSourceMode =
@@ -659,6 +692,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const playTrackAt = useCallback(
     (index: number): boolean => {
+      if (audioStoppedRef.current) return false;
       const list = tracksRef.current;
       if (!list.length) return false;
       if (sourceModeRef.current !== "music") {
@@ -673,7 +707,8 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     [persist, playIndex, syncMediaOutputs]
   );
 
-  const togglePlay = useCallback((): "ok" | "no_music" | "no_video" | "error" => {
+  const togglePlay = useCallback((): "ok" | "no_music" | "no_video" | "stopped" | "error" => {
+    if (audioStoppedRef.current) return "stopped";
     resumeSharedAudioCtx();
     const mode = sourceModeRef.current;
     if (mode === "video") {
@@ -704,6 +739,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
 
   const stepTrack = useCallback(
     (direction: 1 | -1): boolean => {
+      if (audioStoppedRef.current) return false;
       const list = tracksRef.current;
       if (!list.length) return false;
       const total = list.length;
@@ -730,7 +766,11 @@ export function AudioProvider({ children }: { children: ReactNode }) {
   const prev = useCallback(() => stepTrack(-1), [stepTrack]);
 
   const isPlaying =
-    sourceMode === "video" ? videoAudioEnabled && videoPlaying : audioPlaying;
+    audioStopped
+      ? false
+      : sourceMode === "video"
+        ? videoAudioEnabled && videoPlaying
+        : audioPlaying;
 
   const value = useMemo(
     () => ({
@@ -741,6 +781,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       loopSingle,
       volume,
       sourceMode,
+      audioStopped,
       videoAvailable,
       addTrack,
       removeTrack,
@@ -750,6 +791,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       setLoopSingle,
       setVolume,
       setSourceMode,
+      setAudioStopped,
       playTrackAt,
       togglePlay,
       next,
@@ -764,6 +806,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       loopSingle,
       volume,
       sourceMode,
+      audioStopped,
       videoAvailable,
       addTrack,
       removeTrack,
@@ -773,6 +816,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       setLoopSingle,
       setVolume,
       setSourceMode,
+      setAudioStopped,
       playTrackAt,
       togglePlay,
       next,

@@ -410,6 +410,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
     tracks: audioTracks,
     isPlaying: audioIsPlaying,
     sourceMode: audioSourceMode,
+    audioStopped,
     togglePlay: toggleAudioPlay,
     next: nextAudioTrack,
     prev: prevAudioTrack,
@@ -467,6 +468,16 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
   const handleAudioPlayClick = () => {
     const r = toggleAudioPlay();
+    if (r === "stopped") {
+      toast({
+        title: "已停止播放音乐",
+        description: "请先到 设置 → 音频 取消「停止播放音乐」",
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
     if (r === "no_music") {
       toast({
         title: "播放失败，没有音乐",
@@ -498,12 +509,32 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   };
 
   const handleAudioPrev = () => {
+    if (audioStopped) {
+      toast({
+        title: "已停止播放音乐",
+        description: "请先到 设置 → 音频 取消「停止播放音乐」",
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
     if (!prevAudioTrack()) {
       toast({ title: "播放失败，没有音乐", status: "warning", duration: 2500, isClosable: true });
     }
   };
 
   const handleAudioNext = () => {
+    if (audioStopped) {
+      toast({
+        title: "已停止播放音乐",
+        description: "请先到 设置 → 音频 取消「停止播放音乐」",
+        status: "warning",
+        duration: 3000,
+        isClosable: true,
+      });
+      return;
+    }
     if (!nextAudioTrack()) {
       toast({ title: "播放失败，没有音乐", status: "warning", duration: 2500, isClosable: true });
     }

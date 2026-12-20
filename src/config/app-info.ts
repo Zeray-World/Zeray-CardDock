@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.2.0";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.2.1";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,18 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.2.1",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "新增",
+        items: [
+          "设置 → 音频最上方新增胶囊开关「停止播放音乐」：开启后立即停止全部声音并锁定下方全部音频设置（整体置灰、真正不可点击），必须先取消勾选才能重新操作；状态持久化，首页音频按钮点击也会提示已停止。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.2.0",
     date: "2026-12-20",

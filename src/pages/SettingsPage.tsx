@@ -2921,6 +2921,7 @@ function AudioSettings() {
     loopSingle,
     volume,
     sourceMode,
+    audioStopped,
     addTrack,
     removeTrack,
     reorderTracks,
@@ -2928,6 +2929,7 @@ function AudioSettings() {
     setLoopSingle,
     setVolume,
     setSourceMode,
+    setAudioStopped,
     playTrackAt,
   } = useAudio();
 
@@ -2993,6 +2995,7 @@ function AudioSettings() {
   }, [draggingId, reorderTracks]);
 
   const handleRowPointerDown = (e: React.PointerEvent, track: AudioTrack) => {
+    if (audioStopped) return;
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target && target.closest("button")) return;
@@ -3033,7 +3036,7 @@ function AudioSettings() {
   };
 
   const handleAddMusic = async () => {
-    if (adding) return;
+    if (adding || audioStopped) return;
     setAdding(true);
     try {
       const picked = await pickAudioFile();
@@ -3085,6 +3088,7 @@ function AudioSettings() {
   };
 
   const handleRemoveTrack = (index: number) => {
+    if (audioStopped) return;
     const removed = removeTrack(index);
     if (removed && removed.file) void deleteAudioAsset(removed.file);
   };
@@ -3100,8 +3104,12 @@ function AudioSettings() {
         px={4}
         py={2}
         borderRadius="full"
-        cursor="pointer"
-        onClick={() => setSourceMode(value)}
+        cursor={audioStopped ? "not-allowed" : "pointer"}
+        aria-disabled={audioStopped}
+        onClick={() => {
+          if (audioStopped) return;
+          setSourceMode(value);
+        }}
         border="1px solid"
         borderColor={active ? getActiveColor() : "transparent"}
         bg={active ? `${getActiveColor()}15` : "transparent"}
@@ -3125,8 +3133,12 @@ function AudioSettings() {
         px={3}
         py={1.5}
         borderRadius="full"
-        cursor="pointer"
-        onClick={() => setPlayMode(value)}
+        cursor={audioStopped ? "not-allowed" : "pointer"}
+        aria-disabled={audioStopped}
+        onClick={() => {
+          if (audioStopped) return;
+          setPlayMode(value);
+        }}
         border="1px solid"
         borderColor={active ? getActiveColor() : cardBorder}
         bg={active ? `${getActiveColor()}15` : "transparent"}
@@ -3144,6 +3156,44 @@ function AudioSettings() {
 
   return (
     <Box>
+      {/* 总开关：停止播放音乐 → 下方全部变灰且真正不可点击，必须先取消这里才能操作 */}
+      <Box mb={6}>
+        <LiquidGlassCard
+          px={4}
+          py={3}
+          borderRadius="full"
+          boxShadow="sm"
+          minW={0}
+          border="1px solid"
+          borderColor={audioStopped ? "red.400" : "transparent"}
+        >
+          <HStack justify="space-between" spacing={3}>
+            <Box flex={1} minW={0}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                停止播放音乐
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                勾选后立即停止全部声音，并锁定下方所有音频设置（全部置灰、不可点击）；必须先取消勾选才能继续操作
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              flexShrink={0}
+              isChecked={audioStopped}
+              onChange={() => setAudioStopped(!audioStopped)}
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      <Box
+        opacity={audioStopped ? 0.45 : 1}
+        filter={audioStopped ? "grayscale(1)" : undefined}
+        pointerEvents={audioStopped ? "none" : "auto"}
+        userSelect={audioStopped ? "none" : undefined}
+        aria-disabled={audioStopped}
+        transition="opacity 0.2s, filter 0.2s"
+      >
       <Box mb={6}>
         <Text
           fontSize="xs"
@@ -3196,7 +3246,9 @@ function AudioSettings() {
               <ThemeSwitch
                 size="md"
                 isChecked={loopSingle}
+                isDisabled={audioStopped}
                 onChange={() => {
+                  if (audioStopped) return;
                   const next = !loopSingle;
                   setLoopSingle(next);
                   if (next) {
@@ -3242,6 +3294,7 @@ function AudioSettings() {
                 leftIcon={<LuPlus size={12} />}
                 isLoading={adding}
                 loadingText="添加中"
+                isDisabled={audioStopped}
                 onClick={() => void handleAddMusic()}
                 flexShrink={0}
               >
@@ -3273,16 +3326,18 @@ function AudioSettings() {
                       border="1px solid"
                       borderColor={active ? getActiveColor() : cardBorder}
                       bg={active ? `${getActiveColor()}15` : "transparent"}
-                      cursor={isDragging ? "grabbing" : "grab"}
+                      cursor={audioStopped ? "not-allowed" : isDragging ? "grabbing" : "grab"}
                       opacity={isDragging ? 0.7 : 1}
                       userSelect="none"
                       transition={draggingId ? "none" : "all 0.15s"}
+                      aria-disabled={audioStopped}
                       title="点击播放；长按拖动调整顺序"
                       onPointerDown={(e) => handleRowPointerDown(e, track)}
                       onPointerMove={handleRowPointerMove}
                       onPointerUp={handleRowPointerUp}
                       onPointerCancel={handleRowPointerUp}
                       onClick={() => {
+                        if (audioStopped) return;
                         if (suppressClickRef.current) {
                           suppressClickRef.current = false;
                           return;
@@ -3311,9 +3366,11 @@ function AudioSettings() {
                         variant="ghost"
                         color={subLabelColor}
                         flexShrink={0}
+                        isDisabled={audioStopped}
                         _hover={{ color: "red.400" }}
                         onClick={(e) => {
                           e.stopPropagation();
+                          if (audioStopped) return;
                           handleRemoveTrack(index);
                         }}
                       />
@@ -3336,7 +3393,17 @@ function AudioSettings() {
               {volume}%
             </Text>
           </HStack>
-          <Slider value={volume} min={0} max={200} step={1} onChange={(val) => setVolume(val)}>
+          <Slider
+            value={volume}
+            min={0}
+            max={200}
+            step={1}
+            isDisabled={audioStopped}
+            onChange={(val) => {
+              if (audioStopped) return;
+              setVolume(val);
+            }}
+          >
             <SliderTrack bg={cmv("gray.200", "gray.700")}>
               <SliderFilledTrack bg={getActiveColor()} />
             </SliderTrack>
@@ -3346,6 +3413,7 @@ function AudioSettings() {
             对「候选音乐」和「MP4 自带音乐」同时生效；拉到 200% 为两倍音量，超过 100% 可能出现音频失真。
           </Text>
         </LiquidGlassCard>
+      </Box>
       </Box>
     </Box>
   );
