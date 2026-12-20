@@ -38,6 +38,8 @@ interface AudioContextType {
   /** 当前是否存在可用的背景视频元素（MP4 自带音乐依赖它） */
   videoAvailable: boolean;
   addTrack: (track: AudioTrack) => boolean;
+  /** 批量添加（一次持久化，用于「添加文件夹」） */
+  addTracks: (newTracks: AudioTrack[]) => { added: number; duplicates: number };
   removeTrack: (index: number) => AudioTrack | null;
   reorderTracks: (from: number, to: number) => void;
   setCurrentIndex: (index: number) => void;
@@ -64,6 +66,7 @@ const AudioContext = createContext<AudioContextType>({
   audioStopped: false,
   videoAvailable: false,
   addTrack: () => false,
+  addTracks: () => ({ added: 0, duplicates: 0 }),
   removeTrack: () => null,
   reorderTracks: () => {},
   setCurrentIndex: () => {},
@@ -538,6 +541,47 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     [applyAudioSource, persist]
   );
 
+  const addTracks = useCallback(
+    (newTracks: AudioTrack[]): { added: number; duplicates: number } => {
+      const cur = tracksRef.current;
+      const existing = new Set(cur.map((t) => t.file));
+      const accepted: AudioTrack[] = [];
+      let duplicates = 0;
+      for (const track of newTracks) {
+        if (!track || !track.file) continue;
+        if (existing.has(track.file)) {
+          duplicates += 1;
+          continue;
+        }
+        existing.add(track.file);
+        accepted.push(track);
+      }
+      if (!accepted.length) return { added: 0, duplicates };
+      const next = [...cur, ...accepted];
+      tracksRef.current = next;
+      setTracks(next);
+      persist("audio-tracks", next);
+      const wasEmpty = cur.length === 0;
+      if (wasEmpty) {
+        currentIndexRef.current = 0;
+        setCurrentIndexState(0);
+        persist("audio-current-index", 0);
+        applyAudioSource(0);
+      }
+      // 批量添加后如果当前来源是候选音乐且没在播放，自动开始播放第一首/当前曲
+      if (
+        wasEmpty &&
+        !audioStoppedRef.current &&
+        sourceModeRef.current === "music" &&
+        audioElRef.current?.paused
+      ) {
+        playIndex(0, true, true);
+      }
+      return { added: accepted.length, duplicates };
+    },
+    [applyAudioSource, persist, playIndex]
+  );
+
   const removeTrack = useCallback(
     (index: number): AudioTrack | null => {
       const cur = tracksRef.current;
@@ -784,6 +828,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       audioStopped,
       videoAvailable,
       addTrack,
+      addTracks,
       removeTrack,
       reorderTracks,
       setCurrentIndex,
@@ -809,6 +854,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       audioStopped,
       videoAvailable,
       addTrack,
+      addTracks,
       removeTrack,
       reorderTracks,
       setCurrentIndex,

@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.2.1";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.3.0";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,21 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.3.0",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "优化与新增",
+        items: [
+          "优化添加音乐速度：弹窗选择与复制合并为一次后端调用，使用快速复制 + 原子替换，已复制过的同文件直接复用；批量添加只做一次持久化。",
+          "新增「添加文件夹」批量添加音乐：递归扫描文件夹内所有 MP3 并批量加入，灵动岛提示成功添加数量、非 MP3 跳过数量等统计。",
+          "修复点击「候选音乐」胶囊后不会自动播放的问题：已有候选音乐时点击即自动播放当前曲目。",
+          "新增离谱文件名检测：文件名过长、含控制/不可见字符、乱码、首尾空格或点、纯符号、大段连续符号时会提醒用户改名后再添加（单首拒绝并提示，批量跳过并在灵动岛列出），避免兼容问题。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.2.1",
     date: "2026-12-20",

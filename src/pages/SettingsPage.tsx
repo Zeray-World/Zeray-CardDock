@@ -69,8 +69,8 @@ import {
   backgroundAssetUrl,
   workshopWallpaperUrl,
   scanWallpaperEngine,
-  pickAudioFile,
-  copyAudioAsset,
+  pickAndCopyAudioFile,
+  pickAndCopyAudioFolder,
   deleteAudioAsset,
   getAppIcon,
   setAppIcon,
@@ -2923,6 +2923,7 @@ function AudioSettings() {
     sourceMode,
     audioStopped,
     addTrack,
+    addTracks,
     removeTrack,
     reorderTracks,
     setPlayMode,
@@ -2931,9 +2932,11 @@ function AudioSettings() {
     setSourceMode,
     setAudioStopped,
     playTrackAt,
+    togglePlay,
   } = useAudio();
 
-  const [adding, setAdding] = useState(false);
+  const [addingMode, setAddingMode] = useState<"file" | "folder" | null>(null);
+  const adding = addingMode !== null;
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const tracksOrderRef = useRef<AudioTrack[]>(tracks);
   tracksOrderRef.current = tracks;
@@ -3037,35 +3040,39 @@ function AudioSettings() {
 
   const handleAddMusic = async () => {
     if (adding || audioStopped) return;
-    setAdding(true);
+    setAddingMode("file");
     try {
-      const picked = await pickAudioFile();
-      if (!picked.ok) {
-        if (picked.message && picked.message !== "已取消") {
+      // 一步完成弹窗 + 复制（一次 IPC + 快速复制 + 已存在复用），比之前拆成两步快很多
+      const res = await pickAndCopyAudioFile();
+      if (!res.ok) {
+        if (res.cancelled) return;
+        if (res.code === "bad_name") {
           toast({
-            title: "选择音乐失败",
-            description: picked.message,
-            status: "error",
-            duration: 3500,
+            title: "文件名过于离谱，请改名后再添加",
+            description: `${res.name || "该文件"}：${res.message || "文件名不规范"}`,
+            status: "warning",
+            duration: 6500,
             isClosable: true,
           });
+          return;
         }
-        return;
-      }
-      const copied = await copyAudioAsset(picked.path);
-      if (!copied.ok) {
         toast({
           title: "添加音乐失败",
-          description: copied.message || "无法复制到程序目录 audio/",
+          description: res.message || "无法复制到程序目录 audio/",
           status: "error",
           duration: 4500,
           isClosable: true,
         });
         return;
       }
+      const file = res.file || "";
+      if (!file) {
+        toast({ title: "添加音乐失败", description: "后端没有返回文件名", status: "error", duration: 3500, isClosable: true });
+        return;
+      }
       const id = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const name = copied.name || picked.name || copied.file;
-      const added = addTrack({ id, name, file: copied.file });
+      const name = res.name || file;
+      const added = addTrack({ id, name, file });
       if (!added) {
         toast({
           title: "这首音乐已经在候选列表里了",
@@ -3077,13 +3084,70 @@ function AudioSettings() {
       }
       toast({
         title: "已添加候选音乐",
-        description: `${name}（${(copied.size / 1024 / 1024).toFixed(1)} MB，已保存到程序目录 audio/）`,
+        description: `${name}（${((res.size || 0) / 1024 / 1024).toFixed(1)} MB，已保存到程序目录 audio/）`,
         status: "success",
-        duration: 3000,
+        duration: 2400,
         isClosable: true,
       });
     } finally {
-      setAdding(false);
+      setAddingMode(null);
+    }
+  };
+
+  const handleAddMusicFolder = async () => {
+    if (adding || audioStopped) return;
+    setAddingMode("folder");
+    try {
+      // 一次 IPC 完成整个文件夹（含子文件夹）的扫描 + 批量复制，最后灵动岛汇报统计
+      const res = await pickAndCopyAudioFolder();
+      if (!res.ok) {
+        if (res.cancelled) return;
+        toast({
+          title: "批量添加音乐失败",
+          description: res.message || "无法批量复制音乐",
+          status: "error",
+          duration: 4500,
+          isClosable: true,
+        });
+        return;
+      }
+      const now = Date.now();
+      const incoming: AudioTrack[] = (res.items || []).map((it, i) => ({
+        id: `${now}_${i}_${Math.random().toString(36).slice(2, 8)}`,
+        name: it.name || it.file,
+        file: it.file,
+      }));
+      const { added, duplicates } = addTracks(incoming);
+      const parts: string[] = [];
+      parts.push(`成功添加 ${added} 首`);
+      parts.push(
+        res.skipped_non_mp3 > 0
+          ? `有 ${res.skipped_non_mp3} 个不是 MP3，没添加`
+          : "没有非 MP3 文件被跳过"
+      );
+      if (duplicates > 0) parts.push(`${duplicates} 首已在候选列表里`);
+      if (res.failed?.length) parts.push(`${res.failed.length} 首复制失败`);
+      if (res.skipped_bad_name?.length) {
+        const names = res.skipped_bad_name
+          .slice(0, 3)
+          .map((x) => `${x.name}（${x.reason}）`)
+          .join("、");
+        parts.push(
+          `${res.skipped_bad_name.length} 个文件名过于离谱未添加，请改名后再试：${names}${
+            res.skipped_bad_name.length > 3 ? " 等" : ""
+          }`
+        );
+      }
+      const hasIssue = !!(res.skipped_bad_name?.length || res.failed?.length);
+      toast({
+        title: `批量添加完成：成功 ${added} 首`,
+        description: parts.join("；"),
+        status: hasIssue ? "warning" : "success",
+        duration: 7500,
+        isClosable: true,
+      });
+    } finally {
+      setAddingMode(null);
     }
   };
 
@@ -3108,7 +3172,20 @@ function AudioSettings() {
         aria-disabled={audioStopped}
         onClick={() => {
           if (audioStopped) return;
-          setSourceMode(value);
+          if (value === "video") {
+            setSourceMode("video");
+            return;
+          }
+          // 选候选音乐：如果已经有候选音乐就直接自动播放当前曲目（之前需要再点一次列表才行）
+          if (tracks.length === 0) {
+            setSourceMode("music");
+            return;
+          }
+          if (sourceMode !== "music") {
+            playTrackAt(currentIndex);
+          } else if (!isPlaying) {
+            togglePlay();
+          }
         }}
         border="1px solid"
         borderColor={active ? getActiveColor() : "transparent"}
@@ -3285,21 +3362,35 @@ function AudioSettings() {
                   候选音乐列表（{tracks.length}）
                 </Text>
                 <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-                  添加 MP3 会自动复制到程序根目录 audio/，换电脑也能用；点击卡片播放，长按卡片上下拖动调整播放顺序
+                  添加 MP3 会自动复制到程序根目录 audio/，换电脑也能用；点击卡片播放，长按卡片上下拖动调整播放顺序；「添加文件夹」会批量导入整个文件夹（含子文件夹）里的 MP3，文件名过于离谱的会提示改名
                 </Text>
               </Box>
-              <LiquidGlassButton
-                size="xs"
-                borderRadius="full"
-                leftIcon={<LuPlus size={12} />}
-                isLoading={adding}
-                loadingText="添加中"
-                isDisabled={audioStopped}
-                onClick={() => void handleAddMusic()}
-                flexShrink={0}
-              >
-                添加音乐
-              </LiquidGlassButton>
+              <HStack spacing={2} flexShrink={0}>
+                <LiquidGlassButton
+                  size="xs"
+                  borderRadius="full"
+                  leftIcon={<LuPlus size={12} />}
+                  isLoading={addingMode === "file"}
+                  loadingText="添加中"
+                  isDisabled={audioStopped || adding}
+                  onClick={() => void handleAddMusic()}
+                  flexShrink={0}
+                >
+                  添加音乐
+                </LiquidGlassButton>
+                <LiquidGlassButton
+                  size="xs"
+                  variant="outline"
+                  borderRadius="full"
+                  isLoading={addingMode === "folder"}
+                  loadingText="批量添加中"
+                  isDisabled={audioStopped || adding}
+                  onClick={() => void handleAddMusicFolder()}
+                  flexShrink={0}
+                >
+                  添加文件夹
+                </LiquidGlassButton>
+              </HStack>
             </HStack>
 
             {tracks.length === 0 ? (

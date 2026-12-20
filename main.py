@@ -399,6 +399,146 @@ def _resolve_audio_file(file_name: str) -> Path | None:
     return target
 
 
+_AUDIO_NAME_MAX_LEN = 80
+
+
+def _audio_filename_issue(name: str) -> str:
+    """检查音乐文件名是否「过于离谱」（过长 / 控制字符 / 不可见字符等），返回原因；正常返回空串。
+
+    这类文件名写进设置.json、列表 UI、日志时容易引发显示/兼容问题，宁可提前拒绝并提醒用户改名。
+    """
+    import re as _re
+
+    if not isinstance(name, str) or not name.strip():
+        return "文件名为空"
+    if len(name) > _AUDIO_NAME_MAX_LEN:
+        return f"文件名过长（{len(name)} 个字符，建议不超过 {_AUDIO_NAME_MAX_LEN} 个）"
+    hidden = "\u200b\u200c\u200d\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2060\ufeff"
+    if any(ord(ch) < 32 or ch in hidden for ch in name):
+        return "文件名包含不可见或控制字符"
+    if name != name.strip() or name.endswith("."):
+        return "文件名首尾有多余空格或点"
+    if "\ufffd" in name:
+        return "文件名包含乱码字符"
+    stem = Path(name).stem
+    if not stem or stem.strip(". ") == "":
+        return "文件名只有符号"
+    if _re.search(r"[._\-—~·\s]{12,}", name):
+        return "文件名含大段连续符号或空格，容易引发兼容问题"
+    return ""
+
+
+def _ensure_audio_dir_writable() -> tuple[Path | None, str]:
+    """确保 audio/ 存在且可写；不可写返回 (None, 中文错误)。"""
+    try:
+        audio_dir = _user_audio_dir()
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        probe = audio_dir / f".write_test_{os.getpid()}"
+        probe.write_bytes(b"")
+        probe.unlink()
+        return audio_dir, ""
+    except OSError as exc:
+        log(f"[音频] 程序目录不可写：{exc}")
+        return None, f"程序目录不可写，无法保存音乐：{exc}"
+
+
+def _copy_audio_file_to_dir(src: Path, audio_dir: Path) -> dict:
+    """把单个 MP3 复制进 audio/（快速复制 + 原子替换 + 已存在同大小直接复用）。
+
+    返回 {"ok", "code"?, "file", "name", "size", "message"}；
+    code: not_mp3 / bad_name / missing / copy_failed。
+    """
+    try:
+        if not src.is_file():
+            return {
+                "ok": False,
+                "code": "missing",
+                "file": "",
+                "name": src.name,
+                "size": 0,
+                "message": "文件不存在或无法访问",
+            }
+    except OSError:
+        return {
+            "ok": False,
+            "code": "missing",
+            "file": "",
+            "name": src.name,
+            "size": 0,
+            "message": "文件不存在或无法访问",
+        }
+    if src.suffix.lower() not in _AUDIO_EXTS:
+        return {
+            "ok": False,
+            "code": "not_mp3",
+            "file": "",
+            "name": src.name,
+            "size": 0,
+            "message": "不是 MP3 文件，未添加",
+        }
+    issue = _audio_filename_issue(src.name)
+    if issue:
+        return {
+            "ok": False,
+            "code": "bad_name",
+            "file": "",
+            "name": src.name,
+            "size": 0,
+            "message": issue,
+        }
+
+    import hashlib
+    import re
+
+    try:
+        st = src.stat()
+        src_size = st.st_size
+        digest = hashlib.sha1(
+            f"{src.resolve()}-{src_size}-{st.st_mtime_ns}".encode()
+        ).hexdigest()[:10]
+    except OSError:
+        src_size = 0
+        digest = hashlib.sha1(str(src).encode()).hexdigest()[:10]
+    ascii_stem = re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:40] or "music"
+    dst = audio_dir / f"{ascii_stem}_{digest}.mp3"
+    # 同一源文件已复制过（目标同名且大小一致）→ 直接复用，重复添加 / 批量重扫秒完成
+    if dst.is_file() and src_size > 0:
+        try:
+            if dst.stat().st_size == src_size:
+                return {
+                    "ok": True,
+                    "file": dst.name,
+                    "name": src.name,
+                    "size": src_size,
+                    "message": "",
+                }
+        except OSError:
+            pass
+
+    tmp = dst.with_name(f"{dst.name}.{os.getpid()}.{threading.get_ident()}.part")
+    try:
+        # 直接用 copyfile（不做 copystat），比 copy2 略快；写临时文件再原子替换并校验字节数
+        shutil.copyfile(str(src), str(tmp))
+        actual = tmp.stat().st_size
+        if actual != src_size:
+            raise OSError(f"复制不完整（期望 {src_size} 字节，实际 {actual} 字节）")
+        os.replace(tmp, dst)
+        log(f"[音频] 已复制 {src.name} -> {dst}（{actual} 字节）")
+        return {
+            "ok": True,
+            "file": dst.name,
+            "name": src.name,
+            "size": actual,
+            "message": "",
+        }
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
 def _resolve_app_path(raw: str) -> Path | None:
     """把「程序目录内的相对路径」解析成绝对路径。
 
@@ -2768,71 +2908,218 @@ class Api:
             return {"ok": False, "path": "", "name": "", "size": 0, "message": f"选择音乐失败：{exc}"}
 
     def copy_audio_asset(self, source: str) -> dict:
-        """把选中的 MP3 原子复制到程序根 audio/ 目录（换电脑也能用）。
+        """把选中的 MP3 快速复制到程序根 audio/ 目录（换电脑也能用）。
 
-        返回 {"ok", "file": 相对文件名, "name": 原始文件名, "size", "message"}。
-        目录不可写 / 非 MP3 / 复制失败都返回明确中文原因，不崩溃。
+        返回 {"ok", "code"?, "file": 相对文件名, "name": 原始文件名, "size", "message"}。
+        目录不可写 / 非 MP3 / 文件名过于离谱 / 复制失败都返回明确中文原因，不崩溃。
         """
         try:
             src = Path(source)
         except (TypeError, ValueError):
-            return {"ok": False, "file": "", "name": "", "size": 0, "message": "路径无效"}
+            return {
+                "ok": False,
+                "code": "invalid_path",
+                "file": "",
+                "name": "",
+                "size": 0,
+                "message": "路径无效",
+            }
         if not src.is_file():
-            return {"ok": False, "file": "", "name": src.name, "size": 0, "message": "文件不存在或无法访问"}
+            return {
+                "ok": False,
+                "code": "missing",
+                "file": "",
+                "name": src.name,
+                "size": 0,
+                "message": "文件不存在或无法访问",
+            }
         if src.suffix.lower() not in _AUDIO_EXTS:
             return {
                 "ok": False,
+                "code": "not_mp3",
                 "file": "",
                 "name": src.name,
                 "size": 0,
                 "message": "只支持 MP3 格式的音乐文件",
             }
-        try:
-            audio_dir = _user_audio_dir()
-            audio_dir.mkdir(parents=True, exist_ok=True)
-            # 检查程序根目录是否可写：不可写时给明确提示（便携版放在只读目录时常见）
-            probe = audio_dir / f".write_test_{os.getpid()}"
-            try:
-                probe.write_bytes(b"")
-                probe.unlink()
-            except OSError as exc:
-                log(f"[音频] 程序目录不可写：{exc}")
-                return {
-                    "ok": False,
-                    "file": "",
-                    "name": src.name,
-                    "size": 0,
-                    "message": f"程序目录不可写，无法保存音乐：{exc}",
-                }
-
-            import hashlib
-            import re
-
-            try:
-                st = src.stat()
-                digest = hashlib.sha1(f"{src.resolve()}-{st.st_size}-{st.st_mtime_ns}".encode()).hexdigest()[:10]
-            except OSError:
-                digest = hashlib.sha1(str(src).encode()).hexdigest()[:10]
-            ascii_stem = re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:40] or "music"
-            dst = audio_dir / f"{ascii_stem}_{digest}.mp3"
-            _copy_atomic(src, dst)
-            size = dst.stat().st_size
-            log(f"[音频] 已复制 {src.name} -> {dst}（{size} 字节）")
+        issue = _audio_filename_issue(src.name)
+        if issue:
             return {
-                "ok": True,
-                "file": dst.name,
+                "ok": False,
+                "code": "bad_name",
+                "file": "",
                 "name": src.name,
-                "size": size,
-                "message": "",
+                "size": 0,
+                "message": issue,
             }
+        audio_dir, err = _ensure_audio_dir_writable()
+        if audio_dir is None:
+            return {
+                "ok": False,
+                "code": "not_writable",
+                "file": "",
+                "name": src.name,
+                "size": 0,
+                "message": err,
+            }
+        try:
+            return _copy_audio_file_to_dir(src, audio_dir)
         except OSError as exc:
             log(f"[音频] 复制失败：{exc}")
             return {
                 "ok": False,
+                "code": "copy_failed",
                 "file": "",
                 "name": src.name,
                 "size": 0,
                 "message": f"复制音乐失败：{exc}",
+            }
+
+    def pick_and_copy_audio_file(self) -> dict:
+        """一步完成：弹窗选 MP3 + 立即复制到 audio/（减少一次 IPC 往返，添加更快）。"""
+        picked = self.pick_audio_file()
+        if not picked.get("ok"):
+            cancelled = picked.get("message") == "已取消"
+            return {
+                "ok": False,
+                "cancelled": cancelled,
+                "code": "cancelled" if cancelled else "pick_failed",
+                "file": "",
+                "name": picked.get("name", ""),
+                "size": 0,
+                "message": picked.get("message", ""),
+            }
+        return self.copy_audio_asset(str(picked.get("path", "")))
+
+    def copy_audio_folder(self, folder: str) -> dict:
+        """批量把文件夹（含子文件夹）里的所有 MP3 复制进 audio/，并统计跳过的非 MP3 / 异常文件名。
+
+        返回 {"ok","items":[{file,name,size}],"added","skipped_non_mp3",
+              "skipped_bad_name":[{name,reason}],"failed":[{name,message}],"message"}。
+        一个 IPC 调用完成整批扫描+复制，比前端逐个调用快得多；同一文件已复制过直接复用。
+        """
+        empty = {
+            "ok": False,
+            "items": [],
+            "added": 0,
+            "skipped_non_mp3": 0,
+            "skipped_bad_name": [],
+            "failed": [],
+            "message": "",
+        }
+        try:
+            root = Path(folder)
+        except (TypeError, ValueError):
+            return {**empty, "message": "文件夹路径无效"}
+        if not root.is_dir():
+            return {**empty, "message": "文件夹不存在或无法访问"}
+        audio_dir, err = _ensure_audio_dir_writable()
+        if audio_dir is None:
+            return {**empty, "message": err}
+
+        items: list[dict] = []
+        seen_files: set[str] = set()
+        skipped_non_mp3 = 0
+        skipped_bad_name: list[dict] = []
+        failed: list[dict] = []
+        for dirpath, dirnames, filenames in os.walk(root):
+            # 跳过隐藏目录（.git 等）按名称排序保证结果稳定
+            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            for fname in sorted(filenames):
+                fpath = Path(dirpath) / fname
+                try:
+                    if not fpath.is_file():
+                        continue
+                except OSError:
+                    continue
+                if fpath.suffix.lower() not in _AUDIO_EXTS:
+                    skipped_non_mp3 += 1
+                    continue
+                try:
+                    res = _copy_audio_file_to_dir(fpath, audio_dir)
+                except OSError as exc:
+                    failed.append({"name": fname, "message": f"复制失败：{exc}"})
+                    continue
+                if res.get("ok"):
+                    file_name = str(res.get("file") or "")
+                    if file_name and file_name not in seen_files:
+                        seen_files.add(file_name)
+                        items.append(
+                            {
+                                "file": file_name,
+                                "name": str(res.get("name") or fname),
+                                "size": int(res.get("size") or 0),
+                            }
+                        )
+                elif res.get("code") == "bad_name":
+                    skipped_bad_name.append(
+                        {"name": str(res.get("name") or fname), "reason": str(res.get("message") or "")}
+                    )
+                else:
+                    failed.append(
+                        {"name": str(res.get("name") or fname), "message": str(res.get("message") or "")}
+                    )
+        log(
+            f"[音频] 批量添加完成：成功 {len(items)}，跳过非 MP3 {skipped_non_mp3}，"
+            f"文件名异常 {len(skipped_bad_name)}，失败 {len(failed)}（目录：{root}）"
+        )
+        return {
+            "ok": True,
+            "items": items,
+            "added": len(items),
+            "skipped_non_mp3": skipped_non_mp3,
+            "skipped_bad_name": skipped_bad_name,
+            "failed": failed,
+            "message": f"成功添加 {len(items)} 首",
+        }
+
+    def pick_and_copy_audio_folder(self) -> dict:
+        """一步完成：弹窗选文件夹 + 批量复制里面所有 MP3 到 audio/。"""
+        if self._window is None:
+            return {
+                "ok": False,
+                "cancelled": False,
+                "items": [],
+                "added": 0,
+                "skipped_non_mp3": 0,
+                "skipped_bad_name": [],
+                "failed": [],
+                "message": "窗口未就绪",
+            }
+        try:
+            import webview  # type: ignore
+
+            dialog_type = (
+                getattr(getattr(webview, "FileDialog", None), "FOLDER", None)
+                or getattr(webview, "FOLDER_DIALOG", None)
+            )
+            result = self._window.create_file_dialog(dialog_type, allow_multiple=False)
+            if not result:
+                return {
+                    "ok": False,
+                    "cancelled": True,
+                    "items": [],
+                    "added": 0,
+                    "skipped_non_mp3": 0,
+                    "skipped_bad_name": [],
+                    "failed": [],
+                    "message": "已取消",
+                }
+            chosen = result[0] if isinstance(result, (list, tuple)) else result
+            res = self.copy_audio_folder(str(chosen))
+            res["folder"] = Path(chosen).name
+            return res
+        except Exception as exc:  # noqa: BLE001
+            log(f"[音频] 选择文件夹失败：{exc}")
+            return {
+                "ok": False,
+                "cancelled": False,
+                "items": [],
+                "added": 0,
+                "skipped_non_mp3": 0,
+                "skipped_bad_name": [],
+                "failed": [],
+                "message": f"选择文件夹失败：{exc}",
             }
 
     def delete_audio_asset(self, file_name: str) -> dict:

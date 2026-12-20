@@ -408,35 +408,56 @@ export function workshopWallpaperUrl(stored: string | null | undefined): string 
 
 /* ---- 候选音乐（MP3 复制到程序根 audio/）---- */
 
-export interface AudioPickResult {
+export interface AudioAddResult {
   ok: boolean;
-  path: string;
-  name: string;
-  size: number;
-  message: string;
+  cancelled?: boolean;
+  /** cancelled / pick_failed / bad_name / not_mp3 / not_writable / copy_failed / missing */
+  code?: string;
+  file?: string;
+  name?: string;
+  size?: number;
+  message?: string;
 }
 
-export interface AudioCopyResult {
+export interface AudioFolderAddResult {
   ok: boolean;
-  file: string;
-  name: string;
-  size: number;
+  cancelled?: boolean;
+  code?: string;
+  items: Array<{ file: string; name: string; size: number }>;
+  added: number;
+  skipped_non_mp3: number;
+  skipped_bad_name: Array<{ name: string; reason: string }>;
+  failed: Array<{ name: string; message: string }>;
   message: string;
+  folder?: string;
 }
 
-/** 弹出原生对话框选择一首 MP3（只返回原文件信息，不复制） */
-export async function pickAudioFile(): Promise<AudioPickResult> {
-  const r = await native.call<AudioPickResult>("pick_audio_file");
+/** 一步完成：弹窗选一首 MP3 并直接复制进程序根 audio/（一次 IPC，比分开调用更快） */
+export async function pickAndCopyAudioFile(): Promise<AudioAddResult> {
+  const r = await native.call<AudioAddResult>("pick_and_copy_audio_file");
   return (
-    r ?? { ok: false, path: "", name: "", size: 0, message: "当前不在桌面环境，无法选择文件" }
+    r ?? {
+      ok: false,
+      code: "no_backend",
+      message: "当前不在桌面环境，无法添加音乐",
+    }
   );
 }
 
-/** 把选中的 MP3 复制进程序根 audio/，返回相对文件名（换电脑也能用） */
-export async function copyAudioAsset(source: string): Promise<AudioCopyResult> {
-  const r = await native.call<AudioCopyResult>("copy_audio_asset", source);
+/** 一步完成：弹窗选文件夹 + 批量把里面所有 MP3 复制进 audio/，并返回成功/跳过统计 */
+export async function pickAndCopyAudioFolder(): Promise<AudioFolderAddResult> {
+  const r = await native.call<AudioFolderAddResult>("pick_and_copy_audio_folder");
   return (
-    r ?? { ok: false, file: "", name: "", size: 0, message: "当前不在桌面环境，无法保存音乐" }
+    r ?? {
+      ok: false,
+      code: "no_backend",
+      items: [],
+      added: 0,
+      skipped_non_mp3: 0,
+      skipped_bad_name: [],
+      failed: [],
+      message: "当前不在桌面环境，无法批量添加音乐",
+    }
   );
 }
 

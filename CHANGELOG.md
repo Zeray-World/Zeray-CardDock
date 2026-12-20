@@ -4,6 +4,16 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.3.0] - 2026-12-20
+
+### 优化与新增
+
+- **添加音乐提速 + 批量添加文件夹**（`main.py`、`src/lib/native-bridge.ts`、`src/contexts/audio-context.tsx`、`src/pages/SettingsPage.tsx`）：
+  - 新增 `pick_and_copy_audio_file`：原生选文件 + 复制合并为一次 IPC 调用（原来拆成 pick / copy 两次）；复制改用 `shutil.copyfile` 写临时文件 + 原子替换 + 字节数校验，目标同名且大小一致时直接复用；程序目录可写作一次性探针。
+  - 新增 `pick_and_copy_audio_folder` / `copy_audio_folder` + 设置页「添加文件夹」按钮：递归扫描所选文件夹（跳过隐藏目录）内全部 `.mp3` 批量复制进 `audio/`，单次 IPC 完成；前端 `addTracks()` 一次合并去重并只持久化一次。完成后灵动岛提示成功添加数量、不是 MP3 未添加数量、重复/失败/文件名异常跳过数量。
+- **修复点击「候选音乐」胶囊不自动播放**：已有候选音乐时，点击候选音乐即自动播放当前曲目（暂停中则续播；之前在切换来源后必须再点一次列表才会播放）。
+- **离谱音乐文件名检测**（`_audio_filename_issue`）：文件名超过 80 字符、含控制/不可见/乱码字符、首尾空格或点、纯符号、大段连续符号/空格时，单首添加会拒绝并提示「文件名过于离谱，请改名后再添加」及原因；批量添加会跳过并在灵动岛列出异常文件名与原因，提醒用户改名后重试。
+
 ## [2.2.1] - 2026-12-20
 
 ### 新增
