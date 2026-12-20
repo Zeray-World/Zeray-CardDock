@@ -7067,6 +7067,14 @@ def main() -> int:
                 "之前的设置会重新生效（数据没丢，只是换了 origin）。"
             )
 
+    # WebView2 启动参数：关闭 GPU 硬件加速，规避 NVIDIA 驱动在 ANGLE/D3D11
+    # 编译像素着色器时崩溃（表现为黑屏 + 背景视频报「播放不了」）。
+    # 触发场景：动态视频背景 + 液态玻璃 backdrop-filter + 外观页滚动，GPU 进程崩溃后
+    # 合成器黑屏、<video> 解码链路断开；软件合成下视频与界面均可正常渲染。
+    _wv_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
+    if "--disable-gpu" not in _wv_args.split():
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"{_wv_args} --disable-gpu".strip()
+
     api = Api()
     api._start_minimized = bool(args.autostart)
     window = webview.create_window(

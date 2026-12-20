@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.1";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.2";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,20 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.0.2",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "修复",
+        items: [
+          "打开外观页并向下滚动时整个界面突然黑屏、提示背景视频播放不了，只能重启恢复的问题：根因是 WebView2 的 GPU 进程在 NVIDIA 驱动 / ANGLE D3D11 上崩溃；现在启动时改用软件合成规避该驱动崩溃点。",
+          "背景视频加载 / 解码失败后不再永久停在黑屏：程序会自动重建视频重试，连续失败则临时显示预设壁纸兜底（不改动背景设置），并修正了误导性的编码提示文案。",
+          "外观页的动态视频缩略图只在鼠标悬停时播放，不再与主背景同时解码同一个视频，减少额外的解码器 / GPU 占用。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.0.1",
     date: "2026-12-19",

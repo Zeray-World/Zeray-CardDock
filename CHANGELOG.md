@@ -4,6 +4,16 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.0.2] - 2026-12-20
+
+> 修复维护版：解决启动后进入外观页下滑黑屏 / 背景视频误报「播放不了」的问题。
+
+### 修复
+
+- **启动后点开外观页向下滚动直接黑屏、弹出「背景视频播放不了」，只能重启恢复**（`main.py`、`src/components/ui/main-layout.tsx`）：根因不是自动轮播或 HEVC 编码（背景视频是 `avc1` H.264，且只有 1 个视频时轮播定时器未启动），而是 WebView2 的 `gpu-process` 在 NVIDIA 驱动（`nvgpucomp64.dll` / `nvldumdx`）与 ANGLE D3D11 `CreatePixelShader` 上崩溃，合成器黑屏的同时 `<video>` 解码链路断开触发 `onError`，`videoFailed` 置位后 body 退回深色底色；Crashpad 在 18:32:10/11 留有对应崩溃转储。现在 `main.py` 启动 WebView2 前通过 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 追加 `--disable-gpu` 走软件合成，避开该驱动崩溃点（动态视频背景不会因此停用）。
+- **背景视频加载 / 解码失败后永久停在黑底**（`src/components/ui/main-layout.tsx`）：失败时先延迟 1.2 秒重建 `<video>` 自动重试（最多 2 次），连续失败才置 `videoFailed` 并临时显示预设壁纸兜底（不改动用户的背景设置）；提示文案改为「背景视频播放异常」，不再误报为编码不支持。
+- **外观页动态视频缩略图与主背景同时解码同一视频**（`src/pages/SettingsPage.tsx`）：移除缩略图自动播放，改为仅鼠标悬停时播放、移出即暂停，降低解码器 / GPU 占用。
+
 ## [2.0.1] - 2026-12-19
 
 > 修复维护版：修掉 2.0.0 反馈的问题，并给视频壁纸补上多视频与轮换。

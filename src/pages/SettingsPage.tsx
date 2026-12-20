@@ -1045,19 +1045,8 @@ function AppearanceSettings() {
     schedule();
     return () => window.clearTimeout(timer);
   }, [timeBgBoundaries]);
-  // 视频壁纸预览：只让「当前选中」的那一个自动播放，其余暂停（悬停任意卡片可临时预览）
-  const videoPreviewRefs = useRef<Array<HTMLVideoElement | null>>([]);
-  useEffect(() => {
-    if (backgroundMode !== "dynamic") return;
-    videoPreviewRefs.current.forEach((el, i) => {
-      if (!el) return;
-      if (i === activeDynamicVideoIndex) {
-        void el.play().catch(() => {});
-      } else {
-        el.pause();
-      }
-    });
-  }, [backgroundMode, activeDynamicVideoIndex, dynamicBgVideos]);
+  // 视频壁纸预览：只在鼠标悬停时播放（悬停预览），不自动播放。
+  // 避免和主界面正在播放的背景视频同时解码同一个文件，额外占用 GPU/解码器。
   // 刚添加的分组：名称输入框自动聚焦
   const [newTimeGroupId, setNewTimeGroupId] = useState<string | null>(null);
   const titleColor = useColorModeValue("gray.800", "#ffffff");
@@ -2196,9 +2185,6 @@ function AppearanceSettings() {
                             {videoPath && videoUrl ? (
                               <>
                                 <video
-                                  ref={(el) => {
-                                    videoPreviewRefs.current[index] = el;
-                                  }}
                                   src={videoUrl}
                                   style={{
                                     width: "100%",
@@ -2214,7 +2200,7 @@ function AppearanceSettings() {
                                     void e.currentTarget.play().catch(() => {});
                                   }}
                                   onMouseLeave={(e) => {
-                                    if (!isActive) e.currentTarget.pause();
+                                    e.currentTarget.pause();
                                   }}
                                 />
                                 <Box

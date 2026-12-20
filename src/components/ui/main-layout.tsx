@@ -51,6 +51,9 @@ interface MainLayoutProps {
   children: ReactNode;
 }
 
+/** 背景视频加载/解码失败后的自动重建重试次数（仍失败才回退预设壁纸） */
+const MAX_BG_VIDEO_RETRIES = 2;
+
 export function MainLayout({ children }: MainLayoutProps) {
   const toast = useDynamicIsland("settings");
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
@@ -64,13 +67,17 @@ export function MainLayout({ children }: MainLayoutProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const [videoReady, setVideoReady] = useState(false);
   /**
-   * 当前视频源加载 / 解码失败（典型：HEVC/H.265 视频在没装「HEVC 视频扩展」的
-   * Windows 上 WebView2 解不了）。以前 onError 只 console.error，界面就是
-   * 背景区一片空、程序静默失败；现在置失败态并弹提示，同时不再让重试循环空转。
+   * 当前视频源加载 / 解码失败（典型：HEVC/H.265 在没装「HEVC 视频扩展」的
+   * Windows 上解不了，或显卡驱动 / GPU 进程异常导致解码中断）。置失败态后
+   * 不再让重试循环空转；连续重建重试仍失败才回退到预设壁纸。
    */
   const [videoFailed, setVideoFailed] = useState(false);
   /** 已经为哪个视频 src 弹过「播不了」提示：同一 src 只弹一次，不刷屏 */
   const videoErrorToastRef = useRef("");
+  /** 当前视频已重建重试的次数（换 key 让 <video> 重新加载） */
+  const [videoAttempt, setVideoAttempt] = useState(0);
+  const videoAttemptRef = useRef(0);
+  const videoRetryTimerRef = useRef<number | null>(null);
   const idCounter = useRef(0);
 
   // ---- 退出确认弹窗（自绘，跟随主题）----
@@ -217,6 +224,9 @@ export function MainLayout({ children }: MainLayoutProps) {
   const showVideoBg =
     !videoFailed &&
     (backgroundMode === "dynamic" ? !!dynamicBgVideo : backgroundMode === "time" ? !!timeBgVideo : false);
+  // 视频连续重试仍失败时，临时用预设壁纸兜底，避免整个界面停在黑屏（不改动用户设置）
+  const showVideoFallback =
+    videoFailed && (backgroundMode === "dynamic" || backgroundMode === "time") && !!activePreset;
   // 常驻 <video> 实际使用的源：离开视频模式时保留最后一个视频，
   // 切回时不用重新缓冲（沿用原先「元素常驻 DOM」的防卡顿设计）。
   const [retainedVideo, setRetainedVideo] = useState<string | null>(() => dynamicBgVideo);
@@ -310,8 +320,59 @@ export function MainLayout({ children }: MainLayoutProps) {
     // 换了新视频（比如设置页重新选了转码后的副本）：清掉上一个视频的失败态，重新给它机会
     setVideoFailed(false);
     videoErrorToastRef.current = "";
+    videoAttemptRef.current = 0;
+    setVideoAttempt(0);
+    if (videoRetryTimerRef.current !== null) {
+      window.clearTimeout(videoRetryTimerRef.current);
+      videoRetryTimerRef.current = null;
+    }
   }, [retainedVideo]);
+  // 卸载时清掉重试定时器，避免对着已卸载的 video 重试
+  useEffect(() => {
+    return () => {
+      if (videoRetryTimerRef.current !== null) {
+        window.clearTimeout(videoRetryTimerRef.current);
+        videoRetryTimerRef.current = null;
+      }
+    };
+  }, []);
   const videoSrc = useMemo(() => backgroundAssetUrl(retainedVideo), [retainedVideo]);
+
+  /**
+   * 背景视频加载 / 解码失败的处理。
+   *
+   * GPU 进程异常（驱动崩溃）或解码链路断开时 <video> 会触发 error；以前直接
+   * 永久停在失败态，界面就会一直黑屏，只能重启程序。这里先延迟重建 <video>
+   * 自动重试若干次（换 key 重新加载），连续失败才置 videoFailed，由预设壁纸
+   * 兜底层接管显示，避免全黑且不改动用户设置。
+   */
+  const handleVideoError = useCallback(() => {
+    const err = videoRef.current?.error;
+    console.error("[背景视频] 加载失败：", err?.code, err?.message, videoSrc);
+    setVideoReady(false);
+    const srcKey = videoSrc ?? "";
+    if (srcKey && videoErrorToastRef.current !== srcKey) {
+      videoErrorToastRef.current = srcKey;
+      toast({
+        title: "背景视频播放异常",
+        description:
+          "视频加载或解码失败，可能是显卡驱动渲染异常或视频文件损坏。程序正在自动重试；若持续失败会临时显示预设壁纸（不会改动你的背景设置）。也可以到 设置 → 外观 重新选择背景视频。",
+        status: "warning",
+        duration: 8000,
+        isClosable: true,
+      });
+    }
+    if (videoRetryTimerRef.current !== null) return;
+    if (videoAttemptRef.current >= MAX_BG_VIDEO_RETRIES) {
+      setVideoFailed(true);
+      return;
+    }
+    videoRetryTimerRef.current = window.setTimeout(() => {
+      videoRetryTimerRef.current = null;
+      videoAttemptRef.current += 1;
+      setVideoAttempt(videoAttemptRef.current);
+    }, 1200);
+  }, [videoSrc, toast]);
 
   /**
    * 视频背景「卡住自愈」。
@@ -476,7 +537,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   useEffect(() => {
     let bgColorToUse = bgColor;
 
-    if (showImageBg || showPresetBg || showVideoBg) {
+    if (showImageBg || showPresetBg || showVideoBg || showVideoFallback) {
       bgColorToUse = "transparent";
     }
 
@@ -485,7 +546,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     return () => {
       document.body.style.backgroundColor = "";
     };
-  }, [showImageBg, showVideoBg, showPresetBg, bgColor]);
+  }, [showImageBg, showVideoBg, showPresetBg, showVideoFallback, bgColor]);
 
   // 说明：这里原来还有一个「只要 dynamicBgVideo 存在就 play()」的 effect。
   // 它和新写的播放调度 effect 冲突 —— 用户切到预设壁纸时，
@@ -642,6 +703,29 @@ export function MainLayout({ children }: MainLayoutProps) {
           </Box>
         ))}
       </Box>
+      {showVideoFallback && activePreset && (
+        <Box
+          position="fixed"
+          top={0}
+          left={0}
+          right={0}
+          bottom={0}
+          zIndex={0}
+          overflow="hidden"
+        >
+          <img
+            src={activePreset.path}
+            alt=""
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              display: "block",
+              filter: backgroundBlur > 0 ? `blur(${backgroundBlur}px)` : undefined,
+            }}
+          />
+        </Box>
+      )}
       {/*
         ⚠️ 条件必须是 `retainedVideo`（有没有视频文件），**不能是 `showVideoBg`**（当前是否显示）。
         用 showVideoBg 会导致：切到预设壁纸 → <video> 被卸载 → 切回动态/时间变换背景时
@@ -675,8 +759,8 @@ export function MainLayout({ children }: MainLayoutProps) {
           <video
             ref={videoRef}
             data-app-bg-video="1"
-            // key 只跟 src 绑定：换视频才重建，其余情况保持同一个元素（不重新加载）
-            key={videoSrc ?? "no-video"}
+            // key 跟 src + 重试次数绑定：换视频或失败重试时才重建，其余情况保持同一个元素（不重新加载）
+            key={`${videoSrc ?? "no-video"}-${videoAttempt}`}
             src={videoSrc!}
             autoPlay
             muted
@@ -695,28 +779,7 @@ export function MainLayout({ children }: MainLayoutProps) {
             onStalled={resumeBackgroundVideo}
             onSuspend={resumeBackgroundVideo}
             onPause={resumeBackgroundVideo}
-            onError={() => {
-              const err = videoRef.current?.error;
-              console.error("[背景视频] 加载失败：", err?.code, err?.message, videoSrc);
-              setVideoReady(false);
-              setVideoFailed(true);
-              const srcKey = videoSrc ?? "";
-              if (srcKey && videoErrorToastRef.current !== srcKey) {
-                videoErrorToastRef.current = srcKey;
-                // MEDIA_ERR_DECODE(3) / MEDIA_ERR_SRC_NOT_SUPPORTED(4)：多半是编码问题
-                // （抖音下载的 HEVC/H.265 最常见）。别的错误码按「文件损坏/被移走」提示。
-                const decodeIssue = err?.code === 3 || err?.code === 4;
-                toast({
-                  title: "背景视频播放不了",
-                  description: decodeIssue
-                    ? "这个视频的编码当前系统解不了（常见于 HEVC/H.265 视频）。请到 设置 → 外观 重新选择它：程序会自动转成兼容格式（需本机有 ffmpeg）；或换一个 H.264 编码的 MP4。"
-                    : "视频文件可能已损坏或被移走了，请到 设置 → 外观 重新选择背景视频。",
-                  status: "warning",
-                  duration: 8000,
-                  isClosable: true,
-                });
-              }
-            }}
+            onError={handleVideoError}
             style={{
               width: "100%",
               height: "100%",
