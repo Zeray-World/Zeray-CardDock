@@ -111,6 +111,7 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     customBgImages,
     activeBgIndex,
     dynamicBgVideo,
+    wallpaperEngineVideo,
     presetBackgrounds,
     activePresetIndex,
     timeBgGroups,
@@ -159,7 +160,13 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
   // 时间变换必须确认「存在完整可用的分组」才算视频模式：
   // 没有完整分组时背景会回退成主题纯色，此时不能沿用残留视频的亮度。
   const isVideoMode =
-    mode === "dynamic" ? !!dynamicBgVideo : mode === "time" ? !!activeTimeGroup : false;
+    mode === "dynamic"
+      ? !!dynamicBgVideo
+      : mode === "time"
+        ? !!activeTimeGroup
+        : mode === "wallpaper"
+          ? !!wallpaperEngineVideo
+          : false;
   useEffect(() => {
     if (!isVideoMode) {
       setVideoLuma(null);
@@ -181,13 +188,14 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [isVideoMode, dynamicBgVideo, activeTimeGroup]);
+  }, [isVideoMode, dynamicBgVideo, wallpaperEngineVideo, activeTimeGroup]);
 
   return useMemo(() => {
     const themeLuma = themeBgLuma(colorMode);
     switch (mode) {
       case "dynamic":
       case "time":
+      case "wallpaper":
         return pickColor(videoLuma ?? themeLuma);
       case "preset":
       case "image":

@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.0.2";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.1.0";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,27 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  {
+    version: "2.1.0",
+    date: "2026-12-20",
+    sections: [
+      {
+        title: "新增",
+        items: [
+          "设置 → 外观最底部新增「启用本机 Wallpaper Engine 壁纸」勾选框（默认关闭）：下方的扫描按钮、壁纸条目列表、自动轮播开关与顺序 / 随机轮换规则常驻显示，不需要先勾选才展开。",
+          "点击扫描可找出本机 Steam 工坊里已订阅的所有视频壁纸，直接作为动态背景使用（只读复用原文件，不复制、不修改）；勾选开关即直接开始播放里面的壁纸，没选过默认播放第 1 个，关闭自动轮播时单视频无限循环，开启后按下方轮换规则切换；取消勾选回到纯色底。",
+          "自定义背景与 Wallpaper Engine 壁纸互斥（两个开关始终可点击）：启用其中一个会自动取消勾选另一个，不会禁用点击；切回自定义背景时恢复上一次使用的模式，不再固定跳到图片背景。",
+          "本功能使用作者 Zeray 自己开发并发布的库 local-wallpapers：https://github.com/Zeray-World/local-wallpapers-lib ，下载安装命令：pip install local-wallpapers（安装依赖.py 已自动包含）。",
+        ],
+      },
+      {
+        title: "容错",
+        items: [
+          "启动时快速检测 local-wallpapers：未安装时底部启用开关置灰禁用、扫描按钮禁用，并显示红字「没有安装 local_wallpapers，请运行 安装依赖.py」；未安装 Steam / Wallpaper Engine、工坊目录为空或只有场景 / 网页类壁纸（非视频）时也会给出明确提示，不影响程序其它功能；壁纸被取消订阅或文件失效时启动自动剔除并回退，不黑屏。",
+        ],
+      },
+    ],
+  },
   {
     version: "2.0.2",
     date: "2026-12-20",

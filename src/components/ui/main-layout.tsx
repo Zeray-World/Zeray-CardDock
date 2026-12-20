@@ -8,7 +8,7 @@ import { TitleBar } from "./title-bar";
 import { FloatingScrollbar } from "./floating-scrollbar";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
-import { backgroundAssetUrl } from "@/lib/native-bridge";
+import { backgroundAssetUrl, workshopWallpaperUrl } from "@/lib/native-bridge";
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
@@ -57,7 +57,7 @@ const MAX_BG_VIDEO_RETRIES = 2;
 export function MainLayout({ children }: MainLayoutProps) {
   const toast = useDynamicIsland("settings");
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
-  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled } = useBackground();
+  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, wallpaperEngineVideo, wallpaperEngineItems, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled } = useBackground();
   const { config } = useThemeColor();
   const navPosition = useNavPosition();
   useEscBack();
@@ -223,10 +223,18 @@ export function MainLayout({ children }: MainLayoutProps) {
   // videoFailed：当前视频解不了 → 视为「不该显示视频」（body 恢复底色，也不再每 500ms 催播）
   const showVideoBg =
     !videoFailed &&
-    (backgroundMode === "dynamic" ? !!dynamicBgVideo : backgroundMode === "time" ? !!timeBgVideo : false);
+    (backgroundMode === "dynamic"
+      ? !!dynamicBgVideo
+      : backgroundMode === "time"
+        ? !!timeBgVideo
+        : backgroundMode === "wallpaper"
+          ? !!wallpaperEngineVideo
+          : false);
   // 视频连续重试仍失败时，临时用预设壁纸兜底，避免整个界面停在黑屏（不改动用户设置）
   const showVideoFallback =
-    videoFailed && (backgroundMode === "dynamic" || backgroundMode === "time") && !!activePreset;
+    videoFailed &&
+    (backgroundMode === "dynamic" || backgroundMode === "time" || backgroundMode === "wallpaper") &&
+    !!activePreset;
   // 常驻 <video> 实际使用的源：离开视频模式时保留最后一个视频，
   // 切回时不用重新缓冲（沿用原先「元素常驻 DOM」的防卡顿设计）。
   const [retainedVideo, setRetainedVideo] = useState<string | null>(() => dynamicBgVideo);
@@ -299,9 +307,11 @@ export function MainLayout({ children }: MainLayoutProps) {
       setTimeSwitchPhase("idle");
       if (backgroundMode === "dynamic" && dynamicBgVideo) {
         setRetainedVideo(dynamicBgVideo);
+      } else if (backgroundMode === "wallpaper" && wallpaperEngineVideo) {
+        setRetainedVideo(wallpaperEngineVideo);
       }
     }
-  }, [backgroundMode, timeBgVideo, dynamicBgVideo, startTimeSwitch, clearTimeSwitchTimer]);
+  }, [backgroundMode, timeBgVideo, dynamicBgVideo, wallpaperEngineVideo, startTimeSwitch, clearTimeSwitchTimer]);
 
   // 「in」阶段：新视频加载好后 1.5s 淡入完成，恢复普通切换时长
   useEffect(() => {
@@ -336,7 +346,12 @@ export function MainLayout({ children }: MainLayoutProps) {
       }
     };
   }, []);
-  const videoSrc = useMemo(() => backgroundAssetUrl(retainedVideo), [retainedVideo]);
+  const videoSrc = useMemo(() => {
+    if (!retainedVideo) return null;
+    // 工坊视频壁纸走只读 /workshop-wallpapers 路由（按已保存的工坊壁纸列表判断路径来源）
+    const isWorkshopVideo = wallpaperEngineItems.some((it) => it.path === retainedVideo);
+    return isWorkshopVideo ? workshopWallpaperUrl(retainedVideo) : backgroundAssetUrl(retainedVideo);
+  }, [retainedVideo, wallpaperEngineItems]);
 
   /**
    * 背景视频加载 / 解码失败的处理。

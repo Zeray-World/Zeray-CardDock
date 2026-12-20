@@ -21,7 +21,13 @@ import {
   sanitizeTimeBgGroups,
 } from "@/lib/time-background";
 
-type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "time";
+type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "time" | "wallpaper";
+
+/** 本地 Wallpaper Engine 工坊视频壁纸条目（只读复用原文件，不复制） */
+export interface WallpaperEngineItem {
+  name: string;
+  path: string;
+}
 
 interface PresetBackground {
   id: number;
@@ -61,6 +67,18 @@ interface BackgroundContextType {
   activeDynamicVideoIndex: number;
   /** 轮换规则：sequential = 顺序轮换，random = 随机轮换 */
   dynamicVideoRotateMode: DynamicVideoRotateMode;
+  /** 本机 Wallpaper Engine 壁纸：功能总开关（外观页最底部，默认关闭） */
+  wallpaperEngineEnabled: boolean;
+  /** local-wallpapers 库是否可用（启动时快速探测；false 时开关置灰并显示红字提示） */
+  wallpaperEngineInstalled: boolean;
+  /** 扫描到的可用工坊视频壁纸列表（只读复用） */
+  wallpaperEngineItems: WallpaperEngineItem[];
+  activeWallpaperEngineIndex: number;
+  /** 当前生效的工坊视频壁纸路径（backgroundMode === "wallpaper" 时显示） */
+  wallpaperEngineVideo: string | null;
+  setWallpaperEngineEnabled: (enabled: boolean) => void;
+  setWallpaperEngineItems: (items: WallpaperEngineItem[]) => void;
+  setActiveWallpaperEngineIndex: (index: number) => void;
   /** 新增一个视频壁纸；超过上限返回 false */
   addDynamicBgVideo: (video: string) => boolean;
   /** 移除第 index 个视频壁纸（不改磁盘文件，调用方负责清理副本） */
@@ -119,6 +137,14 @@ const BackgroundContext = createContext<BackgroundContextType>({
   dynamicBgVideos: [],
   activeDynamicVideoIndex: 0,
   dynamicVideoRotateMode: "sequential",
+  wallpaperEngineEnabled: false,
+  wallpaperEngineInstalled: true,
+  wallpaperEngineItems: [],
+  activeWallpaperEngineIndex: 0,
+  wallpaperEngineVideo: null,
+  setWallpaperEngineEnabled: () => {},
+  setWallpaperEngineItems: () => {},
+  setActiveWallpaperEngineIndex: () => {},
   addDynamicBgVideo: () => false,
   removeDynamicBgVideo: () => {},
   setActiveDynamicVideoIndex: () => {},
@@ -179,6 +205,13 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     useState<DynamicVideoRotateMode>("sequential");
   /** 当前生效的视频（兼容旧的单视频读取方：main-layout / 标题取色） */
   const dynamicBgVideo = dynamicBgVideos[activeDynamicVideoIndex] ?? dynamicBgVideos[0] ?? null;
+  /** 本机 Wallpaper Engine 壁纸 */
+  const [wallpaperEngineEnabled, setWallpaperEngineEnabledState] = useState(false);
+  const [wallpaperEngineInstalled, setWallpaperEngineInstalled] = useState(true);
+  const [wallpaperEngineItems, setWallpaperEngineItemsState] = useState<WallpaperEngineItem[]>([]);
+  const [activeWallpaperEngineIndex, setActiveWallpaperEngineIndexState] = useState(0);
+  const wallpaperEngineVideo =
+    wallpaperEngineItems[activeWallpaperEngineIndex]?.path ?? wallpaperEngineItems[0]?.path ?? null;
   const [liquidGlassBlur, setLiquidGlassBlur] = useState(10);
   const [glassStyle, setGlassStyleState] = useState<GlassStyle>("off");
   // 由 glassStyle 派生：任何非 off 的玻璃样式都视为「启用玻璃」
@@ -199,6 +232,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   /** 视频壁纸列表的同步镜像（事件回调 / 快速连点防闭包过期，同 customBgImagesRef） */
   const dynamicBgVideosRef = useRef<string[]>([]);
   const activeDynamicVideoIndexRef = useRef(0);
+  const wallpaperEngineItemsRef = useRef<WallpaperEngineItem[]>([]);
+  const activeWallpaperEngineIndexRef = useRef(0);
 
   const { colorMode } = useColorMode();
 
@@ -224,8 +259,19 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     async function loadSettings() {
       try {
+        // 启动时快速尝试动态导入 local-wallpapers（库缺失时把启用开关置灰并提示红字，
+        // 避免用户用 AI 直接构建、没跑 安装依赖.py 时点了启用却没有任何反应）
+        let wallpaperLibAvailable = true;
+        try {
+          const chk = await native.call<{ ok: boolean; version?: string }>("check_local_wallpapers");
+          if (chk && typeof chk === "object") wallpaperLibAvailable = !!chk.ok;
+        } catch {
+          /* 探测失败（无后端/接口异常）按可用处理，不误伤 */
+        }
+        setWallpaperEngineInstalled(wallpaperLibAvailable);
+
         // 批量读取所有设置，减少 store IO 调用次数
-        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw] =
+        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedWallpaperEnabled, savedWallpaperItemsRaw, savedWallpaperActiveIndex, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw] =
           await Promise.all([
             store.get<string>("background-mode"),
             store.get<string[]>("custom-bg-images"),
@@ -234,6 +280,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             store.get<unknown>("dynamic-bg-videos"),
             store.get<number>("active-dynamic-video-index"),
             store.get<string>("dynamic-video-rotate-mode"),
+            store.get<boolean>("wallpaper-engine-enabled"),
+            store.get<unknown>("wallpaper-engine-items"),
+            store.get<number>("wallpaper-engine-active-index"),
             store.get<boolean>("liquid-glass-enabled"),
             store.get<number>("liquid-glass-blur"),
             store.get<boolean>("island-liquid-glass-enabled"),
@@ -305,6 +354,59 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             : 0;
         const effectiveRotateMode: DynamicVideoRotateMode =
           savedRotateMode === "random" ? "random" : "sequential";
+        // 本机 Wallpaper Engine 壁纸：清洗持久化数据；启动时交给后端校验路径是否仍有效
+        // （取消订阅 / 卸载 Wallpaper Engine 后自动剔除失效项，绝不让悬空路径拖垮启动）
+        let effectiveWallpaperItems: WallpaperEngineItem[] = Array.isArray(savedWallpaperItemsRaw)
+          ? savedWallpaperItemsRaw
+              .filter(
+                (it): it is { name?: unknown; path: unknown } =>
+                  !!it && typeof it === "object" && typeof (it as any).path === "string"
+              )
+              .map((it) => ({
+                name: typeof it.name === "string" && it.name.trim() ? it.name : "",
+                path: String((it as any).path),
+              }))
+              .filter((it) => !!it.path.trim())
+          : [];
+        let wallpaperItemsChanged = false;
+        {
+          // 同路径去重（Windows 不区分大小写）
+          const seenPaths = new Set<string>();
+          effectiveWallpaperItems = effectiveWallpaperItems.filter((it) => {
+            const key = it.path.toLowerCase();
+            if (seenPaths.has(key)) {
+              wallpaperItemsChanged = true;
+              return false;
+            }
+            seenPaths.add(key);
+            return true;
+          });
+          if (effectiveWallpaperItems.length > 0) {
+            try {
+              const r = await native.call<{ ok: boolean; items: WallpaperEngineItem[] }>(
+                "validate_wallpaper_engine_items",
+                effectiveWallpaperItems
+              );
+              if (r?.ok && Array.isArray(r.items)) {
+                const before = effectiveWallpaperItems.length;
+                effectiveWallpaperItems = r.items.filter((it) => !!it?.path);
+                if (effectiveWallpaperItems.length !== before) wallpaperItemsChanged = true;
+              }
+            } catch {
+              // 校验失败（无后端 / 接口异常）就按原列表继续，不挡住启动
+            }
+          }
+        }
+        let effectiveWallpaperActiveIndex =
+          typeof savedWallpaperActiveIndex === "number" && Number.isFinite(savedWallpaperActiveIndex)
+            ? Math.max(0, Math.floor(savedWallpaperActiveIndex))
+            : 0;
+        if (effectiveWallpaperItems.length === 0) {
+          effectiveWallpaperActiveIndex = 0;
+        } else if (effectiveWallpaperActiveIndex >= effectiveWallpaperItems.length) {
+          effectiveWallpaperActiveIndex = effectiveWallpaperItems.length - 1;
+        }
+        const wallpaperEngineEnabledEffective = savedWallpaperEnabled === true;
         // 先按原值初始化：校验失败/无后端时必须保留原列表继续用，
         // 不能留 null（后面会走 else 清空 customBgImages，再加新图就把设置里的旧列表覆盖掉）。
         const savedImageArray = savedImages && Array.isArray(savedImages) ? savedImages : null;
@@ -441,11 +543,15 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           await store.save();
         } else {
           // 非首次启动，加载保存的设置
-          if (savedMode && ["none", "preset", "image", "dynamic", "time"].includes(savedMode)) {
+          if (savedMode && ["none", "preset", "image", "dynamic", "time", "wallpaper"].includes(savedMode)) {
             if (
               (savedMode === "dynamic" && videoMissing) ||
               (savedMode === "image" && imagesMissing) ||
-              (savedMode === "time" && timeMissing)
+              (savedMode === "time" && timeMissing) ||
+              (savedMode === "wallpaper" &&
+                (!wallpaperLibAvailable ||
+                  effectiveWallpaperItems.length === 0 ||
+                  !wallpaperEngineEnabledEffective))
             ) {
               // 动态视频 / 自定义图片 / 时间变换分组已全部丢失：回退预设壁纸，而不是无声黑屏。
               // 回退要写盘 —— 不然下次启动又会走一遍「加载悬空模式 → 回退」的循环。
@@ -504,6 +610,21 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         setDynamicBgVideos(effectiveVideos);
         setActiveDynamicVideoIndexState(effectiveActiveVideoIndex);
         setDynamicVideoRotateModeState(effectiveRotateMode);
+        // 本机 Wallpaper Engine 壁纸：写入状态与镜像；校验把失效项剔掉了就同步写回设置
+        wallpaperEngineItemsRef.current = effectiveWallpaperItems;
+        activeWallpaperEngineIndexRef.current = effectiveWallpaperActiveIndex;
+        const wallpaperEnabledEffective = wallpaperEngineEnabledEffective && wallpaperLibAvailable;
+        setWallpaperEngineEnabledState(wallpaperEnabledEffective);
+        setWallpaperEngineItemsState(effectiveWallpaperItems);
+        setActiveWallpaperEngineIndexState(effectiveWallpaperActiveIndex);
+        if (wallpaperEngineEnabledEffective && !wallpaperLibAvailable) {
+          // 库被卸载后启动：持久化关闭勾选，避免状态与界面不一致
+          persist("wallpaper-engine-enabled", false);
+        }
+        if (wallpaperItemsChanged) {
+          if (effectiveWallpaperItems.length > 0) persist("wallpaper-engine-items", effectiveWallpaperItems);
+          else persistDelete("wallpaper-engine-items");
+        }
         // 时间变换分组：写入状态与镜像，选中的分组不存在时清掉
         if (timeActiveId && !effectiveTimeGroups.some((g) => g.id === timeActiveId)) {
           timeActiveId = null;
@@ -790,24 +911,136 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     persist("jelly-bounce-enabled", enabled);
   }, [persist]);
 
-  // 壁纸轮播定时器：预设壁纸 / 自定义图片 / 多个视频壁纸共用 carouselEnabled 开关
-  // 轮播是临时展示，用内部 setActivePresetIndex / setActiveBgIndex / setActiveDynamicVideoIndexState
-  // （不持久化），避免每 10 秒写一次磁盘；用户手动切换壁纸时才走对应的 *Persist 持久化。
+  // ─── 本机 Wallpaper Engine 壁纸：总开关 / 扫描结果 / 当前项 ──────────
+  const setWallpaperEngineEnabledPersist = useCallback(
+    (enabled: boolean) => {
+      if (enabled && !wallpaperEngineInstalled) return;
+      setWallpaperEngineEnabledState(enabled);
+      persist("wallpaper-engine-enabled", enabled);
+      if (!enabled) {
+        if (backgroundMode === "wallpaper") {
+          // 取消勾选时停用工坊壁纸背景，回到纯色底
+          setBackgroundModePersist("none");
+        }
+        return;
+      }
+      // 勾选时若还没有可用壁纸但当前开着自定义背景：先把它关掉（勾选状态立即可见），
+      // 等扫描到壁纸后由下面的 effect 自动切到 wallpaper 模式
+      if (
+        wallpaperEngineItemsRef.current.length === 0 &&
+        backgroundMode !== "none" &&
+        backgroundMode !== "wallpaper"
+      ) {
+        setBackgroundModePersist("none");
+      }
+    },
+    [persist, backgroundMode, wallpaperEngineInstalled, setBackgroundModePersist]
+  );
+
+  /**
+   * 勾选「启用本机 Wallpaper Engine 壁纸」且已有可用壁纸时直接开始播放：
+   * 没选过卡片就播第 1 个；不关闭自动轮播（关着就是单视频无限循环，开着按下方规则轮换）。
+   * 扫描结果为空时不切换背景（保持原有状态），等扫描到壁纸后自动开始播放。
+   */
+  useEffect(() => {
+    if (!wallpaperEngineInstalled) return;
+    if (!wallpaperEngineEnabled) return;
+    if (wallpaperEngineItems.length === 0) return;
+    if (backgroundMode === "wallpaper") return;
+    const idx = Math.max(
+      0,
+      Math.min(activeWallpaperEngineIndexRef.current, wallpaperEngineItems.length - 1)
+    );
+    activeWallpaperEngineIndexRef.current = idx;
+    setActiveWallpaperEngineIndexState(idx);
+    setBackgroundModePersist("wallpaper");
+    persist("wallpaper-engine-active-index", idx);
+  }, [wallpaperEngineInstalled, wallpaperEngineEnabled, wallpaperEngineItems.length, backgroundMode, setBackgroundModePersist, persist]);
+
+  const setWallpaperEngineItemsPersist = useCallback(
+    (items: WallpaperEngineItem[]) => {
+      const clean: WallpaperEngineItem[] = [];
+      const seen = new Set<string>();
+      for (const it of items) {
+        if (!it || typeof it.path !== "string" || !it.path.trim()) continue;
+        const key = it.path.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        clean.push({
+          name: it.name || it.path.split(/[\\/]/).pop() || it.path,
+          path: it.path,
+        });
+      }
+      const active = clean.length
+        ? Math.max(0, Math.min(activeWallpaperEngineIndexRef.current, clean.length - 1))
+        : 0;
+      wallpaperEngineItemsRef.current = clean;
+      activeWallpaperEngineIndexRef.current = active;
+      setWallpaperEngineItemsState(clean);
+      setActiveWallpaperEngineIndexState(active);
+      if (clean.length > 0) {
+        persist("wallpaper-engine-items", clean);
+        persist("wallpaper-engine-active-index", active);
+      } else {
+        persistDelete("wallpaper-engine-items");
+        persistDelete("wallpaper-engine-active-index");
+        if (backgroundMode === "wallpaper") {
+          setBackgroundModePersist("none");
+        }
+      }
+    },
+    [persist, persistDelete, backgroundMode, setBackgroundModePersist]
+  );
+
+  /** 手动选定某个工坊壁纸：设为当前背景（同时关掉自动轮播，规则同动态视频/图片） */
+  const setActiveWallpaperEngineIndex = useCallback(
+    (index: number) => {
+      if (!wallpaperEngineInstalled) return;
+      const cur = wallpaperEngineItemsRef.current;
+      if (!cur.length || index < 0 || index >= cur.length) return;
+      activeWallpaperEngineIndexRef.current = index;
+      setActiveWallpaperEngineIndexState(index);
+      if (!wallpaperEngineEnabled) {
+        setWallpaperEngineEnabledState(true);
+        persist("wallpaper-engine-enabled", true);
+      }
+      setBackgroundModePersist("wallpaper");
+      persist("wallpaper-engine-active-index", index);
+      if (carouselEnabled) {
+        setCarouselEnabled(false);
+        persist("carousel-enabled", false);
+      }
+    },
+    [persist, carouselEnabled, wallpaperEngineEnabled, wallpaperEngineInstalled, setBackgroundModePersist]
+  );
+
+  // 壁纸轮播定时器：预设壁纸 / 自定义图片 / 多个动态视频 / 多个工坊视频共用 carouselEnabled 开关
+  // 轮播是临时展示，用内部 setActivePresetIndex / setActiveBgIndex / setActiveDynamicVideoIndexState /
+  // setActiveWallpaperEngineIndexState（不持久化），避免每 10 秒写一次磁盘；
+  // 用户手动切换壁纸时才走对应的 *Persist 持久化。
   const carouselTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const customBgImageCount = customBgImages.length;
   const dynamicBgVideoCount = dynamicBgVideos.length;
+  const wallpaperEngineCount = wallpaperEngineItems.length;
 
   useEffect(() => {
     const isPresetCarousel = backgroundMode === "preset" && carouselEnabled;
     const isImageCarousel = backgroundMode === "image" && carouselEnabled && customBgImageCount > 1;
     const isVideoCarousel = backgroundMode === "dynamic" && carouselEnabled && dynamicBgVideoCount > 1;
+    const isWallpaperCarousel =
+      backgroundMode === "wallpaper" &&
+      wallpaperEngineEnabled &&
+      carouselEnabled &&
+      wallpaperEngineCount > 1;
 
-    if (isPresetCarousel || isImageCarousel || isVideoCarousel) {
+    if (isPresetCarousel || isImageCarousel || isVideoCarousel || isWallpaperCarousel) {
       const total = isPresetCarousel
         ? PRESET_BACKGROUNDS.length
         : isVideoCarousel
           ? dynamicBgVideoCount
-          : customBgImageCount;
+          : isWallpaperCarousel
+            ? wallpaperEngineCount
+            : customBgImageCount;
       carouselTimerRef.current = setInterval(() => {
         // 窗口最小化/隐藏到托盘时暂停轮播，降低后台 CPU 占用
         if (document.hidden) return;
@@ -815,6 +1048,15 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           setActivePresetIndex((prev) => (prev + 1) % total);
         } else if (isImageCarousel) {
           setActiveBgIndex((prev) => (prev + 1) % total);
+        } else if (isWallpaperCarousel) {
+          // 工坊壁纸轮换：沿用与动态视频相同的顺序 / 随机规则，随机不连续重复
+          const cur = Math.max(0, Math.min(activeWallpaperEngineIndexRef.current, total - 1));
+          const next =
+            dynamicVideoRotateMode === "random"
+              ? (cur + 1 + Math.floor(Math.random() * (total - 1))) % total
+              : (cur + 1) % total;
+          activeWallpaperEngineIndexRef.current = next;
+          setActiveWallpaperEngineIndexState(next);
         } else {
           // 视频壁纸轮换：顺序 = +1 循环；随机 = 在「除当前项以外」的候选里抽，绝不连续重复
           const cur = Math.max(0, Math.min(activeDynamicVideoIndexRef.current, total - 1));
@@ -839,7 +1081,15 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         carouselTimerRef.current = null;
       }
     };
-  }, [backgroundMode, carouselEnabled, customBgImageCount, dynamicBgVideoCount, dynamicVideoRotateMode]);
+  }, [
+    backgroundMode,
+    carouselEnabled,
+    customBgImageCount,
+    dynamicBgVideoCount,
+    wallpaperEngineEnabled,
+    wallpaperEngineCount,
+    dynamicVideoRotateMode,
+  ]);
 
   /**
    * 添加一张自定义壁纸。
@@ -1020,6 +1270,11 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     dynamicBgVideos,
     activeDynamicVideoIndex,
     dynamicVideoRotateMode,
+    wallpaperEngineEnabled,
+    wallpaperEngineInstalled,
+    wallpaperEngineItems,
+    activeWallpaperEngineIndex,
+    wallpaperEngineVideo,
     timeBgGroups,
     timeBgActiveGroupId,
     timeBgBoundaries,
@@ -1043,6 +1298,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     removeDynamicBgVideo,
     setActiveDynamicVideoIndex,
     setDynamicVideoRotateMode,
+    setWallpaperEngineEnabled: setWallpaperEngineEnabledPersist,
+    setWallpaperEngineItems: setWallpaperEngineItemsPersist,
+    setActiveWallpaperEngineIndex,
     addTimeBgGroup,
     renameTimeBgGroup,
     setTimeBgGroupVideo,
@@ -1059,7 +1317,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setActivePresetIndex: setActivePresetIndexPersist,
     setCarouselEnabled: setCarouselEnabledPersist,
     setJellyBounceEnabled: setJellyBounceEnabledPersist,
-  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
+  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, wallpaperEngineEnabled, wallpaperEngineInstalled, wallpaperEngineItems, activeWallpaperEngineIndex, wallpaperEngineVideo, setWallpaperEngineEnabledPersist, setWallpaperEngineItemsPersist, setActiveWallpaperEngineIndex, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
 
   return (
     <BackgroundContext.Provider value={value}>

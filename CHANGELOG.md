@@ -4,6 +4,34 @@
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [2.1.0] - 2026-12-20
+
+> 新功能：设置 → 外观新增「本机 Wallpaper Engine 壁纸」，直接扫描并复用本机 Wallpaper Engine 工坊里的视频壁纸，支持轮换与顺序 / 随机轮换规则。
+
+### 特别说明：使用作者自发布库
+
+本功能调用的 **`local-wallpapers`** 库是作者 Zeray 自己开发并发布的 Python 库（MIT，当前 v0.1.2），用于一次调用扫描本机已存在的壁纸（当前功能只用到其中的 Wallpaper Engine 工坊来源）：
+
+- **项目地址**：https://github.com/Zeray-World/local-wallpapers-lib
+- **下载安装命令**：`pip install local-wallpapers`（导入名 `local_wallpapers`；`安装依赖.py` 已加入自动安装与自检）
+- 未安装该库时主程序照常运行；点击扫描会提示安装命令，不影响其它功能。
+
+### 新增
+
+- **本机 Wallpaper Engine 壁纸**（`main.py`、`src/contexts/background-context.tsx`、`src/components/ui/main-layout.tsx`、`src/pages/SettingsPage.tsx`、`src/lib/native-bridge.ts`）：
+  - 设置 → 外观最底部新增一个与其他项样式一致的整行圆角开关「启用本机 Wallpaper Engine 壁纸」（默认关闭），只有开启后才展开下方内容。
+  - 开启后提供「扫描本机壁纸」按钮：后端懒加载 `local_wallpapers`，只用 `WallpaperOptions(include_workshop=True)` 扫描 Steam 工坊 `431960` 条目，筛选出可直接播放的视频壁纸（`.mp4` / `.webm`）；场景 / 网页类条目库里返回的是预览图，无法直接作为动态视频背景，会被跳过并提示数量。
+  - 扫描结果以卡片列表展示（悬停预览），点击卡片即设为当前背景并停用自动轮播；支持自动轮播（沿用 `carousel-enabled`，每 10 秒）与轮换规则「顺序轮换 / 随机轮换」（沿用 `dynamic-video-rotate-mode`），在全部可用工坊壁纸间切换，与现有预设 / 图片 / 动态视频壁纸的交互保持一致。
+  - 底部只保留「启用本机 Wallpaper Engine 壁纸」勾选框，扫描按钮 / 壁纸列表 / 自动轮播 / 轮换规则改为常驻显示（不再需要先勾选才展开）。勾选后直接开始播放里面的工坊壁纸：若还没选过卡片则默认播放第 1 个；自动轮播关闭时单视频无限循环，开启后才按下方轮换规则切换；取消勾选时停用并回到纯色底。
+  - **与自定义背景互斥（两个开关始终可点击）**：启用其中一个会自动把另一个取消勾选（开关变回灰色未勾选状态），不会禁用点击；例如正开着自定义背景时直接勾选 Wallpaper Engine 壁纸，上方自定义背景会自动取消勾选并切到工坊壁纸，反之亦然。
+  - **修复从动态背景切到 Wallpaper 壁纸再关闭后，启用自定义背景跳回「图片背景」**：新增 `last-custom-bg-mode` 记住上一次使用的自定义背景模式（预设 / 图片 / 动态 / 时间变换），重新启用自定义背景时恢复上次模式而不是固定跳图片背景。
+  - 修复外观页内容区在扫描出大量工坊壁纸（如 24 个）后横向溢出、界面像被撑到屏幕外的问题：Flex 内容区补 `minW={0}`，壁纸卡片行限制宽度并横向滚动。
+  - 工坊壁纸**只读复用原文件**，不复制、不修改 Wallpaper Engine 文件；新增 `/workshop-wallpapers?path=...` 本地只读路由，严格校验目标必须位于 Steam 工坊 `steamapps/workshop/content/431960` 目录内且为视频文件，防目录穿越。
+  - 新增持久化设置键 `wallpaper-engine-enabled` / `wallpaper-engine-items` / `wallpaper-engine-active-index`；启动时通过 `validate_wallpaper_engine_items` 校验并剔除已取消订阅 / 失效的壁纸条目，全部失效或功能关闭时自动回退预设壁纸，不黑屏。
+  - 容错：库未安装 → 返回安装提示；没 Steam / 没 Wallpaper Engine / 工坊为空 / 只有场景类壁纸 → 友好提示；视频加载失败复用现有自动重试与预设壁纸兜底逻辑。
+  - **启动时快速探测 `local-wallpapers`**（`main.py` 的 `check_local_wallpapers` + `background-context.tsx`）：有些用户让 AI 直接构建、没跑 `安装依赖.py`；探测到动态导入失败时，底部「启用本机 Wallpaper Engine 壁纸」开关直接置灰禁用（扫描按钮同步禁用），上方显示红字「没有安装 local_wallpapers，请运行 安装依赖.py」，不影响主程序其它功能；已保存的 Wallpaper 背景模式会自动回退，不黑屏。
+- **`安装依赖.py` 加入 `local-wallpapers`**：自动检测、安装、自检与手动安装命令同步更新。
+
 ## [2.0.2] - 2026-12-20
 
 > 修复维护版：解决启动后进入外观页下滑黑屏 / 背景视频误报「播放不了」的问题。

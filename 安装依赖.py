@@ -8,6 +8,7 @@ Zeray-CardDock 依赖一键安装
 ------------------
 Zeray-CardDock 是「Python 后端 + React 前端」的桌面应用：
   - Python 侧需要 pywebview（开原生窗口）和 Pillow（生成缩略图）
+  - local-wallpapers（作者自发布库，可选增强：扫描本机 Wallpaper Engine 工坊视频壁纸）
   - 前端侧需要 Node.js + pnpm（构建 dist/）
 
 换一台电脑、重装系统、或者依赖被误删之后，用户不用再翻文档找命令，
@@ -85,6 +86,11 @@ MIRRORS: list[dict[str, str]] = [
 PYTHON_DEPS: list[tuple[str, str, str]] = [
     ("webview", "pywebview", "打开原生窗口（必需）"),
     ("PIL", "Pillow", "生成图片/视频/系统文件缩略图（必需）"),
+    (
+        "local_wallpapers",
+        "local-wallpapers",
+        "扫描本机 Wallpaper Engine 工坊视频壁纸（作者自发布库）",
+    ),
 ]
 
 # 前端必需项（不是用 pip 装的，单独检测）
@@ -310,7 +316,10 @@ def install_python_deps(missing: list[tuple[str, str, str]], mirror: dict[str, s
     say("[错误] 所有镜像源都没装成功。请尝试：")
     say("       1) 检查网络 / 是否需要代理")
     say("       2) 手动执行：")
-    say(f"          {sys.executable} -m pip install pywebview Pillow -i {MIRRORS[0]['url']}")
+    say(f"          {sys.executable} -m pip install pywebview Pillow local-wallpapers -i {MIRRORS[0]['url']}")
+    say("")
+    say("       说明：local-wallpapers 是作者自发布库（https://github.com/Zeray-World/local-wallpapers-lib），")
+    say("       只用于设置 → 外观里的本机 Wallpaper Engine 壁纸扫描；装不上不影响主程序其它功能。")
     return False
 
 

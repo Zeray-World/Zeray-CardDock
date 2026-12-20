@@ -271,6 +271,102 @@ def _user_library_dir() -> Path:
     return d
 
 
+# ---- 本地 Wallpaper Engine 壁纸（local-wallpapers 库）----------------------
+# 作者自发布库：https://github.com/Zeray-World/local-wallpapers-lib
+# 安装：pip install local-wallpapers（导入名 local_wallpapers）
+_WORKSHOP_APP_ID = "431960"
+# 只复用 WebView2 可直接解码的视频格式（场景 / 网页类条目库里返回的是预览图，不算视频壁纸）
+_WORKSHOP_VIDEO_EXTS = {".mp4", ".webm"}
+
+
+def _wallpaper_engine_workshop_dirs() -> list[Path]:
+    """定位本机所有 Wallpaper Engine 工坊内容目录（steamapps/workshop/content/431960）。
+
+    同时读注册表与 libraryfolders.vdf 里的扩展库目录；找不到 Steam / 没装
+    Wallpaper Engine / 工坊目录不存在时返回空列表，不抛异常。
+    """
+    if os.name != "nt":
+        return []
+    import re
+    import winreg
+
+    def _reg_value(root, subkey: str, name: str) -> str | None:
+        try:
+            with winreg.OpenKey(root, subkey) as key:
+                value, _ = winreg.QueryValueEx(key, name)
+            return value if isinstance(value, str) else None
+        except OSError:
+            return None
+
+    roots: list[str] = []
+    for root, subkey, name in (
+        (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+        (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+    ):
+        value = _reg_value(root, subkey, name)
+        if value:
+            roots.append(os.path.normpath(value))
+    program_files_x86 = os.environ.get("ProgramFiles(x86)")
+    if program_files_x86:
+        roots.append(os.path.join(program_files_x86, "Steam"))
+
+    candidates: list[str] = []
+    for steam in roots:
+        if not os.path.isdir(steam):
+            continue
+        candidates.append(os.path.join(steam, "steamapps", "workshop", "content", _WORKSHOP_APP_ID))
+        try:
+            with open(
+                os.path.join(steam, "steamapps", "libraryfolders.vdf"),
+                "r",
+                encoding="utf-8",
+                errors="ignore",
+            ) as fh:
+                text = fh.read()
+        except OSError:
+            text = ""
+        for match in re.findall(r'"path"\s+"([^"]+)"', text, re.IGNORECASE):
+            library = match.replace("\\\\", "\\")
+            if os.path.isdir(library):
+                candidates.append(
+                    os.path.join(library, "steamapps", "workshop", "content", _WORKSHOP_APP_ID)
+                )
+
+    result: list[Path] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        try:
+            p = Path(candidate).resolve()
+        except (OSError, ValueError):
+            continue
+        marker = os.path.normcase(str(p))
+        if marker in seen or not p.is_dir():
+            continue
+        seen.add(marker)
+        result.append(p)
+    return result
+
+
+def _resolve_workshop_wallpaper_file(raw: str) -> Path | None:
+    """校验路径是否为本机工坊 431960 目录内的视频文件（只读路由用，防越权读取）。
+
+    只能读 Steam 工坊目录里的 .mp4 / .webm；目录穿越、任意文件、非视频一律返回 None。
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        target = Path(raw).resolve()
+    except (OSError, ValueError):
+        return None
+    if not target.is_file() or target.suffix.lower() not in _WORKSHOP_VIDEO_EXTS:
+        return None
+    for root in _wallpaper_engine_workshop_dirs():
+        if target == root or root in target.parents:
+            return target
+    return None
+
+
 def _resolve_app_path(raw: str) -> Path | None:
     """把「程序目录内的相对路径」解析成绝对路径。
 
@@ -1623,6 +1719,19 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
         raw_path = urlparse(self.path).path
         path = unquote(raw_path)
 
+        # ── /workshop-wallpapers?path=... 只读提供 Wallpaper Engine 工坊视频壁纸 ──
+        # 不复制用户文件，直接复用 Steam 工坊原文件；严格校验必须位于工坊 431960 目录内。
+        if path == "/workshop-wallpapers":
+            from urllib.parse import parse_qs
+
+            target_raw = (parse_qs(urlparse(self.path).query).get("path") or [""])[0]
+            target = _resolve_workshop_wallpaper_file(target_raw)
+            if target is None:
+                self.send_error(404)
+                return True
+            self._bg_serve_path = str(target)
+            return False
+
         # ── /user-backgrounds/* 映射到程序数据目录里的用户上传背景 ──
         # ⚠️ 前缀必须和 public/backgrounds 区分开！
         # 预设壁纸的 URL 是 `/backgrounds/preset1.webp`（来自 dist/backgrounds/），
@@ -2833,6 +2942,133 @@ class Api:
                     log(f"[背景] 从备份还原失败：{exc}")
             log(f"[背景] 背景文件已丢失且无备份（将回退）：{s}")
         return {"ok": True, "results": results}
+
+    def check_local_wallpapers(self) -> dict:
+        """快速检查作者自发布库 local-wallpapers 是否可用（启动时调用，不做扫描）。
+
+        有些用户用 AI 直接构建、没跑 安装依赖.py；此时前端把 Wallpaper Engine
+        启用开关置灰并显示红字提示，主程序其它功能不受影响。
+        """
+        try:
+            import local_wallpapers
+
+            version = str(getattr(local_wallpapers, "__version__", "") or "")
+            return {"ok": True, "version": version, "message": ""}
+        except Exception as exc:  # ImportError / 库自身异常
+            log(f"[工坊壁纸] 检查 local-wallpapers 失败：{type(exc).__name__}: {exc}")
+            return {
+                "ok": False,
+                "version": "",
+                "message": "没有安装 local_wallpapers，请运行 安装依赖.py",
+                "install": "pip install local-wallpapers",
+            }
+
+    def scan_wallpaper_engine(self) -> dict:
+        """用作者自发布库 local-wallpapers 扫描本机 Wallpaper Engine 工坊视频壁纸。
+
+        返回 {"ok", "items": [{name, path, size}], "skipped", "total", "message", "code"?}：
+          · 库未安装 → ok=False / code="not_installed"（主程序照常运行，前端给安装提示）
+          · 没 Steam / 没 Wallpaper Engine / 工坊为空 → ok=True / items=[] + 友好提示
+          · 场景 / 网页类条目库里给的是预览图，不是视频，计入 skipped 并提示
+        """
+        try:
+            from local_wallpapers import WallpaperOptions, get_wallpapers
+        except Exception as exc:  # ImportError 或库自身导入异常
+            log(f"[工坊壁纸] 未安装 local-wallpapers：{exc}")
+            return {
+                "ok": False,
+                "code": "not_installed",
+                "items": [],
+                "skipped": 0,
+                "total": 0,
+                "message": (
+                    "未安装 local-wallpapers 库，无法扫描 Wallpaper Engine 壁纸。"
+                    "可运行 安装依赖.py，或手动执行：pip install local-wallpapers"
+                ),
+                "install": "pip install local-wallpapers",
+            }
+        try:
+            workshop_dirs = _wallpaper_engine_workshop_dirs()
+            options = WallpaperOptions(
+                include_desktop=False,
+                include_system=False,
+                include_spotlight=False,
+                include_workshop=True,
+            )
+            found = get_wallpapers(options)
+            items: list[dict] = []
+            skipped = 0
+            for name, path in found.items():
+                p = Path(path)
+                if p.suffix.lower() in _WORKSHOP_VIDEO_EXTS and p.is_file():
+                    try:
+                        size = p.stat().st_size
+                    except OSError:
+                        size = 0
+                    try:
+                        resolved = str(p.resolve())
+                    except (OSError, ValueError):
+                        resolved = str(p)
+                    items.append({"name": str(name), "path": resolved, "size": size})
+                else:
+                    skipped += 1
+            items.sort(key=lambda it: it["name"].lower())
+
+            if not workshop_dirs:
+                message = "未检测到 Steam / Wallpaper Engine 工坊目录，请确认已安装 Steam 和 Wallpaper Engine。"
+            elif not items:
+                message = (
+                    f"工坊里有 {skipped} 个条目，但没有可直接作为动态背景的视频壁纸（场景/网页类已跳过）。"
+                    if skipped
+                    else "已检测到 Wallpaper Engine 工坊目录，但里面还没有订阅壁纸。"
+                )
+            else:
+                message = f"已扫描到 {len(items)} 个视频壁纸" + (
+                    f"（已跳过 {skipped} 个场景/网页类条目）" if skipped else ""
+                )
+            log(
+                f"[工坊壁纸] 扫描完成：视频 {len(items)}，跳过 {skipped}，工坊目录 {len(workshop_dirs)}"
+            )
+            return {
+                "ok": True,
+                "items": items,
+                "skipped": skipped,
+                "total": len(items) + skipped,
+                "message": message,
+            }
+        except Exception as exc:  # noqa: BLE001 - 库/磁盘异常绝不能拖垮主程序
+            log(f"[工坊壁纸] 扫描失败：{type(exc).__name__}: {exc}")
+            return {
+                "ok": False,
+                "code": "scan_failed",
+                "items": [],
+                "skipped": 0,
+                "total": 0,
+                "message": f"扫描 Wallpaper Engine 壁纸失败：{exc}",
+            }
+
+    def validate_wallpaper_engine_items(self, items=None) -> dict:
+        """过滤掉已不存在 / 不在工坊目录内的壁纸条目（取消订阅、Steam 卸载后的启动自愈）。"""
+        if not isinstance(items, list):
+            return {"ok": True, "items": []}
+        kept: list[dict] = []
+        seen: set[str] = set()
+        for raw in items:
+            if isinstance(raw, dict):
+                name = raw.get("name")
+                path = raw.get("path")
+            else:
+                name, path = "", raw
+            target = _resolve_workshop_wallpaper_file(path if isinstance(path, str) else "")
+            if target is None:
+                continue
+            marker = os.path.normcase(str(target))
+            if marker in seen:
+                continue
+            seen.add(marker)
+            clean_name = name if isinstance(name, str) and name.strip() else target.stem
+            kept.append({"name": clean_name, "path": str(target)})
+        return {"ok": True, "items": kept}
 
     # ---- 基础窗口操作 -------------------------------------------------
     def _hwnd(self) -> int:

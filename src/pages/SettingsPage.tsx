@@ -65,6 +65,8 @@ import {
   copyBackgroundAsset,
   deleteBackgroundAsset,
   backgroundAssetUrl,
+  workshopWallpaperUrl,
+  scanWallpaperEngine,
   getAppIcon,
   setAppIcon,
   resetAppIcon,
@@ -989,6 +991,13 @@ function AppearanceSettings() {
     dynamicBgVideos,
     activeDynamicVideoIndex,
     dynamicVideoRotateMode,
+    wallpaperEngineEnabled,
+    wallpaperEngineInstalled,
+    wallpaperEngineItems,
+    activeWallpaperEngineIndex,
+    setWallpaperEngineEnabled,
+    setWallpaperEngineItems,
+    setActiveWallpaperEngineIndex,
     setBackgroundMode,
     addCustomBgImage,
     removeCustomBgImage,
@@ -1047,6 +1056,85 @@ function AppearanceSettings() {
   }, [timeBgBoundaries]);
   // 视频壁纸预览：只在鼠标悬停时播放（悬停预览），不自动播放。
   // 避免和主界面正在播放的背景视频同时解码同一个文件，额外占用 GPU/解码器。
+  // 本机 Wallpaper Engine 壁纸（local-wallpapers 库）扫描状态
+  const [wallpaperScanning, setWallpaperScanning] = useState(false);
+  const [wallpaperScanMessage, setWallpaperScanMessage] = useState("");
+  const [wallpaperScanError, setWallpaperScanError] = useState(false);
+  const handleScanWallpaperEngine = async () => {
+    if (wallpaperScanning) return;
+    setWallpaperScanning(true);
+    setWallpaperScanError(false);
+    try {
+      const r = await scanWallpaperEngine();
+      const msg = r.message || "";
+      setWallpaperScanMessage(msg);
+      if (r.ok) {
+        const merged = r.items.map((it) => ({ name: it.name, path: it.path }));
+        setWallpaperEngineItems(merged);
+        if (merged.length === 0) {
+          toast({
+            title: "没有可用的工坊视频壁纸",
+            description: msg || "未检测到 Wallpaper Engine 工坊视频壁纸。",
+            status: "warning",
+            duration: 4500,
+            isClosable: true,
+          });
+        } else {
+          toast({
+            title: "扫描完成",
+            description: msg,
+            status: "success",
+            duration: 3000,
+            isClosable: true,
+          });
+        }
+      } else {
+        setWallpaperScanError(true);
+        toast({
+          title: r.code === "not_installed" ? "未安装 local-wallpapers" : "扫描壁纸失败",
+          description: msg + (r.install ? `（${r.install}）` : ""),
+          status: "warning",
+          duration: 7000,
+          isClosable: true,
+        });
+      }
+    } finally {
+      setWallpaperScanning(false);
+    }
+  };
+  // 自定义背景 与 本机 Wallpaper Engine 壁纸 互斥（两者始终可点击）：
+  // 启用其中一个会自动把另一个取消勾选（开关变回灰色未勾选状态）。
+  const customBgActive = backgroundMode !== "none" && backgroundMode !== "wallpaper";
+  // 记住上一次使用的自定义背景模式：从 Wallpaper 壁纸切回自定义背景时恢复上次模式，
+  // 不再固定跳到「图片背景」（用户实测：动态背景→Wallpaper→关闭→启用自定义背景会跑回图片分页）。
+  type CustomBgMode = "preset" | "image" | "dynamic" | "time";
+  const isCustomBgMode = (m: string): m is CustomBgMode =>
+    m === "preset" || m === "image" || m === "dynamic" || m === "time";
+  const [lastCustomBgMode, setLastCustomBgMode] = useState<CustomBgMode>("image");
+  const lastCustomBgModeRef = useRef<CustomBgMode>("image");
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const saved = await store.get<string>("last-custom-bg-mode");
+        if (!cancelled && saved && isCustomBgMode(saved)) {
+          setLastCustomBgMode(saved);
+          lastCustomBgModeRef.current = saved;
+        }
+      } catch {
+        /* 读取失败沿用默认 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  useEffect(() => {
+    if (!isCustomBgMode(backgroundMode)) return;
+    setLastCustomBgMode(backgroundMode);
+    lastCustomBgModeRef.current = backgroundMode;
+    store.set("last-custom-bg-mode", backgroundMode).then(() => store.save()).catch(() => {});
+  }, [backgroundMode]);
   // 刚添加的分组：名称输入框自动聚焦
   const [newTimeGroupId, setNewTimeGroupId] = useState<string | null>(null);
   const titleColor = useColorModeValue("gray.800", "#ffffff");
@@ -1846,13 +1934,18 @@ function AppearanceSettings() {
               </Text>
               <ThemeSwitch
                 size="md"
-                isChecked={backgroundMode !== "none"}
+                isChecked={customBgActive}
                 onChange={() => {
-                  if (backgroundMode === "none") {
-                    setBackgroundMode("image");
-                  } else {
+                  if (customBgActive) {
                     setBackgroundMode("none");
+                    return;
                   }
+                  // 当前没开自定义背景（纯色底 或 正启用下方 Wallpaper 壁纸）：
+                  // 先停用 Wallpaper 壁纸（下方勾选框自动取消勾选），再恢复上一次的自定义背景模式
+                  if (wallpaperEngineEnabled) {
+                    setWallpaperEngineEnabled(false);
+                  }
+                  setBackgroundMode(lastCustomBgModeRef.current || "image");
                 }}
               />
             </HStack>
@@ -2575,6 +2668,234 @@ function AppearanceSettings() {
           </VStack>
         </LiquidGlassCard>
       </Box>
+
+      {/* ── 本机 Wallpaper Engine 壁纸（外观页最底部）── */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          本机 Wallpaper Engine 壁纸
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm" minW={0}>
+          <VStack spacing={0} align="stretch" minW={0} w="full">
+            {!wallpaperEngineInstalled && (
+              <Text fontSize="xs" color="red.400" fontWeight="medium" mb={2}>
+                没有安装 local_wallpapers，请运行 安装依赖.py
+              </Text>
+            )}
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  启用本机 Wallpaper Engine 壁纸
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  勾选后直接开始播放工坊壁纸（没选过默认播第 1 个；关闭自动轮播时单视频无限循环，开启后按下方规则轮换）；与上方自定义背景互斥，启用其中一个会自动取消勾选另一个
+                </Text>
+              </Box>
+              <ThemeSwitch
+                size="md"
+                flexShrink={0}
+                isChecked={wallpaperEngineEnabled}
+                isDisabled={!wallpaperEngineInstalled}
+                opacity={wallpaperEngineInstalled ? 1 : 0.35}
+                filter={wallpaperEngineInstalled ? undefined : "grayscale(1)"}
+                title={
+                  wallpaperEngineInstalled
+                    ? undefined
+                    : "没有安装 local_wallpapers，请运行 安装依赖.py"
+                }
+                onChange={() => {
+                  if (!wallpaperEngineInstalled) return;
+                  setWallpaperEngineEnabled(!wallpaperEngineEnabled);
+                }}
+              />
+            </HStack>
+
+            <Divider my={3} borderColor={cardBorder} />
+                <HStack justify="space-between" spacing={3} align="flex-start">
+                  <Box flex={1} minW={0}>
+                    <Text fontSize="xs" color={subLabelColor}>
+                      由作者自发布库 local-wallpapers 扫描；只读取工坊原文件不复制。未安装 Steam /
+                      Wallpaper Engine 或库时会给出提示。
+                    </Text>
+                    {wallpaperScanMessage && (
+                      <Text
+                        fontSize="xs"
+                        color={wallpaperScanError ? "orange.300" : subLabelColor}
+                        mt={1}
+                      >
+                        {wallpaperScanMessage}
+                      </Text>
+                    )}
+                  </Box>
+                  <LiquidGlassButton
+                    size="xs"
+                    variant="outline"
+                    borderRadius="md"
+                    leftIcon={<LuRotateCcw size={12} />}
+                    isLoading={wallpaperScanning}
+                    loadingText="扫描中"
+                    isDisabled={!wallpaperEngineInstalled}
+                    _disabled={{
+                      opacity: 0.4,
+                      cursor: "not-allowed",
+                      filter: "grayscale(1)",
+                    }}
+                    onClick={() => void handleScanWallpaperEngine()}
+                    flexShrink={0}
+                  >
+                    扫描本机壁纸
+                  </LiquidGlassButton>
+                </HStack>
+
+                {wallpaperEngineItems.length === 0 && !wallpaperScanMessage && (
+                  <Text fontSize="xs" color={subLabelColor} mt={2}>
+                    点击「扫描本机壁纸」查找 Wallpaper Engine 工坊里的视频壁纸。
+                  </Text>
+                )}
+
+                {wallpaperEngineItems.length > 0 && (
+                  <>
+                    <HStack justify="space-between" mt={3}>
+                      <Box flex={1}>
+                        <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                          自动轮播
+                        </Text>
+                        <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                          每 10 秒按轮换规则自动切换工坊壁纸（至少 2 个视频时生效）
+                        </Text>
+                      </Box>
+                      <ThemeSwitch
+                        size="md"
+                        isChecked={carouselEnabled}
+                        onChange={() => setCarouselEnabled(!carouselEnabled)}
+                      />
+                    </HStack>
+
+                    {wallpaperEngineItems.length > 1 && (
+                      <HStack justify="space-between" mt={3}>
+                        <Box flex={1}>
+                          <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                            轮换规则
+                          </Text>
+                          <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                            {dynamicVideoRotateMode === "random"
+                              ? "随机挑一个和当前不同的视频"
+                              : "按列表顺序依次切换"}
+                          </Text>
+                        </Box>
+                        <CustomSelect
+                          value={dynamicVideoRotateMode}
+                          onChange={(val) =>
+                            setDynamicVideoRotateMode(val === "random" ? "random" : "sequential")
+                          }
+                          width="140px"
+                          options={[
+                            { value: "sequential", label: "顺序轮换" },
+                            { value: "random", label: "随机轮换" },
+                          ]}
+                        />
+                      </HStack>
+                    )}
+
+                    <Text fontSize="xs" color={subLabelColor} mt={3}>
+                      已扫描到 {wallpaperEngineItems.length} 个视频壁纸；点击卡片设为当前背景（会停用自动轮播），
+                      鼠标悬停可预览。
+                    </Text>
+                    <HStack
+                      spacing={2}
+                      mt={2}
+                      pb={1}
+                      align="flex-start"
+                      w="full"
+                      maxW="full"
+                      minW={0}
+                      overflowX="auto"
+                      overflowY="hidden"
+                    >
+                      {wallpaperEngineItems.map((item, index) => {
+                        const isActive =
+                          backgroundMode === "wallpaper" && index === activeWallpaperEngineIndex;
+                        const url = workshopWallpaperUrl(item.path);
+                        return (
+                          <Box
+                            key={item.path}
+                            position="relative"
+                            w="160px"
+                            h="90px"
+                            flexShrink={0}
+                            borderRadius="lg"
+                            overflow="hidden"
+                            border="2px solid"
+                            borderColor={isActive ? activeSlotBorder : cardBorder}
+                            cursor="pointer"
+                            onClick={() => setActiveWallpaperEngineIndex(index)}
+                            transition="all 0.2s"
+                            _hover={{ borderColor: activeSlotBorder, transform: "scale(1.02)" }}
+                            title={item.name}
+                          >
+                            {url && (
+                              <video
+                                src={url}
+                                style={{
+                                  width: "100%",
+                                  height: "100%",
+                                  objectFit: "cover",
+                                  display: "block",
+                                }}
+                                muted
+                                loop
+                                playsInline
+                                preload="metadata"
+                                onMouseEnter={(e) => {
+                                  void e.currentTarget.play().catch(() => {});
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.pause();
+                                }}
+                              />
+                            )}
+                            <Box
+                              position="absolute"
+                              bottom={0}
+                              left={0}
+                              right={0}
+                              px={1.5}
+                              py={1}
+                              bg="rgba(0,0,0,0.55)"
+                              pointerEvents="none"
+                            >
+                              <Text fontSize="10px" color="white" noOfLines={1}>
+                                {item.name}
+                              </Text>
+                            </Box>
+                            {isActive && (
+                              <Box
+                                position="absolute"
+                                top={1}
+                                right={1}
+                                bg="blue.500"
+                                borderRadius="full"
+                                px={1.5}
+                                py={0.5}
+                              >
+                                <LuCheck size={10} color="white" />
+                              </Box>
+                            )}
+                          </Box>
+                        );
+                      })}
+                    </HStack>
+                  </>
+                )}
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
     </Box>
   );
 }
@@ -3045,7 +3366,10 @@ export default function SettingsPage() {
         </VStack>
       </Box>
 
-      <Box flex={1}>
+      {/* ⚠️ minW={0} 必须保留：Flex 子项默认 min-width:auto，设置页里一旦出现
+          横向内容很多的行（如 24 个工坊壁纸卡片），内容区的 min-content 宽度会把
+          整个 Flex 撑宽到屏幕外，表现为「窗口还是小窗、界面却像最大化被裁掉」。 */}
+      <Box flex={1} minW={0}>
         {/* 直接渲染子菜单，不做 motion 动画：opacity/transform 动画会让 backdrop-filter 失效，
             导致液态玻璃卡片在切换时先透明、动画结束后瞬间出现模糊 */}
         <div key={activeItem} style={{ position: 'relative', zIndex: 1 }}>

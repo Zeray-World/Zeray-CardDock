@@ -351,6 +351,61 @@ export function backgroundAssetUrl(stored: string | null | undefined): string | 
   return `/user-backgrounds/${encodeURIComponent(name)}`;
 }
 
+/* ---- 本地 Wallpaper Engine 壁纸（作者自发布库 local-wallpapers）---- */
+
+export interface WorkshopWallpaperItem {
+  name: string;
+  /** Steam 工坊里的原视频绝对路径（只读复用，不复制） */
+  path: string;
+  size?: number;
+}
+
+export interface WallpaperEngineScanResult {
+  ok: boolean;
+  /** not_installed / scan_failed / no_backend / error */
+  code?: string;
+  items: WorkshopWallpaperItem[];
+  skipped: number;
+  total: number;
+  message: string;
+  install?: string;
+}
+
+/** 调用后端 local_wallpapers 库扫描本机 Wallpaper Engine 工坊视频壁纸 */
+export async function scanWallpaperEngine(): Promise<WallpaperEngineScanResult> {
+  const r = await native.call<WallpaperEngineScanResult>("scan_wallpaper_engine");
+  if (r && typeof r === "object") {
+    const items = Array.isArray(r.items)
+      ? r.items
+          .filter((it): it is WorkshopWallpaperItem => !!it && typeof it.path === "string" && typeof it.name === "string")
+          .map((it) => ({ name: it.name, path: it.path, size: typeof it.size === "number" ? it.size : 0 }))
+      : [];
+    return {
+      ok: !!r.ok,
+      code: r.code,
+      items,
+      skipped: Number.isFinite(Number(r.skipped)) ? Number(r.skipped) : 0,
+      total: Number.isFinite(Number(r.total)) ? Number(r.total) : items.length,
+      message: typeof r.message === "string" ? r.message : "",
+      install: typeof r.install === "string" ? r.install : undefined,
+    };
+  }
+  return {
+    ok: false,
+    code: "no_backend",
+    items: [],
+    skipped: 0,
+    total: 0,
+    message: "当前不在桌面环境，无法扫描本机 Wallpaper Engine 壁纸。",
+  };
+}
+
+/** 工坊视频壁纸路径 → 本地只读服务 URL（后端校验必须位于工坊 431960 目录内） */
+export function workshopWallpaperUrl(stored: string | null | undefined): string | null {
+  if (!stored) return null;
+  return `/workshop-wallpapers?path=${encodeURIComponent(stored)}`;
+}
+
 /* ---- 灵动岛常驻（窗口置顶） ---- */
 export interface AlwaysOnTopResult {
   /** 操作是否成功（区别于「操作后的置顶状态」） */
