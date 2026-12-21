@@ -196,6 +196,10 @@ function GeneralSettings() {
     setEnvCheckEnabled(next);
     try {
       await store.set("env-check-dismissed", !next);
+      if (next) {
+        // 重新开启时同时重置「首次引导已完成」标记：重启后会重新弹出环境检测与安装（即使环境已齐全）
+        await store.set("env-check-first-done", false);
+      }
       await store.save();
       toast({
         title: next ? "已恢复环境检测提醒" : "已关闭环境检测提醒",

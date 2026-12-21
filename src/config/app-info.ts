@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.2";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.3";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,7 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  { version: "2.5.3", date: "2026-12-21", sections: [{ title: "更新预览", items: ["修复环境检测入口首次启动不显示检测界面的问题：全新安装后第一次启动即使运行环境已齐全，也会显示一次环境检测界面（可点「启动程序」或「以后不再提醒」）；之后启动才直接进入程序。在 设置 → 通用 → 「启动时检测运行环境」重新开启会重置首次引导，重启后重新弹出。安装包使用作者另一个项目 WinInstallerPacker（一键打包器）制作。"] }] },
   { version: "2.5.2", date: "2026-12-21", sections: [{ title: "更新预览", items: ["新增安装入口程序（环境检测与安装）：环境齐全时直接启动不弹窗；缺少运行环境时显示极简检测/安装界面，支持一键安装与进度 X/X、国内镜像自动切换；界面带「以后不再提醒」，可在 设置 → 通用 → 「启动时检测运行环境」恢复（重启后重新弹出）。安装包使用作者另一个项目 WinInstallerPacker（一键打包器）制作。"] }] },
   { version: "2.5.1", date: "2026-12-21", sections: [{ title: "更新预览", items: ["移除「替代任务栏」并回滚：Windows 11 任务栏机制限制导致无法真正生效，相关开关、遮罩层与接口已删除；全屏功能保留，开启后仍可铺满整屏（含任务栏区域）。"] }] },
   { version: "2.5.0", date: "2026-12-21", sections: [{ title: "更新预览", items: ["高级页新增「GPU 硬件加速（实验）」：默认关闭，开启后重启生效；如遇黑屏可在设置文件里改回。", "新增「优化」分页：滚动流畅模式、壁纸缩略图懒加载、分页按需加载（均为可选开关，默认关闭，每项标明优点与缺点，保持优化前方式）。", "新增背景视频压缩：目标 1080P 上限，帧率可选 15 / 30 / 45 / 60，支持逐个或一键压缩、取消与失败重试，并标明优缺点。", "修复开启滚动流畅模式后一滑动整页发白的问题。"] }] },
