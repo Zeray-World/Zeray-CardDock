@@ -685,53 +685,31 @@ export async function setTrayMenuConfig(payload: TrayMenuPayload): Promise<{ ok:
   return r && typeof r === "object" ? { ok: !!r.ok, groups: r.groups } : { ok: false };
 }
 
-/* ---- 全屏（铺满整屏含任务栏）+ 主题化替代任务栏 ---- */
+/* ---- 全屏（铺满整屏含任务栏）---- */
 
 export interface FullscreenStateResult {
   ok: boolean;
   fullscreen: boolean;
-  replaceTaskbar: boolean;
   message: string;
 }
 
-/** 开关全屏模式（同时可带「替代任务栏」开关值） */
-export async function setFullscreenState(
-  enabled: boolean,
-  replaceTaskbar?: boolean
-): Promise<FullscreenStateResult> {
-  const r = await native.call<FullscreenStateResult>(
-    "set_fullscreen",
-    enabled,
-    typeof replaceTaskbar === "boolean" ? replaceTaskbar : null
-  );
+/** 开关全屏模式：铺满整块屏幕（含任务栏区域） */
+export async function setFullscreenState(enabled: boolean): Promise<FullscreenStateResult> {
+  const r = await native.call<FullscreenStateResult>("set_fullscreen", enabled);
   if (r && typeof r === "object") {
     return {
       ok: !!r.ok,
       fullscreen: !!r.fullscreen,
-      replaceTaskbar: !!r.replaceTaskbar,
       message: typeof r.message === "string" ? r.message : "",
     };
   }
-  return { ok: false, fullscreen: false, replaceTaskbar: false, message: "当前不在桌面环境，无法切换全屏" };
+  return { ok: false, fullscreen: false, message: "当前不在桌面环境，无法切换全屏" };
 }
 
-export async function setFullscreenTaskbarReplacement(
-  enabled: boolean
-): Promise<{ ok: boolean; enabled: boolean; message: string }> {
-  const r = await native.call<{ ok: boolean; enabled: boolean; message: string }>(
-    "set_fullscreen_taskbar_replacement",
-    enabled
-  );
-  if (r && typeof r === "object") {
-    return { ok: !!r.ok, enabled: !!r.enabled, message: typeof r.message === "string" ? r.message : "" };
-  }
-  return { ok: false, enabled, message: "当前不在桌面环境，无法设置替代任务栏" };
-}
-
-export async function getFullscreenState(): Promise<{ fullscreen: boolean; replaceTaskbar: boolean }> {
-  const r = await native.call<{ ok: boolean; fullscreen: boolean; replaceTaskbar: boolean }>("get_fullscreen_state");
-  if (r && typeof r === "object") return { fullscreen: !!r.fullscreen, replaceTaskbar: !!r.replaceTaskbar };
-  return { fullscreen: false, replaceTaskbar: false };
+export async function getFullscreenState(): Promise<{ fullscreen: boolean }> {
+  const r = await native.call<{ ok: boolean; fullscreen: boolean }>("get_fullscreen_state");
+  if (r && typeof r === "object") return { fullscreen: !!r.fullscreen };
+  return { fullscreen: false };
 }
 
 /* ---- 全局热键（设置 → 高级）---- */

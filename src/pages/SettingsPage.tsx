@@ -1183,7 +1183,7 @@ function AppearanceSettings() {
   } = useBackground();
   // 灵动岛常驻（外观页最顶部）：播放候选音乐时顶部常驻歌名 / 时间 / 三条杠
   const [islandMusicResidentEnabled, setIslandMusicResidentEnabled] = useIslandMusicResident();
-  // 全屏功能 + 替代任务栏（外观页，灵动岛常驻下方）
+  // 全屏功能（外观页，灵动岛常驻下方）
   const [fullscreenSettings, fullscreenActions] = useFullscreenSettings();
   const [fullscreenBusy, setFullscreenBusy] = useState(false);
   useEffect(() => {
@@ -1205,18 +1205,6 @@ function AppearanceSettings() {
       }
     } finally {
       setFullscreenBusy(false);
-    }
-  };
-  const handleToggleReplaceTaskbar = async () => {
-    const r = await fullscreenActions.setReplaceTaskbar(!fullscreenSettings.replaceTaskbar);
-    if (!r.ok) {
-      toast({
-        title: "设置替代任务栏失败",
-        description: r.message || "无法更新任务栏主题层",
-        status: "error",
-        duration: 4000,
-        isClosable: true,
-      });
     }
   };
   // 已下载工坊壁纸：下载任务状态（模块级 store，切到别的页面下载也不中断）
@@ -1850,7 +1838,7 @@ function AppearanceSettings() {
         </LiquidGlassCard>
       </Box>
 
-      {/* ── 全屏（铺满整屏含任务栏）+ 替代任务栏 ── */}
+      {/* ── 全屏（铺满整屏含任务栏） ── */}
       <Box mb={6}>
         <Text
           fontSize="xs"
@@ -1863,48 +1851,24 @@ function AppearanceSettings() {
           全屏
         </Text>
         <LiquidGlassCard px={4} py={3} boxShadow="sm" minW={0}>
-          <VStack spacing={0} align="stretch">
-            <HStack justify="space-between" spacing={3}>
-              <Box flex={1} minW={0}>
-                <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                  启用全屏功能
-                </Text>
-                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-                  默认关闭（普通最大化只到任务栏之上）。开启后窗口直接铺满整块屏幕（包括任务栏区域）；
-                  全屏时点标题栏的最大化按钮即可退出全屏。每次最大化后灵动岛会提醒可使用全屏，最多提醒 3 次。
-                </Text>
-              </Box>
-              <ThemeSwitch
-                size="md"
-                flexShrink={0}
-                isChecked={fullscreenSettings.enabled}
-                isDisabled={fullscreenBusy}
-                onChange={() => void handleToggleFullscreen()}
-              />
-            </HStack>
-            {fullscreenSettings.enabled && (
-              <>
-                <Divider my={3} borderColor={cardBorder} />
-                <HStack justify="space-between" spacing={3}>
-                  <Box flex={1} minW={0}>
-                    <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                      替代任务栏
-                    </Text>
-                    <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-                      全屏时把系统任务栏的底色替换成跟随当前主题（主题色 / 深浅 / 液态玻璃质感）的半透明层；
-                      任务栏上已打开的程序图标（如微信、浏览器）保持原位、照常可点。不勾选时全屏会直接盖住任务栏，看不见任务栏。
-                    </Text>
-                  </Box>
-                  <ThemeSwitch
-                    size="md"
-                    flexShrink={0}
-                    isChecked={fullscreenSettings.replaceTaskbar}
-                    onChange={() => void handleToggleReplaceTaskbar()}
-                  />
-                </HStack>
-              </>
-            )}
-          </VStack>
+          <HStack justify="space-between" spacing={3}>
+            <Box flex={1} minW={0}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                启用全屏功能
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                默认关闭（普通最大化只到任务栏之上）。开启后窗口直接铺满整块屏幕（包括任务栏区域）；
+                全屏时点标题栏的最大化按钮即可退出全屏。每次最大化后灵动岛会提醒可使用全屏，最多提醒 3 次。
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              flexShrink={0}
+              isChecked={fullscreenSettings.enabled}
+              isDisabled={fullscreenBusy}
+              onChange={() => void handleToggleFullscreen()}
+            />
+          </HStack>
         </LiquidGlassCard>
       </Box>
 

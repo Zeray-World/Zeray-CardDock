@@ -1,33 +1,29 @@
 /**
- * 全屏功能 + 替代任务栏 + 最大化提醒（设置 → 外观 → 全屏）
+ * 全屏功能 + 最大化提醒（设置 → 外观 → 全屏）
  * ------------------------------------------------------------
  * 默认关闭：普通最大化仍然只到任务栏之上；开启全屏后窗口铺满整块屏幕（含任务栏区域）。
- * 「替代任务栏」：仅全屏时生效——在系统任务栏上盖一层跟随程序主题色的半透明层
- * （任务栏上已打开的程序图标保持不变、照常可点）；不勾选则全屏直接盖住任务栏。
+ * 说明：早期的「替代任务栏」方案（在任务栏上盖半透明层 / 改系统任务栏底色）在
+ * Windows 11 24H2 的 XAML 任务栏上无法通过公开接口生效（真改需要像 TranslucentTB
+ * 那样向 explorer.exe 注入 DLL 替换任务栏画刷，风险过高），已回滚移除。
  *
  * 持久化（设置.json）：
  *   · fullscreen-mode-enabled    全屏开关
- *   · fullscreen-replace-taskbar 替代任务栏开关
  *   · fullscreen-max-hint-count  最大化后「可使用全屏」灵动岛提醒已弹次数（最多 3 次）
- * localStorage 只做首帧镜像；后端启动时也会直接读前两个键恢复全屏。
+ * localStorage 只做首帧镜像；后端启动时也会直接读第一个键恢复全屏。
  */
 import { useSyncExternalStore } from "react";
 import { store } from "@/lib/store";
-import {
-  setFullscreenState,
-  setFullscreenTaskbarReplacement,
-  type FullscreenStateResult,
-} from "@/lib/native-bridge";
+import { setFullscreenState, type FullscreenStateResult } from "@/lib/native-bridge";
 import type { IslandOptions } from "@/components/ui/dynamic-island";
 
 export const FULLSCREEN_ENABLED_STORE_KEY = "fullscreen-mode-enabled";
-export const FULLSCREEN_REPLACE_TASKBAR_STORE_KEY = "fullscreen-replace-taskbar";
+/** 已移除的旧「替代任务栏」键：启动时顺手清理，避免残留在 设置.json */
+export const FULLSCREEN_LEGACY_TASKBAR_KEY = "fullscreen-replace-taskbar";
 export const FULLSCREEN_HINT_COUNT_STORE_KEY = "fullscreen-max-hint-count";
 export const FULLSCREEN_HINT_MAX = 3;
 
 export interface FullscreenSettings {
   enabled: boolean;
-  replaceTaskbar: boolean;
 }
 
 function readMirror(key: string): boolean {
@@ -48,7 +44,6 @@ function writeMirror(key: string, value: unknown): void {
 
 let snapshot: FullscreenSettings = {
   enabled: readMirror(FULLSCREEN_ENABLED_STORE_KEY),
-  replaceTaskbar: readMirror(FULLSCREEN_REPLACE_TASKBAR_STORE_KEY),
 };
 let hydrated = false;
 let hintCount = (() => {
@@ -84,25 +79,34 @@ export function getFullscreenSettingsSnapshot(): FullscreenSettings {
   return snapshot;
 }
 
-/** 以 设置.json 为权威回填一次（同时回填提醒次数） */
+/** 以 设置.json 为权威回填一次（同时回填提醒次数、清理已移除的旧键） */
 export async function hydrateFullscreenSettings(): Promise<void> {
   if (hydrated) return;
   hydrated = true;
   try {
-    const [savedEnabled, savedReplace, savedHint] = await Promise.all([
+    try {
+      localStorage.removeItem(FULLSCREEN_LEGACY_TASKBAR_KEY);
+    } catch {
+      /* 忽略 */
+    }
+    const [savedEnabled, savedHint, legacyTaskbar] = await Promise.all([
       store.get<boolean>(FULLSCREEN_ENABLED_STORE_KEY),
-      store.get<boolean>(FULLSCREEN_REPLACE_TASKBAR_STORE_KEY),
       store.get<number>(FULLSCREEN_HINT_COUNT_STORE_KEY),
+      store.get<unknown>(FULLSCREEN_LEGACY_TASKBAR_KEY),
     ]);
-    const next: FullscreenSettings = {
-      enabled: savedEnabled === true,
-      replaceTaskbar: savedReplace === true,
-    };
-    if (next.enabled !== snapshot.enabled || next.replaceTaskbar !== snapshot.replaceTaskbar) {
+    const next: FullscreenSettings = { enabled: savedEnabled === true };
+    if (next.enabled !== snapshot.enabled) {
       snapshot = next;
       writeMirror(FULLSCREEN_ENABLED_STORE_KEY, next.enabled);
-      writeMirror(FULLSCREEN_REPLACE_TASKBAR_STORE_KEY, next.replaceTaskbar);
       emit();
+    }
+    if (legacyTaskbar !== undefined && legacyTaskbar !== null) {
+      try {
+        await store.delete(FULLSCREEN_LEGACY_TASKBAR_KEY);
+        await store.save();
+      } catch {
+        /* 清理失败不影响功能 */
+      }
     }
     if (typeof savedHint === "number" && Number.isFinite(savedHint) && savedHint > 0) {
       hintCount = Math.min(FULLSCREEN_HINT_MAX, Math.floor(savedHint));
@@ -116,12 +120,10 @@ export async function hydrateFullscreenSettings(): Promise<void> {
 async function persistSettings(next: FullscreenSettings): Promise<void> {
   snapshot = next;
   writeMirror(FULLSCREEN_ENABLED_STORE_KEY, next.enabled);
-  writeMirror(FULLSCREEN_REPLACE_TASKBAR_STORE_KEY, next.replaceTaskbar);
   emit();
   broadcast();
   try {
     await store.set(FULLSCREEN_ENABLED_STORE_KEY, next.enabled);
-    await store.set(FULLSCREEN_REPLACE_TASKBAR_STORE_KEY, next.replaceTaskbar);
     await store.save();
   } catch (e) {
     console.warn("[全屏] 保存设置失败：", e);
@@ -131,29 +133,18 @@ async function persistSettings(next: FullscreenSettings): Promise<void> {
 /** 开关全屏：调后端切换窗口全屏（含任务栏区域），成功才写入设置 */
 export async function setFullscreenEnabled(enabled: boolean): Promise<FullscreenStateResult> {
   hydrated = true;
-  const r = await setFullscreenState(enabled, snapshot.replaceTaskbar);
+  const r = await setFullscreenState(enabled);
   if (r.ok) {
-    await persistSettings({ enabled: enabled, replaceTaskbar: r.replaceTaskbar || snapshot.replaceTaskbar });
+    await persistSettings({ enabled: enabled });
   }
   return r;
 }
 
-/** 开关「替代任务栏」：后端立刻重画 / 收起任务栏主题层（仅全屏时可见） */
-export async function setFullscreenReplaceTaskbar(enabled: boolean): Promise<{ ok: boolean; message: string }> {
-  hydrated = true;
-  const r = await setFullscreenTaskbarReplacement(enabled);
-  if (r.ok) {
-    await persistSettings({ enabled: snapshot.enabled, replaceTaskbar: enabled });
-  }
-  return { ok: r.ok, message: r.message };
-}
-
-/** 全屏开关 / 替代任务栏的外部 store hook */
+/** 全屏开关的外部 store hook */
 export function useFullscreenSettings(): [
   FullscreenSettings,
   {
     setEnabled: (enabled: boolean) => Promise<FullscreenStateResult>;
-    setReplaceTaskbar: (enabled: boolean) => Promise<{ ok: boolean; message: string }>;
   },
 ] {
   const cfg = useSyncExternalStore(
@@ -161,13 +152,7 @@ export function useFullscreenSettings(): [
     getFullscreenSettingsSnapshot,
     getFullscreenSettingsSnapshot
   );
-  return [
-    cfg,
-    {
-      setEnabled: setFullscreenEnabled,
-      setReplaceTaskbar: setFullscreenReplaceTaskbar,
-    },
-  ];
+  return [cfg, { setEnabled: setFullscreenEnabled }];
 }
 
 /**

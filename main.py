@@ -2675,14 +2675,11 @@ class Api:
         self._app_display_name: str = ""
         # 托盘右键菜单配置（前端推送的已解析条目：打开/退出文案 + 收藏/最近/自定义入口各前 3 条）
         self._tray_menu_config: dict | None = None
-        # 全屏（铺满整屏含任务栏）/ 主题化任务栏覆盖层
+        # 全屏（铺满整屏含任务栏）
         self._fullscreen: bool = False
-        self._fullscreen_replace_taskbar: bool = False
         self._fullscreen_prev_rect: tuple[int, int, int, int] | None = None
         self._fullscreen_prev_style: int | None = None
         self._fullscreen_prev_maximized: bool = False
-        self._fullscreen_overlay = None
-        self._fullscreen_overlay_timer = None
 
     # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
     # 为什么要放在根目录：
@@ -4496,9 +4493,6 @@ class Api:
         """
         try:
             if self._tray_ready:
-                # 全屏时收进托盘：任务栏主题层也要一起藏起来，否则托盘里还挂着一块色条
-                if getattr(self, "_fullscreen", False):
-                    self._gui_invoke(lambda: self._hide_taskbar_overlay_sync())
                 self._window.hide()
                 return True
             self._window.minimize()
@@ -4528,167 +4522,7 @@ class Api:
         """返回当前是否最大化（由 Python 侧记录）。"""
         return bool(self._maximized)
 
-    # ---- 全屏（铺满整块屏幕，含任务栏区域）/ 主题化任务栏替代 --------
-    @staticmethod
-    def _win_color(hex_str: str):
-        from System.Drawing import Color as _Color  # type: ignore
-
-        h = hex_str.lstrip("#")
-        return _Color.FromArgb(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
-
-    @staticmethod
-    def _taskbar_rect() -> tuple[int, int, int, int] | None:
-        """当前主任务栏（Shell_TrayWnd）屏幕矩形；拿不到返回 None。"""
-        if os.name != "nt":
-            return None
-        try:
-            from ctypes import wintypes as _wt
-
-            user32 = ctypes.windll.user32
-            hwnd = user32.FindWindowW("Shell_TrayWnd", None)
-            if not hwnd:
-                return None
-            rc = _wt.RECT()
-            if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rc)):
-                return None
-            if rc.right <= rc.left or rc.bottom <= rc.top:
-                return None
-            return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
-        except Exception:
-            return None
-
-    def _taskbar_overlay_style(self) -> tuple[str, float]:
-        """任务栏主题层的颜色 / 透明度：按当前 设置.json 的主题色 + 深浅 + 玻璃质感混出来。"""
-        settings: dict = {}
-        try:
-            text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
-            data = json.loads(text) if text and text.strip() else {}
-            if isinstance(data, dict):
-                settings = data
-        except Exception:
-            settings = {}
-        palette = self._tray_palette(settings)
-        base = "#F6F9FF" if palette["light"] else "#0F1218"
-        tint = self._mix_hex(palette["accent"], base, 0.36 if palette["light"] else 0.30)
-        glass_on = str(settings.get("glass-style") or "off") != "off"
-        opacity = 0.62 if glass_on else 0.86
-        return tint, opacity
-
-    @staticmethod
-    def _make_overlay_click_through(hwnd: int) -> None:
-        """让覆盖层点击穿透、不抢焦点、不出现在任务栏 / Alt-Tab 里。"""
-        try:
-            user32 = ctypes.windll.user32
-            GWL_EXSTYLE = -20
-            WS_EX_LAYERED = 0x00080000
-            WS_EX_TRANSPARENT = 0x00000020
-            WS_EX_TOOLWINDOW = 0x00000080
-            WS_EX_NOACTIVATE = 0x08000000
-            ex = int(user32.GetWindowLongW(ctypes.c_void_p(hwnd), GWL_EXSTYLE)) & 0xFFFFFFFF
-            new_ex = ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
-            signed = new_ex - 0x100000000 if new_ex > 0x7FFFFFFF else new_ex
-            user32.SetWindowLongW(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_long(signed))
-        except Exception as exc:
-            log(f"[全屏] 任务栏主题层点击穿透设置失败：{exc}")
-
-    def _show_taskbar_overlay_sync(self) -> None:
-        """**[GUI 线程]** 在系统任务栏上盖一层跟随程序主题色的半透明层（点击穿透）。
-
-        只改「下面那条的颜色」：真实任务栏仍在原位，已打开的程序图标保持原样且照常可点。
-        用每 800ms 的定时器跟随任务栏位置（自动隐藏 / 分辨率变化）并保持置顶。
-        """
-        try:
-            rect = self._taskbar_rect()
-            if rect is None:
-                self._hide_taskbar_overlay_sync()
-                return
-            left, top, right, bottom = rect
-            width, height = right - left, bottom - top
-            tint, opacity = self._taskbar_overlay_style()
-            overlay = getattr(self, "_fullscreen_overlay", None)
-            if overlay is None:
-                from System.Windows.Forms import Form, FormBorderStyle, FormStartPosition, Timer  # type: ignore
-
-                form = Form()
-                form.FormBorderStyle = getattr(FormBorderStyle, "None")
-                form.ShowInTaskbar = False
-                form.TopMost = True
-                form.StartPosition = getattr(FormStartPosition, "Manual")
-                form.BackColor = self._win_color(tint)
-                form.Opacity = opacity
-                form.SetBounds(left, top, width, height)
-                form.Show()
-                self._fullscreen_overlay = form
-                self._make_overlay_click_through(int(form.Handle.ToInt32()))
-
-                timer = Timer()
-                timer.Interval = 800
-
-                def _tick(sender=None, e=None) -> None:
-                    try:
-                        if not getattr(self, "_fullscreen", False) or not getattr(
-                            self, "_fullscreen_replace_taskbar", False
-                        ):
-                            return
-                        ov = getattr(self, "_fullscreen_overlay", None)
-                        if ov is None:
-                            return
-                        r = self._taskbar_rect()
-                        if r is not None:
-                            l, t, rgt, b = r
-                            cur = ov.Bounds
-                            if (int(cur.X), int(cur.Y), int(cur.Width), int(cur.Height)) != (
-                                l, t, rgt - l, b - t
-                            ):
-                                ov.SetBounds(l, t, rgt - l, b - t)
-                        # 始终压在任务栏之上（任务栏被点击后可能重新置顶）
-                        ctypes.windll.user32.SetWindowPos(
-                            ctypes.c_void_p(int(ov.Handle.ToInt32())),
-                            ctypes.c_void_p(-1),
-                            0, 0, 0, 0,
-                            0x0001 | 0x0002 | 0x0010,  # NOSIZE | NOMOVE | NOACTIVATE
-                        )
-                    except Exception:
-                        pass
-
-                timer.Tick += _tick
-                timer.Start()
-                self._fullscreen_overlay_timer = timer
-            else:
-                overlay.BackColor = self._win_color(tint)
-                overlay.Opacity = opacity
-                overlay.SetBounds(left, top, width, height)
-                try:
-                    overlay.Show()
-                except Exception:
-                    pass
-                ctypes.windll.user32.SetWindowPos(
-                    ctypes.c_void_p(int(overlay.Handle.ToInt32())),
-                    ctypes.c_void_p(-1),
-                    0, 0, 0, 0,
-                    0x0001 | 0x0002 | 0x0010 | 0x0040,  # + SHOWWINDOW
-                )
-        except Exception as exc:
-            log(f"[全屏] 显示任务栏主题层失败：{exc}")
-
-    def _hide_taskbar_overlay_sync(self) -> None:
-        """**[GUI 线程]** 移除任务栏主题层。"""
-        timer = getattr(self, "_fullscreen_overlay_timer", None)
-        self._fullscreen_overlay_timer = None
-        if timer is not None:
-            try:
-                timer.Stop()
-                timer.Dispose()
-            except Exception:
-                pass
-        overlay = getattr(self, "_fullscreen_overlay", None)
-        self._fullscreen_overlay = None
-        if overlay is not None:
-            try:
-                overlay.Close()
-            except Exception:
-                pass
-
+    # ---- 全屏（铺满整块屏幕，含任务栏区域）--------------------------
     def _emit_frontend_event(self, name: str, detail_js: str) -> None:
         """后台线程向前端派发 window 自定义事件（GUI 线程里同步 evaluate_js 会自己等自己）。"""
         script = f"window.dispatchEvent(new CustomEvent('{name}',{{detail:{detail_js}}}))"
@@ -4701,12 +4535,6 @@ class Api:
 
         threading.Thread(target=_send, name="frontend-event", daemon=True).start()
 
-    def _apply_taskbar_overlay_sync(self) -> None:
-        if getattr(self, "_fullscreen", False) and getattr(self, "_fullscreen_replace_taskbar", False):
-            self._show_taskbar_overlay_sync()
-        else:
-            self._hide_taskbar_overlay_sync()
-
     def _enter_fullscreen_sync(self) -> None:
         """**[GUI 线程]** 进入无边框全屏：铺满整块屏幕（含任务栏区域）。"""
         if os.name != "nt":
@@ -4717,7 +4545,6 @@ class Api:
                 log("[全屏] 拿不到窗口句柄，无法进入全屏")
                 return
             if getattr(self, "_fullscreen", False):
-                self._apply_taskbar_overlay_sync()
                 return
             from ctypes import wintypes as _wt
             from System.Windows.Forms import Screen as _Screen  # type: ignore
@@ -4749,7 +4576,6 @@ class Api:
             )
             self._fullscreen = True
             self._maximized = False
-            self._apply_taskbar_overlay_sync()
             # 通知前端（标题栏图标 / 设置页状态同步）——必须后台线程发，GUI 线程同步 evaluate_js 会卡死
             self._emit_frontend_event("app-fullscreen-changed", "{fullscreen:true}")
             log(f"[全屏] 已进入全屏：({int(bounds.X)},{int(bounds.Y)}) {int(bounds.Width)}x{int(bounds.Height)}")
@@ -4759,10 +4585,8 @@ class Api:
     def _exit_fullscreen_sync(self) -> None:
         """**[GUI 线程]** 退出全屏：还原原来窗口样式 / 位置（进全屏前是最大化就回到最大化）。"""
         if not getattr(self, "_fullscreen", False):
-            self._hide_taskbar_overlay_sync()
             return
         try:
-            self._hide_taskbar_overlay_sync()
             hwnd = self._hwnd()
             if hwnd and os.name == "nt":
                 user32 = ctypes.windll.user32
@@ -4803,13 +4627,11 @@ class Api:
             return False
         return bool(self._gui_invoke(self._exit_fullscreen_sync))
 
-    def set_fullscreen(self, enabled: bool = False, replace_taskbar=None) -> dict:
-        """开关全屏模式（设置 → 外观 → 全屏）。replace_taskbar 传了顺带更新「替代任务栏」。"""
+    def set_fullscreen(self, enabled: bool = False) -> dict:
+        """开关全屏模式（设置 → 外观 → 全屏）：全屏铺满整块屏幕（含任务栏区域）。"""
         want = bool(enabled)
-        if replace_taskbar is not None:
-            self._fullscreen_replace_taskbar = bool(replace_taskbar)
         if os.name != "nt":
-            return {"ok": False, "fullscreen": False, "replaceTaskbar": bool(self._fullscreen_replace_taskbar), "message": "仅 Windows 支持全屏功能"}
+            return {"ok": False, "fullscreen": False, "message": "仅 Windows 支持全屏功能"}
         result: dict = {}
 
         def _apply() -> None:
@@ -4821,7 +4643,6 @@ class Api:
                 {
                     "ok": True,
                     "fullscreen": bool(self._fullscreen),
-                    "replaceTaskbar": bool(self._fullscreen_replace_taskbar),
                     "message": "" if bool(self._fullscreen) == want else "全屏切换未生效（窗口尚未就绪）",
                 }
             )
@@ -4830,35 +4651,14 @@ class Api:
             return {
                 "ok": False,
                 "fullscreen": bool(self._fullscreen),
-                "replaceTaskbar": bool(self._fullscreen_replace_taskbar),
                 "message": "界面尚未就绪，无法切换全屏",
             }
-        return result or {
-            "ok": True,
-            "fullscreen": bool(self._fullscreen),
-            "replaceTaskbar": bool(self._fullscreen_replace_taskbar),
-            "message": "",
-        }
-
-    def set_fullscreen_taskbar_replacement(self, enabled: bool = False) -> dict:
-        """切换「替代任务栏」：全屏时是否用跟随主题的任务栏底色覆盖系统任务栏。"""
-        self._fullscreen_replace_taskbar = bool(enabled)
-
-        def _apply() -> None:
-            self._apply_taskbar_overlay_sync()
-
-        ok = self._gui_invoke(_apply)
-        return {
-            "ok": bool(ok),
-            "enabled": bool(self._fullscreen_replace_taskbar),
-            "message": "" if ok else "界面尚未就绪，任务栏主题层将在下次进入全屏时生效",
-        }
+        return result or {"ok": True, "fullscreen": bool(self._fullscreen), "message": ""}
 
     def get_fullscreen_state(self) -> dict:
         return {
             "ok": True,
             "fullscreen": bool(getattr(self, "_fullscreen", False)),
-            "replaceTaskbar": bool(getattr(self, "_fullscreen_replace_taskbar", False)),
         }
 
     def _dispatch_exit_dialog(self) -> None:
@@ -4970,11 +4770,6 @@ class Api:
         except Exception as exc:
             log(f"[全局热键] 退出时停止监听失败：{exc}")
         try:
-            # 退出前收掉全屏任务栏主题层（独立 WinForms 窗口，不关会残留在桌面上）
-            try:
-                self._gui_invoke(self._hide_taskbar_overlay_sync)
-            except Exception:
-                pass
             self._hide_tray()
             self._window.destroy()
         except Exception as exc:
@@ -5249,12 +5044,6 @@ class Api:
                 self._window.native.Activate()
             except Exception:
                 pass
-            # 全屏从托盘恢复：把任务栏主题层重新盖回去
-            if getattr(self, "_fullscreen", False):
-                try:
-                    self._apply_taskbar_overlay_sync()
-                except Exception as exc:
-                    log(f"[全屏] 恢复任务栏主题层失败：{exc}")
         except Exception as exc:
             log(f"[托盘] 打开主界面失败：{exc}")
 
@@ -5853,14 +5642,12 @@ class Api:
                     self._apply_app_display_name_sync(saved_name)
             except Exception as exc:
                 log(f"[窗口] 读取自定义程序名失败（用默认名）：{exc}")
-            # 启动恢复全屏模式 / 替代任务栏（设置.json：fullscreen-mode-enabled / fullscreen-replace-taskbar）
+            # 启动恢复全屏模式（设置.json：fullscreen-mode-enabled）
             try:
                 text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
                 fs_settings = json.loads(text) if text and text.strip() else {}
-                if isinstance(fs_settings, dict):
-                    self._fullscreen_replace_taskbar = fs_settings.get("fullscreen-replace-taskbar") is True
-                    if fs_settings.get("fullscreen-mode-enabled") is True:
-                        self._enter_fullscreen_sync()
+                if isinstance(fs_settings, dict) and fs_settings.get("fullscreen-mode-enabled") is True:
+                    self._enter_fullscreen_sync()
             except Exception as exc:
                 log(f"[全屏] 启动恢复全屏失败：{exc}")
             try:
