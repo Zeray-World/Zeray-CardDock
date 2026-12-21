@@ -141,6 +141,9 @@ function GeneralSettings() {
   // true = 当前环境没有自启能力（无后端 / 浏览器 mock），开关要显示为不可用
   const [autoStartUnavailable, setAutoStartUnavailable] = useState(false);
   const [minimizedStart, setMinimizedStart] = useState(false);
+  // 环境检测提醒：true=启动时检测（缺环境会弹出入口 GUI）；false=以后不再提醒
+  const [envCheckEnabled, setEnvCheckEnabled] = useState(true);
+  const [envCheckLoading, setEnvCheckLoading] = useState(true);
 
   // ── 首页问候语轮播 ──
   // 列表为空 = 用自动问候（按时间/节日变化）；
@@ -170,6 +173,50 @@ function GeneralSettings() {
   // 问候语列表用到（输入框 + 列表项底色）
   const inputBg = useColorModeValue("white", "#1a1a1a");
   const inputBorder = useColorModeValue("gray.200", "#333333");
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const dismissed = await store.get<boolean>("env-check-dismissed");
+        if (!cancelled) setEnvCheckEnabled(dismissed !== true);
+      } catch {
+        /* 读取失败按默认开启处理 */
+      }
+      if (!cancelled) setEnvCheckLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleEnvCheckToggle = async () => {
+    if (envCheckLoading) return;
+    const next = !envCheckEnabled;
+    setEnvCheckEnabled(next);
+    try {
+      await store.set("env-check-dismissed", !next);
+      await store.save();
+      toast({
+        title: next ? "已恢复环境检测提醒" : "已关闭环境检测提醒",
+        description: next
+          ? "重新启动程序后会重新弹出环境检测与安装"
+          : "以后启动不再弹出环境检测与安装；可随时在本页重新开启",
+        status: next ? "info" : "success",
+        duration: 3600,
+        isClosable: true,
+      });
+    } catch (e) {
+      setEnvCheckEnabled(!next);
+      toast({
+        title: "保存失败",
+        description: String(e),
+        status: "error",
+        duration: 3500,
+        isClosable: true,
+      });
+    }
+  };
 
   useEffect(() => {
     (async () => {
@@ -648,6 +695,40 @@ function GeneralSettings() {
               isChecked={minimizedStart}
               onChange={handleMinimizedStartToggle}
               isDisabled={autoStartLoading || !autoStart}
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* 环境检测提醒（启动入口 GUI 的「以后不再提醒」对应开关） */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          环境检测
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack data-env-check-row="1" justify="space-between" spacing={3} py={1}>
+            <Box flex={1} minW={0}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                启动时检测运行环境
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                开启时，若缺少运行环境会弹出环境检测与安装窗口；关闭后以后启动不再提醒
+                （在环境检测窗口点「以后不再提醒」也会关闭此项）。恢复后重新启动程序生效。
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              flexShrink={0}
+              isChecked={envCheckEnabled}
+              isDisabled={envCheckLoading}
+              onChange={() => void handleEnvCheckToggle()}
             />
           </HStack>
         </LiquidGlassCard>

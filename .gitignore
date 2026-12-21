@@ -52,6 +52,10 @@ Thumbs.db
 .vscode/
 *.log
 
+# ── 安装入口程序 / PyInstaller 构建产物 ──────────────
+/Zeray-CardDock.exe
+/build/
+
 # ── 调试 / 测试现场 ──────────────────────────────
 gui_artifacts/
 *.tmp
