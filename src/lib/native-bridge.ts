@@ -331,8 +331,8 @@ export async function dataStatus(kind: AppDataKind): Promise<DataStatus | null> 
  * 后端专门为它开了一条 `/user-backgrounds/*` 路由（见 main.py 的 QuietHandler）。
  *
  * ⚠️ 前缀必须是 `user-backgrounds`，**不能是 `backgrounds`** ——
- * 预设壁纸的 URL 就是 `/backgrounds/presetN.webp`（来自 `public/backgrounds/`），
- * 两者撞车时预设会被劫持成 404 破图（踩过）。
+ * `public/backgrounds/` 是构建时静态资源目录，
+ * 两者撞车时自定义背景会被劫持成 404 破图（踩过）。
  *
  * 兼容旧数据：以前存的是 `data:image/...;base64,...`（base64 内联），
  * 那种直接原样返回（浏览器自己就能渲染），不用转换。
@@ -343,8 +343,6 @@ export function backgroundAssetUrl(stored: string | null | undefined): string | 
   if (stored.startsWith("data:")) return stored;
   // 已经是 URL（http/https/blob）：直接用
   if (/^(https?:|blob:|file:)/.test(stored)) return stored;
-  // 内建预设壁纸（/backgrounds/presetN.webp）：原样返回，交给静态服务处理
-  if (stored.startsWith("/backgrounds/")) return stored;
   // 本地绝对路径：取文件名，走后端的 /user-backgrounds/* 路由
   const name = stored.split(/[\\/]/).pop() ?? "";
   if (!name) return null;

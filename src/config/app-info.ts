@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.3";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.4";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,7 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  { version: "2.5.4", date: "2026-12-21", sections: [{ title: "更新预览", items: ["移除程序自带的 4 张图片预设背景（预设1～4），改为无背景时的纯灰底：首次启动默认无背景，旧的预设背景设置与丢失背景回退统一改为纯灰底，不再加载预设图片、不再轮播预设；设置 → 外观 → 自定义背景移除「预设背景」选项与缩略图（保留图片背景 / 动态背景 / 时间变换）；视频播放失败兜底同样改为纯灰底。安装包使用作者另一个项目 WinInstallerPacker（一键打包器）制作。"] }] },
   { version: "2.5.3", date: "2026-12-21", sections: [{ title: "更新预览", items: ["修复环境检测入口首次启动不显示检测界面的问题：全新安装后第一次启动即使运行环境已齐全，也会显示一次环境检测界面（可点「启动程序」或「以后不再提醒」）；之后启动才直接进入程序。在 设置 → 通用 → 「启动时检测运行环境」重新开启会重置首次引导，重启后重新弹出。安装包使用作者另一个项目 WinInstallerPacker（一键打包器）制作。"] }] },
   { version: "2.5.2", date: "2026-12-21", sections: [{ title: "更新预览", items: ["新增安装入口程序（环境检测与安装）：环境齐全时直接启动不弹窗；缺少运行环境时显示极简检测/安装界面，支持一键安装与进度 X/X、国内镜像自动切换；界面带「以后不再提醒」，可在 设置 → 通用 → 「启动时检测运行环境」恢复（重启后重新弹出）。安装包使用作者另一个项目 WinInstallerPacker（一键打包器）制作。"] }] },
   { version: "2.5.1", date: "2026-12-21", sections: [{ title: "更新预览", items: ["移除「替代任务栏」并回滚：Windows 11 任务栏机制限制导致无法真正生效，相关开关、遮罩层与接口已删除；全屏功能保留，开启后仍可铺满整屏（含任务栏区域）。"] }] },

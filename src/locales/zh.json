@@ -1,4 +1,4 @@
-{
+﻿{
   "sidebar": {
     "home": "主页",
     "tools": "工具",
@@ -224,9 +224,7 @@
       "customBackgroundLabel": "启用自定义背景",
       "imageUrlPlaceholder": "输入图片URL或点击上传",
       "maxImagesReached": "最多只能添加4张背景图片",
-      "presetBackground": "预设背景",
       "carouselLabel": "自动轮播",
-      "carouselDesc": "每10秒自动切换预设壁纸",
       "carouselDescImage": "每10秒自动切换自定义图片",
       "imageBackground": "图片背景",
       "dynamicBackground": "动态背景",
@@ -245,7 +243,7 @@
       "activeOpacity": "激活透明度",
       "borderOpacity": "边框透明度",
       "backgroundBlurLabel": "背景模糊",
-      "backgroundBlurHint": "对所有背景模式生效（预设 / 图片 / 视频）",
+      "backgroundBlurHint": "对所有背景模式生效（图片 / 视频）",
       "resetToDefault": "恢复默认",
       "presetColors": {
         "cyan": "青色",

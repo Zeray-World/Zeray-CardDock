@@ -27,7 +27,7 @@ import {
   sanitizeTimeBgGroups,
 } from "@/lib/time-background";
 
-type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "time" | "wallpaper";
+type BackgroundMode = "none" | "image" | "dynamic" | "time" | "wallpaper";
 
 /** 本地 Wallpaper Engine 工坊视频壁纸条目（只读复用原文件，不复制） */
 export interface WallpaperEngineItem {
@@ -36,19 +36,6 @@ export interface WallpaperEngineItem {
   /** 文件大小（字节，扫描时带回；用于下载按钮提示 / 持久化） */
   size?: number;
 }
-
-interface PresetBackground {
-  id: number;
-  name: string;
-  path: string;
-}
-
-const PRESET_BACKGROUNDS: PresetBackground[] = [
-  { id: 1, name: "预设1", path: "/backgrounds/preset1.webp" },
-  { id: 2, name: "预设2", path: "/backgrounds/preset2.webp" },
-  { id: 3, name: "预设3", path: "/backgrounds/preset3.webp" },
-  { id: 4, name: "预设4", path: "/backgrounds/preset4.webp" },
-];
 
 /** 灵动岛玻璃样式：real = SVG 折射的真实液态玻璃；frosted = 毛玻璃（模糊磨砂） */
 type IslandGlassMode = "real" | "frosted";
@@ -121,8 +108,6 @@ interface BackgroundContextType {
   islandLiquidGlassEnabled: boolean;
   islandGlassMode: IslandGlassMode;
   backgroundBlur: number;
-  activePresetIndex: number;
-  presetBackgrounds: PresetBackground[];
   carouselEnabled: boolean;
   jellyBounceEnabled: boolean;
   setBackgroundMode: (mode: BackgroundMode) => void;
@@ -146,7 +131,6 @@ interface BackgroundContextType {
   setIslandLiquidGlassEnabled: (enabled: boolean) => void;
   setIslandGlassMode: (mode: IslandGlassMode) => void;
   setBackgroundBlur: (blur: number) => void;
-  setActivePresetIndex: (index: number) => void;
   setCarouselEnabled: (enabled: boolean) => void;
   setJellyBounceEnabled: (enabled: boolean) => void;
 }
@@ -188,8 +172,6 @@ const BackgroundContext = createContext<BackgroundContextType>({
   islandLiquidGlassEnabled: false,
   islandGlassMode: "real",
   backgroundBlur: 0,
-  activePresetIndex: 0,
-  presetBackgrounds: PRESET_BACKGROUNDS,
   carouselEnabled: false,
   jellyBounceEnabled: false,
   setBackgroundMode: () => {},
@@ -211,7 +193,6 @@ const BackgroundContext = createContext<BackgroundContextType>({
   setIslandLiquidGlassEnabled: () => {},
   setIslandGlassMode: () => {},
   setBackgroundBlur: () => {},
-  setActivePresetIndex: () => {},
   setCarouselEnabled: () => {},
   setJellyBounceEnabled: () => {},
 });
@@ -259,7 +240,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [islandLiquidGlassEnabled, setIslandLiquidGlassEnabled] = useState(false);
   const [islandGlassMode, setIslandGlassMode] = useState<IslandGlassMode>("real");
   const [backgroundBlur, setBackgroundBlur] = useState(0);
-  const [activePresetIndex, setActivePresetIndex] = useState(0);
   const [carouselEnabled, setCarouselEnabled] = useState(false);
   const [jellyBounceEnabled, setJellyBounceEnabled] = useState(false);
   const [timeBgGroups, setTimeBgGroups] = useState<TimeBgGroup[]>([]);
@@ -315,7 +295,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         setWallpaperEngineInstalled(wallpaperLibAvailable);
 
         // 批量读取所有设置，减少 store IO 调用次数
-        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedWallpaperEnabled, savedWallpaperItemsRaw, savedWallpaperActiveIndex, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw, savedDownloadedItemsRaw, savedDownloadedEnabled, savedDownloadedActiveIndex] =
+        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedWallpaperEnabled, savedWallpaperItemsRaw, savedWallpaperActiveIndex, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw, savedDownloadedItemsRaw, savedDownloadedEnabled, savedDownloadedActiveIndex] =
           await Promise.all([
             store.get<string>("background-mode"),
             store.get<string[]>("custom-bg-images"),
@@ -331,7 +311,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             store.get<number>("liquid-glass-blur"),
             store.get<boolean>("island-liquid-glass-enabled"),
             store.get<number>("background-blur"),
-            store.get<number>("active-preset-index"),
             store.get<boolean>("carousel-enabled"),
             store.get<boolean>("jelly-bounce-enabled"),
             store.get<boolean>("has-launched"),
@@ -347,12 +326,17 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
 
         // 透明液态玻璃已移除：旧版模式 / 增强设置一律删除，统一走毛玻璃
         // MR 霓虹背景已替换为「时间变换」，旧的配色设置一并清掉
-        const [savedLiquidGlassMode, savedLiquidGlassEnhanced, savedMrColorMode, savedMrCustomColor] = await Promise.all([
+        const [savedLiquidGlassMode, savedLiquidGlassEnhanced, savedMrColorMode, savedMrCustomColor, savedPresetIndexLegacy] = await Promise.all([
           store.get<string>("liquid-glass-mode"),
           store.get<boolean>("liquid-glass-enhanced"),
           store.get<string>("mr-color-mode"),
           store.get<string>("mr-custom-color"),
+          store.get<number>("active-preset-index"),
         ]);
+        // 自带 4 张图片预设已移除：清掉遗留的预设索引
+        if (savedPresetIndexLegacy !== null && savedPresetIndexLegacy !== undefined) {
+          persistDelete("active-preset-index");
+        }
         if (savedLiquidGlassMode !== null && savedLiquidGlassMode !== undefined) {
           persistDelete("liquid-glass-mode");
         }
@@ -634,43 +618,45 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
 
         // 检测是否首次启动
         if (!hasLaunched) {
-          // 首次启动默认启用预设背景和自动轮播，并直接持久化
-          const defaultMode: BackgroundMode = "preset";
-          const defaultPresetIndex = 0;
-          const defaultCarousel = true;
+          // 首次启动默认没有背景（使用无背景时的纯灰底），不自动轮播
+          const defaultMode: BackgroundMode = "none";
           setBackgroundMode(defaultMode);
-          setActivePresetIndex(defaultPresetIndex);
-          setCarouselEnabled(defaultCarousel);
+          setCarouselEnabled(false);
           await store.set("background-mode", defaultMode);
-          await store.set("active-preset-index", defaultPresetIndex);
-          await store.set("carousel-enabled", defaultCarousel);
+          await store.set("carousel-enabled", false);
           await store.set("has-launched", true);
           await store.save();
         } else {
           // 非首次启动，加载保存的设置
-          if (savedMode && ["none", "preset", "image", "dynamic", "time", "wallpaper"].includes(savedMode)) {
+          if (savedMode && ["none", "image", "dynamic", "time", "wallpaper"].includes(savedMode)) {
             if (
               (savedMode === "dynamic" && videoMissing) ||
               (savedMode === "image" && imagesMissing) ||
               (savedMode === "time" && timeMissing) ||
               (savedMode === "wallpaper" && !wallpaperEnabledEffective)
             ) {
-              // 动态视频 / 自定义图片 / 时间变换分组已全部丢失：回退预设壁纸，而不是无声黑屏。
+              // 动态视频 / 自定义图片 / 时间变换分组已全部丢失：回退无背景纯灰底，而不是无声黑屏。
               // 回退要写盘 —— 不然下次启动又会走一遍「加载悬空模式 → 回退」的循环。
-              setBackgroundMode("preset");
-              persist("background-mode", "preset");
+              setBackgroundMode("none");
+              persist("background-mode", "none");
             } else {
               setBackgroundMode(savedMode as BackgroundMode);
             }
-          } else if (savedMode === "mr") {
-            // 旧版 MR 霓虹背景已替换为「时间变换」，且旧设置没有分组 → 回退预设壁纸
-            setBackgroundMode("preset");
-            persist("background-mode", "preset");
+          } else if (savedMode === "preset" || savedMode === "mr") {
+            // 自带的 4 张图片预设已移除（旧版 preset）或旧版 MR 霓虹背景已淘汰：统一回退无背景纯灰底
+            setBackgroundMode("none");
+            persist("background-mode", "none");
+            if (savedCarousel === true) {
+              setCarouselEnabled(false);
+              persist("carousel-enabled", false);
+            }
           }
-          if (savedActivePreset !== null && savedActivePreset !== undefined) {
-            setActivePresetIndex(savedActivePreset);
-          }
-          if (savedCarousel !== null && savedCarousel !== undefined) {
+          if (
+            savedCarousel !== null &&
+            savedCarousel !== undefined &&
+            savedMode !== "preset" &&
+            savedMode !== "mr"
+          ) {
             setCarouselEnabled(savedCarousel);
           }
         }
@@ -868,7 +854,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   }, [persist, persistDelete]);
 
   /**
-   * 手动选定某张自定义壁纸。同样要关掉轮播（理由见 setActivePresetIndexPersist）。
+   * 手动选定某张自定义壁纸。同样要关掉轮播（理由见 setActiveBgIndexPersist）。
    */
   const setActiveBgIndexPersist = useCallback(
     (index: number) => {
@@ -1006,25 +992,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setBackgroundBlur(blur);
     persist("background-blur", blur);
   }, [persist]);
-
-  /**
-   * 手动选定某张预设壁纸（用户点缩略图）。
-   *
-   * ⚠️ 必须**同时关掉自动轮播**：否则用户点了一张壁纸，10 秒后轮播
-   * 又把它切走 —— 用户看到的现象是「点了没用 / 点了变成别的壁纸」。
-   * 轮播是"放着不管时自动换"，手动挑选就意味着用户要固定这一张。
-   */
-  const setActivePresetIndexPersist = useCallback(
-    (index: number) => {
-      setActivePresetIndex(index);
-      persist("active-preset-index", index);
-      if (carouselEnabled) {
-        setCarouselEnabled(false);
-        persist("carousel-enabled", false);
-      }
-    },
-    [persist, carouselEnabled]
-  );
 
   const setCarouselEnabledPersist = useCallback((enabled: boolean) => {
     setCarouselEnabled(enabled);
@@ -1378,8 +1345,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     [backgroundMode, carouselEnabled, persist, persistDelete, releaseRetainedVideo, setBackgroundModePersist, wallpaperEngineEnabled]
   );
 
-  // 壁纸轮播定时器：预设壁纸 / 自定义图片 / 多个动态视频 / 多个工坊视频共用 carouselEnabled 开关
-  // 轮播是临时展示，用内部 setActivePresetIndex / setActiveBgIndex / setActiveDynamicVideoIndexState /
+  // 壁纸轮播定时器：自定义图片 / 多个动态视频 / 多个工坊视频共用 carouselEnabled 开关
+  // 轮播是临时展示，用内部 setActiveBgIndex / setActiveDynamicVideoIndexState /
   // setActiveWallpaperEngineIndexState（不持久化），避免每 10 秒写一次磁盘；
   // 用户手动切换壁纸时才走对应的 *Persist 持久化。
   const carouselTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -1393,7 +1360,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const activeWallpaperCount = wallpaperUsesDownloadedList ? downloadedWallpaperCount : wallpaperEngineCount;
 
   useEffect(() => {
-    const isPresetCarousel = backgroundMode === "preset" && carouselEnabled;
     const isImageCarousel = backgroundMode === "image" && carouselEnabled && customBgImageCount > 1;
     const isVideoCarousel = backgroundMode === "dynamic" && carouselEnabled && dynamicBgVideoCount > 1;
     const isWallpaperCarousel =
@@ -1402,20 +1368,16 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       carouselEnabled &&
       activeWallpaperCount > 1;
 
-    if (isPresetCarousel || isImageCarousel || isVideoCarousel || isWallpaperCarousel) {
-      const total = isPresetCarousel
-        ? PRESET_BACKGROUNDS.length
-        : isVideoCarousel
-          ? dynamicBgVideoCount
-          : isWallpaperCarousel
-            ? activeWallpaperCount
-            : customBgImageCount;
+    if (isImageCarousel || isVideoCarousel || isWallpaperCarousel) {
+      const total = isVideoCarousel
+        ? dynamicBgVideoCount
+        : isWallpaperCarousel
+          ? activeWallpaperCount
+          : customBgImageCount;
       carouselTimerRef.current = setInterval(() => {
         // 窗口最小化/隐藏到托盘时暂停轮播，降低后台 CPU 占用
         if (document.hidden) return;
-        if (isPresetCarousel) {
-          setActivePresetIndex((prev) => (prev + 1) % total);
-        } else if (isImageCarousel) {
+        if (isImageCarousel) {
           setActiveBgIndex((prev) => (prev + 1) % total);
         } else if (isWallpaperCarousel) {
           // 工坊 / 已下载壁纸轮换：沿用与动态视频相同的顺序 / 随机规则，随机不连续重复
@@ -1672,8 +1634,6 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     islandLiquidGlassEnabled,
     islandGlassMode,
     backgroundBlur,
-    activePresetIndex,
-    presetBackgrounds: PRESET_BACKGROUNDS,
     carouselEnabled,
     jellyBounceEnabled,
     setBackgroundMode: setBackgroundModePersist,
@@ -1706,10 +1666,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setIslandLiquidGlassEnabled: setIslandLiquidGlassEnabledPersist,
     setIslandGlassMode: setIslandGlassModePersist,
     setBackgroundBlur: setBackgroundBlurPersist,
-    setActivePresetIndex: setActivePresetIndexPersist,
     setCarouselEnabled: setCarouselEnabledPersist,
     setJellyBounceEnabled: setJellyBounceEnabledPersist,
-  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, wallpaperEngineEnabled, wallpaperEngineInstalled, wallpaperEngineItems, activeWallpaperEngineIndex, wallpaperEngineVideo, downloadedWallpapers, downloadedWallpaperEnabled, activeDownloadedIndex, wallpaperUsesDownloaded, setWallpaperEngineEnabledPersist, setWallpaperEngineItemsPersist, setActiveWallpaperEngineIndex, setDownloadedWallpaperEnabledPersist, addDownloadedWallpaper, setActiveDownloadedIndex, deleteDownloadedWallpaperImpl, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
+  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, wallpaperEngineEnabled, wallpaperEngineInstalled, wallpaperEngineItems, activeWallpaperEngineIndex, wallpaperEngineVideo, downloadedWallpapers, downloadedWallpaperEnabled, activeDownloadedIndex, wallpaperUsesDownloaded, setWallpaperEngineEnabledPersist, setWallpaperEngineItemsPersist, setActiveWallpaperEngineIndex, setDownloadedWallpaperEnabledPersist, addDownloadedWallpaper, setActiveDownloadedIndex, deleteDownloadedWallpaperImpl, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
 
   return (
     <BackgroundContext.Provider value={value}>

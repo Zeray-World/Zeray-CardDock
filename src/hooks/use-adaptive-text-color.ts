@@ -103,7 +103,7 @@ function themeBgLuma(colorMode: "light" | "dark"): number {
 
 /**
  * 根据当前实际背景的明暗，自适应返回适合的主页标题文字颜色（黑/白 + 阴影），
- * 不再依赖主题模式切换。兼容预设图片、自定义图片、动态视频、时间变换视频与纯色背景。
+ * 不再依赖主题模式切换。兼容自定义图片、动态视频、时间变换视频与纯色背景。
  */
 export function useAdaptiveTextColor(): AdaptiveTextColor {
   const {
@@ -112,8 +112,6 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     activeBgIndex,
     dynamicBgVideo,
     wallpaperEngineVideo,
-    presetBackgrounds,
-    activePresetIndex,
     timeBgGroups,
     timeBgActiveGroupId,
   } = useBackground();
@@ -128,10 +126,9 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
     // backgroundAssetUrl 转成 /user-backgrounds/* URL；直接给 <img src> 会把
     // Windows 路径当相对/非法地址 → 永远加载失败 → 回退主题亮度而不是图片本身
     // 的明暗（浅色主题 + 深色壁纸时标题会变成黑字，几乎看不见）。
-    if (mode === "preset") return presetBackgrounds[activePresetIndex]?.path ?? null;
     if (mode === "image") return backgroundAssetUrl(customBgImages[activeBgIndex]);
     return null;
-  }, [mode, presetBackgrounds, activePresetIndex, customBgImages, activeBgIndex]);
+  }, [mode, customBgImages, activeBgIndex]);
 
   useEffect(() => {
     if (!imageUrl) {
@@ -197,7 +194,6 @@ export function useAdaptiveTextColor(): AdaptiveTextColor {
       case "time":
       case "wallpaper":
         return pickColor(videoLuma ?? themeLuma);
-      case "preset":
       case "image":
         // 采样失败时回退到主题亮度，避免出现反差不足
         return pickColor(imgLuma ?? themeLuma);

@@ -1248,9 +1248,6 @@ function AppearanceSettings() {
     setIslandGlassMode,
     backgroundBlur,
     setBackgroundBlur,
-    activePresetIndex,
-    presetBackgrounds,
-    setActivePresetIndex,
     carouselEnabled,
     setCarouselEnabled,
     jellyBounceEnabled,
@@ -1535,9 +1532,9 @@ function AppearanceSettings() {
   const customBgActive = backgroundMode !== "none" && backgroundMode !== "wallpaper";
   // 记住上一次使用的自定义背景模式：从 Wallpaper 壁纸切回自定义背景时恢复上次模式，
   // 不再固定跳到「图片背景」（用户实测：动态背景→Wallpaper→关闭→启用自定义背景会跑回图片分页）。
-  type CustomBgMode = "preset" | "image" | "dynamic" | "time";
+  type CustomBgMode = "image" | "dynamic" | "time";
   const isCustomBgMode = (m: string): m is CustomBgMode =>
-    m === "preset" || m === "image" || m === "dynamic" || m === "time";
+    m === "image" || m === "dynamic" || m === "time";
   const [lastCustomBgMode, setLastCustomBgMode] = useState<CustomBgMode>("image");
   const lastCustomBgModeRef = useRef<CustomBgMode>("image");
   useEffect(() => {
@@ -2744,25 +2741,6 @@ function AppearanceSettings() {
                     px={3}
                     py={2}
                     cursor="pointer"
-                    onClick={() => setBackgroundMode("preset")}
-                    border="1px solid"
-                    borderColor={backgroundMode === "preset" ? getActiveColor() : "transparent"}
-                    bg={backgroundMode === "preset" ? `${getActiveColor()}15` : "transparent"}
-                  >
-                    <Text
-                      fontSize="sm"
-                      color={backgroundMode === "preset" ? modeButtonActiveColor : labelColor}
-                      textAlign="center"
-                      fontWeight="medium"
-                    >
-                      {t("settings.appearanceSettings.presetBackground")}
-                    </Text>
-                  </LiquidGlassCard>
-                  <LiquidGlassCard
-                    flex={1}
-                    px={3}
-                    py={2}
-                    cursor="pointer"
                     onClick={() => setBackgroundMode("image")}
                     border="1px solid"
                     borderColor={backgroundMode === "image" ? getActiveColor() : "transparent"}
@@ -2817,8 +2795,8 @@ function AppearanceSettings() {
                   </LiquidGlassCard>
                 </HStack>
 
-                {/* 自动轮播：预设壁纸、自定义图片与多个视频壁纸共用同一个开关 */}
-                {(backgroundMode === "preset" || backgroundMode === "image" || backgroundMode === "dynamic") && (
+                {/* 自动轮播：自定义图片与多个视频壁纸共用同一个开关 */}
+                {(backgroundMode === "image" || backgroundMode === "dynamic") && (
                   <HStack justify="space-between" w="full">
                     <Box>
                       <Text fontSize="sm" color={labelColor} fontWeight="medium">
@@ -2827,9 +2805,7 @@ function AppearanceSettings() {
                       <Text fontSize="xs" color={subLabelColor} mt={0.5}>
                         {backgroundMode === "image"
                           ? t("settings.appearanceSettings.carouselDescImage")
-                          : backgroundMode === "dynamic"
-                            ? `每 10 秒按轮换规则自动切换视频壁纸（至少 2 个视频时生效）`
-                            : t("settings.appearanceSettings.carouselDesc")}
+                          : `每 10 秒按轮换规则自动切换视频壁纸（至少 2 个视频时生效）`}
                       </Text>
                     </Box>
                     <ThemeSwitch
@@ -2865,53 +2841,6 @@ function AppearanceSettings() {
                       ]}
                     />
                   </HStack>
-                )}
-
-                {backgroundMode === "preset" && (
-                  <>
-                    <HStack spacing={2} justify="flex-end">
-                      {presetBackgrounds.map((preset, index) => (
-                        <Box
-                          key={preset.id}
-                          position="relative"
-                          w="160px"
-                          h="90px"
-                          borderRadius="lg"
-                          overflow="hidden"
-                          border="2px solid"
-                          borderColor={index === activePresetIndex ? activeSlotBorder : emptySlotBorder}
-                          cursor="pointer"
-                          onClick={() => setActivePresetIndex(index)}
-                          transition="all 0.2s"
-                          _hover={{ borderColor: activeSlotBorder, transform: "scale(1.02)" }}
-                        >
-                          <img
-                            src={preset.path}
-                            alt={preset.name}
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              objectFit: "cover",
-                            }}
-                          />
-                          {index === activePresetIndex && (
-                            <Box
-                              position="absolute"
-                              bottom={1}
-                              left="50%"
-                              transform="translateX(-50%)"
-                              bg="blue.500"
-                              borderRadius="full"
-                              px={1.5}
-                              py={0.5}
-                            >
-                              <LuCheck size={10} color="white" />
-                            </Box>
-                          )}
-                        </Box>
-                      ))}
-                    </HStack>
-                  </>
                 )}
 
                 {backgroundMode === "image" && (

@@ -59,7 +59,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   const toast = useDynamicIsland("settings");
   const { registerBackgroundVideo } = useAudio();
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
-  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, wallpaperEngineVideo, wallpaperEngineItems, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, activePresetIndex, presetBackgrounds, backgroundBlur, jellyBounceEnabled } = useBackground();
+  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, wallpaperEngineVideo, wallpaperEngineItems, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, backgroundBlur, jellyBounceEnabled } = useBackground();
   const { config } = useThemeColor();
   const navPosition = useNavPosition();
   useEscBack();
@@ -216,12 +216,10 @@ export function MainLayout({ children }: MainLayoutProps) {
   );
 
   const activeImage = customBgImages[activeBgIndex];
-  const activePreset = presetBackgrounds[activePresetIndex];
   // 背景图存的可能是「本地绝对路径」（新版复制方案）或「base64 dataURL」（旧数据），
   // backgroundAssetUrl 会把两种情况都转成浏览器能加载的 URL。
   const activeImageUrl = useMemo(() => backgroundAssetUrl(activeImage), [activeImage]);
   const showImageBg = backgroundMode === "image" && !!activeImageUrl;
-  const showPresetBg = backgroundMode === "preset" && activePreset;
   // videoFailed：当前视频解不了 → 视为「不该显示视频」（body 恢复底色，也不再每 500ms 催播）
   const showVideoBg =
     !videoFailed &&
@@ -232,11 +230,6 @@ export function MainLayout({ children }: MainLayoutProps) {
         : backgroundMode === "wallpaper"
           ? !!wallpaperEngineVideo
           : false);
-  // 视频连续重试仍失败时，临时用预设壁纸兜底，避免整个界面停在黑屏（不改动用户设置）
-  const showVideoFallback =
-    videoFailed &&
-    (backgroundMode === "dynamic" || backgroundMode === "time" || backgroundMode === "wallpaper") &&
-    !!activePreset;
   // 常驻 <video> 实际使用的源：离开视频模式时保留最后一个视频，
   // 切回时不用重新缓冲（沿用原先「元素常驻 DOM」的防卡顿设计）。
   const [retainedVideo, setRetainedVideo] = useState<string | null>(() => dynamicBgVideo);
@@ -532,11 +525,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   const [bgLayers, setBgLayers] = useState<BgLayer[]>([]);
 
   useEffect(() => {
-    const src = showPresetBg
-      ? activePreset?.path ?? null
-      : showImageBg
-        ? activeImageUrl
-        : null;
+    const src = showImageBg ? activeImageUrl : null;
 
     if (!src) {
       setBgLayers([]);
@@ -556,7 +545,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     }, 600);
 
     return () => clearTimeout(timer);
-  }, [showPresetBg, activePresetIndex, showImageBg, activeBgIndex, activeImageUrl, activePreset]);
+  }, [showImageBg, activeBgIndex, activeImageUrl]);
 
   /**
    * 视频播放调度：显示时播放、隐藏时暂停。
@@ -619,7 +608,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   useEffect(() => {
     let bgColorToUse = bgColor;
 
-    if (showImageBg || showPresetBg || showVideoBg || showVideoFallback) {
+    if (showImageBg || showVideoBg) {
       bgColorToUse = "transparent";
     }
 
@@ -628,7 +617,7 @@ export function MainLayout({ children }: MainLayoutProps) {
     return () => {
       document.body.style.backgroundColor = "";
     };
-  }, [showImageBg, showVideoBg, showPresetBg, showVideoFallback, bgColor]);
+  }, [showImageBg, showVideoBg, bgColor]);
 
   // 说明：这里原来还有一个「只要 dynamicBgVideo 存在就 play()」的 effect。
   // 它和新写的播放调度 effect 冲突 —— 用户切到预设壁纸时，
@@ -785,29 +774,6 @@ export function MainLayout({ children }: MainLayoutProps) {
           </Box>
         ))}
       </Box>
-      {showVideoFallback && activePreset && (
-        <Box
-          position="fixed"
-          top={0}
-          left={0}
-          right={0}
-          bottom={0}
-          zIndex={0}
-          overflow="hidden"
-        >
-          <img
-            src={activePreset.path}
-            alt=""
-            style={{
-              width: "100%",
-              height: "100%",
-              objectFit: "cover",
-              display: "block",
-              filter: backgroundBlur > 0 ? `blur(${backgroundBlur}px)` : undefined,
-            }}
-          />
-        </Box>
-      )}
       {/*
         ⚠️ 条件必须是 `retainedVideo`（有没有视频文件），**不能是 `showVideoBg`**（当前是否显示）。
         用 showVideoBg 会导致：切到预设壁纸 → <video> 被卸载 → 切回动态/时间变换背景时

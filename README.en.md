@@ -66,7 +66,7 @@ After the card is created:
 | Tab | Contents |
 | --- | --- |
 | General | Greetings (multiple / rotation / sequential or random), autostart, close-button behavior, default start page, nav position, sidebar labels |
-| Appearance | Theme style / color, app icon, fonts (incl. import), liquid glass / frosted glass / off, jelly bounce, custom backgrounds (preset / image / dynamic video: up to 4, sequential or random rotation / time-based switching; HEVC videos are auto-transcoded to H.264), local Wallpaper Engine wallpapers (scan workshop video wallpapers and rotate, powered by the author's own `local-wallpapers` library) |
+| Appearance | Theme style / color, app icon, fonts (incl. import), liquid glass / frosted glass / off, jelly bounce, custom backgrounds (image / dynamic video: up to 4, sequential or random rotation / time-based switching; HEVC videos are auto-transcoded to H.264), local Wallpaper Engine wallpapers (scan workshop video wallpapers and rotate, powered by the author's own `local-wallpapers` library) |
 | Advanced | How non-program files open, copy-on-add, directory auto-refresh interval, import count warnings, auto-compact threshold, fill missing icons, auto-backup & backup compression (zip / 7z), backup management, icon rules, thumbnail cache, always-on-top, global hotkey manager |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
 | Audio | "Stop playing music" master switch (stops all sound and locks every control below), candidate music (add MP3 or batch-add a folder, copied to root `audio/`, click-to-play, drag reorder, absurd-name check) / MP4 built-in music (mutually exclusive), sequential / random playback, loop current track, 0–200% global volume; home play / previous / next controls |
@@ -142,7 +142,7 @@ Zeray-CardDock/
 │  ├─ components/home/        ← cards, icon library, dialogs, built-in viewer
 │  ├─ lib/launchers.ts        ← page & card data model + persistence (程序列表.json)
 │  └─ lib/native-bridge.ts    ← unified wrappers for every window.pywebview.api call
-├─ public/                    ← preset wallpapers / fonts / logo (bundled into dist)
+├─ public/                    ← fonts / logo (bundled into dist)
 ├─ 程序列表.json               ← pages & cards (generated on first save; plain-text editable)
 ├─ 设置.json                   ← theme / wallpaper / greetings etc. (generated on first save)
 ├─ 窗口设置.json               ← close behavior
