@@ -406,6 +406,133 @@ export function workshopWallpaperUrl(stored: string | null | undefined): string 
   return `/workshop-wallpapers?path=${encodeURIComponent(stored)}`;
 }
 
+/* ---- 已下载工坊壁纸（复制进程序根 wallpapers/）---- */
+
+export interface DownloadedWallpaper {
+  id: string;
+  name: string;
+  /** wallpapers/ 里的相对文件名（整个程序文件夹拷走 / 改名都不失效） */
+  file: string;
+  /** 来源：Steam 工坊原视频路径（只用于判断「这张卡片是否已下载」，可空） */
+  sourcePath: string;
+  size: number;
+  addedAt: number;
+}
+
+export interface WallpaperDownloadStartResult {
+  ok: boolean;
+  code?: string;
+  job_id: string;
+  file: string;
+  name: string;
+  size: number;
+  /** true = 同内容哈希文件已存在，直接复用 */
+  reused: boolean;
+  message: string;
+}
+
+export interface WallpaperDownloadProgress {
+  ok: boolean;
+  job_id: string;
+  state: "copying" | "converting" | "done" | "error" | "cancelled" | "missing";
+  stage: string;
+  percent: number;
+  bytes: number;
+  total: number;
+  file: string;
+  name: string;
+  size: number;
+  message: string;
+}
+
+/** 已下载壁纸相对文件名 → 本地只读播放 URL（后端只允许 wallpapers/ 内文件） */
+export function downloadedWallpaperUrl(file: string | null | undefined): string | null {
+  if (!file) return null;
+  return `/user-wallpapers/${encodeURIComponent(file)}`;
+}
+
+/** 开始把工坊壁纸下载（复制）进程序 wallpapers/，立刻返回任务 id，用轮询接口看进度 */
+export async function startWallpaperDownload(
+  source: string,
+  name: string
+): Promise<WallpaperDownloadStartResult> {
+  const r = await native.call<WallpaperDownloadStartResult>("start_wallpaper_download", source, name);
+  if (r && typeof r === "object") {
+    return {
+      ok: !!r.ok,
+      code: r.code,
+      job_id: typeof r.job_id === "string" ? r.job_id : "",
+      file: typeof r.file === "string" ? r.file : "",
+      name: typeof r.name === "string" ? r.name : name,
+      size: Number.isFinite(Number(r.size)) ? Number(r.size) : 0,
+      reused: !!r.reused,
+      message: typeof r.message === "string" ? r.message : "",
+    };
+  }
+  return {
+    ok: false,
+    code: "no_backend",
+    job_id: "",
+    file: "",
+    name,
+    size: 0,
+    reused: false,
+    message: "当前不在桌面环境，无法下载壁纸",
+  };
+}
+
+export async function getWallpaperDownloadProgress(jobId: string): Promise<WallpaperDownloadProgress> {
+  const r = await native.call<WallpaperDownloadProgress>("get_wallpaper_download_progress", jobId);
+  if (r && typeof r === "object") {
+    return {
+      ok: !!r.ok,
+      job_id: typeof r.job_id === "string" ? r.job_id : jobId,
+      state: (r.state as WallpaperDownloadProgress["state"]) || "missing",
+      stage: typeof r.stage === "string" ? r.stage : "",
+      percent: Number.isFinite(Number(r.percent)) ? Number(r.percent) : 0,
+      bytes: Number.isFinite(Number(r.bytes)) ? Number(r.bytes) : 0,
+      total: Number.isFinite(Number(r.total)) ? Number(r.total) : 0,
+      file: typeof r.file === "string" ? r.file : "",
+      name: typeof r.name === "string" ? r.name : "",
+      size: Number.isFinite(Number(r.size)) ? Number(r.size) : 0,
+      message: typeof r.message === "string" ? r.message : "",
+    };
+  }
+  return {
+    ok: false,
+    job_id: jobId,
+    state: "missing",
+    stage: "",
+    percent: 0,
+    bytes: 0,
+    total: 0,
+    file: "",
+    name: "",
+    size: 0,
+    message: "当前不在桌面环境，无法查询下载进度",
+  };
+}
+
+export async function cancelWallpaperDownload(jobId: string): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("cancel_wallpaper_download", jobId);
+  return r && typeof r === "object" ? { ok: !!r.ok, message: r.message || "" } : { ok: false, message: "当前不在桌面环境" };
+}
+
+export async function deleteDownloadedWallpaper(fileName: string): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("delete_downloaded_wallpaper", fileName);
+  return r && typeof r === "object" ? { ok: !!r.ok, message: r.message || "" } : { ok: false, message: "当前不在桌面环境" };
+}
+
+export async function validateDownloadedWallpapers(
+  items: DownloadedWallpaper[]
+): Promise<{ ok: boolean; items: DownloadedWallpaper[] }> {
+  const r = await native.call<{ ok: boolean; items: DownloadedWallpaper[] }>("validate_downloaded_wallpapers", items);
+  if (r && typeof r === "object" && r.ok && Array.isArray(r.items)) {
+    return { ok: true, items: r.items };
+  }
+  return { ok: false, items };
+}
+
 /* ---- 候选音乐（MP3 复制到程序根 audio/）---- */
 
 export interface AudioAddResult {
@@ -506,6 +633,105 @@ export async function setAlwaysOnTop(enabled: boolean): Promise<AlwaysOnTopResul
 export async function getAlwaysOnTop(): Promise<boolean> {
   const r = await native.call<boolean>("get_always_on_top");
   return !!r;
+}
+
+/* ---- 程序名（任务栏 / 托盘显示）---- */
+
+/** 设置程序自定义名称：同步更新窗口标题（任务栏显示 / Alt-Tab）与托盘提示；传空 = 恢复默认 */
+export async function setAppDisplayName(name: string): Promise<{ ok: boolean; name: string; message: string }> {
+  const r = await native.call<{ ok: boolean; name: string; message: string }>("set_app_display_name", name);
+  if (r && typeof r === "object") {
+    return {
+      ok: !!r.ok,
+      name: typeof r.name === "string" ? r.name : "",
+      message: typeof r.message === "string" ? r.message : "",
+    };
+  }
+  return { ok: false, name: "", message: "当前不在桌面环境，无法设置程序名" };
+}
+
+export async function getAppDisplayName(): Promise<string> {
+  const r = await native.call<string>("get_app_display_name");
+  return typeof r === "string" ? r : "";
+}
+
+/* ---- 程序右键（托盘）菜单配置同步 ---- */
+
+export interface TrayMenuEntryPayload {
+  id?: string;
+  name: string;
+  path: string;
+  kind?: string;
+  args?: string;
+  workDir?: string;
+  admin?: boolean;
+  isDir?: boolean;
+}
+
+export interface TrayMenuPayload {
+  openLabel: string;
+  exitLabel: string;
+  showFavorites: boolean;
+  favorites: TrayMenuEntryPayload[];
+  showRecent: boolean;
+  recent: TrayMenuEntryPayload[];
+  showCustom: boolean;
+  custom: TrayMenuEntryPayload[];
+}
+
+/** 把当前右键菜单配置（含解析好的收藏 / 最近 / 自定义入口条目）推给后端托盘菜单 */
+export async function setTrayMenuConfig(payload: TrayMenuPayload): Promise<{ ok: boolean; groups?: number }> {
+  const r = await native.call<{ ok: boolean; groups?: number; message?: string }>("set_tray_menu_config", payload);
+  return r && typeof r === "object" ? { ok: !!r.ok, groups: r.groups } : { ok: false };
+}
+
+/* ---- 全屏（铺满整屏含任务栏）+ 主题化替代任务栏 ---- */
+
+export interface FullscreenStateResult {
+  ok: boolean;
+  fullscreen: boolean;
+  replaceTaskbar: boolean;
+  message: string;
+}
+
+/** 开关全屏模式（同时可带「替代任务栏」开关值） */
+export async function setFullscreenState(
+  enabled: boolean,
+  replaceTaskbar?: boolean
+): Promise<FullscreenStateResult> {
+  const r = await native.call<FullscreenStateResult>(
+    "set_fullscreen",
+    enabled,
+    typeof replaceTaskbar === "boolean" ? replaceTaskbar : null
+  );
+  if (r && typeof r === "object") {
+    return {
+      ok: !!r.ok,
+      fullscreen: !!r.fullscreen,
+      replaceTaskbar: !!r.replaceTaskbar,
+      message: typeof r.message === "string" ? r.message : "",
+    };
+  }
+  return { ok: false, fullscreen: false, replaceTaskbar: false, message: "当前不在桌面环境，无法切换全屏" };
+}
+
+export async function setFullscreenTaskbarReplacement(
+  enabled: boolean
+): Promise<{ ok: boolean; enabled: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; enabled: boolean; message: string }>(
+    "set_fullscreen_taskbar_replacement",
+    enabled
+  );
+  if (r && typeof r === "object") {
+    return { ok: !!r.ok, enabled: !!r.enabled, message: typeof r.message === "string" ? r.message : "" };
+  }
+  return { ok: false, enabled, message: "当前不在桌面环境，无法设置替代任务栏" };
+}
+
+export async function getFullscreenState(): Promise<{ fullscreen: boolean; replaceTaskbar: boolean }> {
+  const r = await native.call<{ ok: boolean; fullscreen: boolean; replaceTaskbar: boolean }>("get_fullscreen_state");
+  if (r && typeof r === "object") return { fullscreen: !!r.fullscreen, replaceTaskbar: !!r.replaceTaskbar };
+  return { fullscreen: false, replaceTaskbar: false };
 }
 
 /* ---- 全局热键（设置 → 高级）---- */
@@ -1530,4 +1756,127 @@ export async function launchStats(action: string = "check"): Promise<LaunchStats
 export async function openUrl(url: string): Promise<{ ok: boolean; message: string }> {
   const r = await native.call<{ ok: boolean; message: string }>("open_url", url);
   return r ?? { ok: false, message: "当前不在桌面环境，无法打开链接" };
+}
+
+/* ---- 优化：背景视频压缩（1080P + 指定帧率）---- */
+
+export interface CompressibleVideoItem {
+  id: string;
+  kind: "background" | "wallpaper";
+  /** background: 绝对路径；wallpaper: wallpapers/ 里的相对文件名 */
+  target: string;
+  name: string;
+  /** 该视频在前端常驻 <video> 里的标识（background = 绝对路径，wallpaper = wpdl://file） */
+  playingKey: string;
+  size: number;
+  ext: string;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  compressible: boolean;
+  reason: string;
+}
+
+export interface VideoCompressProgress {
+  ok: boolean;
+  job_id: string;
+  state: "running" | "done" | "error" | "cancelled" | "missing";
+  percent: number;
+  name: string;
+  kind: string;
+  target: string;
+  old_size: number;
+  new_size: number;
+  fps: number;
+  message: string;
+}
+
+export async function scanCompressibleVideos(): Promise<{
+  ok: boolean;
+  ffmpeg: boolean;
+  items: CompressibleVideoItem[];
+  message?: string;
+}> {
+  const r = await native.call<{ ok: boolean; ffmpeg: boolean; items: CompressibleVideoItem[]; message?: string }>(
+    "scan_compressible_videos"
+  );
+  if (r && typeof r === "object" && Array.isArray(r.items)) {
+    return {
+      ok: !!r.ok,
+      ffmpeg: !!r.ffmpeg,
+      items: r.items.map((it) => ({
+        ...it,
+        size: Number(it.size) || 0,
+        width: Number(it.width) || 0,
+        height: Number(it.height) || 0,
+        fps: Number(it.fps) || 0,
+        duration: Number(it.duration) || 0,
+        compressible: !!it.compressible,
+        reason: typeof it.reason === "string" ? it.reason : "",
+      })),
+    };
+  }
+  return { ok: false, ffmpeg: false, items: [], message: "当前不在桌面环境，无法扫描可压缩视频" };
+}
+
+export async function startVideoCompress(
+  kind: string,
+  target: string,
+  fps: number
+): Promise<{ ok: boolean; job_id: string; name: string; old_size: number; fps: number; message: string }> {
+  const r = await native.call<{ ok: boolean; job_id: string; name: string; old_size: number; fps: number; message: string }>(
+    "start_video_compress",
+    kind,
+    target,
+    fps
+  );
+  if (r && typeof r === "object") {
+    return {
+      ok: !!r.ok,
+      job_id: typeof r.job_id === "string" ? r.job_id : "",
+      name: typeof r.name === "string" ? r.name : "",
+      old_size: Number(r.old_size) || 0,
+      fps: Number(r.fps) || fps,
+      message: typeof r.message === "string" ? r.message : "",
+    };
+  }
+  return { ok: false, job_id: "", name: "", old_size: 0, fps, message: "当前不在桌面环境，无法压缩视频" };
+}
+
+export async function getVideoCompressProgress(jobId: string): Promise<VideoCompressProgress> {
+  const r = await native.call<VideoCompressProgress>("get_video_compress_progress", jobId);
+  if (r && typeof r === "object") {
+    return {
+      ok: !!r.ok,
+      job_id: typeof r.job_id === "string" ? r.job_id : jobId,
+      state: (r.state as VideoCompressProgress["state"]) || "missing",
+      percent: Number.isFinite(Number(r.percent)) ? Number(r.percent) : 0,
+      name: typeof r.name === "string" ? r.name : "",
+      kind: typeof r.kind === "string" ? r.kind : "",
+      target: typeof r.target === "string" ? r.target : "",
+      old_size: Number(r.old_size) || 0,
+      new_size: Number(r.new_size) || 0,
+      fps: Number(r.fps) || 0,
+      message: typeof r.message === "string" ? r.message : "",
+    };
+  }
+  return {
+    ok: false,
+    job_id: jobId,
+    state: "missing",
+    percent: 0,
+    name: "",
+    kind: "",
+    target: "",
+    old_size: 0,
+    new_size: 0,
+    fps: 0,
+    message: "当前不在桌面环境，无法查询压缩进度",
+  };
+}
+
+export async function cancelVideoCompress(jobId: string): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("cancel_video_compress", jobId);
+  return r && typeof r === "object" ? { ok: !!r.ok, message: r.message || "" } : { ok: false, message: "当前不在桌面环境" };
 }

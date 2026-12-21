@@ -86,6 +86,52 @@ export function useAudio() {
   return useContext(AudioContext);
 }
 
+/* ─── 音乐播放进度轻量订阅（给「灵动岛常驻」用）─────────────────────────
+ * 不把每 250ms 变化的进度塞进 AudioContext：那样首页 / 设置页等所有 useAudio()
+ * 消费者都会跟着重渲染。这里用独立的模块级外部 store，只让订阅者（音乐岛控制器）
+ * 在 timeupdate / durationchange 时刷新。 */
+export interface MusicProgress {
+  currentTime: number;
+  duration: number;
+}
+
+let musicProgressSnapshot: MusicProgress = { currentTime: 0, duration: 0 };
+const musicProgressListeners = new Set<() => void>();
+
+export function subscribeMusicProgress(cb: () => void): () => void {
+  musicProgressListeners.add(cb);
+  return () => {
+    musicProgressListeners.delete(cb);
+  };
+}
+
+export function getMusicProgressSnapshot(): MusicProgress {
+  return musicProgressSnapshot;
+}
+
+function publishMusicProgress(next: MusicProgress): void {
+  if (
+    next.currentTime === musicProgressSnapshot.currentTime &&
+    next.duration === musicProgressSnapshot.duration
+  ) {
+    return;
+  }
+  musicProgressSnapshot = next;
+  for (const cb of musicProgressListeners) cb();
+}
+
+/** 切歌 / 清空列表 / 卸载时把进度归零 */
+export function resetMusicProgress(): void {
+  publishMusicProgress({ currentTime: 0, duration: 0 });
+}
+
+function readMusicProgress(el: HTMLAudioElement | null): MusicProgress {
+  if (!el) return { currentTime: 0, duration: 0 };
+  const ct = Number.isFinite(el.currentTime) && el.currentTime > 0 ? el.currentTime : 0;
+  const d = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
+  return { currentTime: ct, duration: d };
+}
+
 /* ─── Web Audio：统一给候选 <audio> 与背景 <video> 做 0–200% 增益 ─── */
 let sharedAudioCtx: AudioContext | null = null;
 interface MediaNodePair {
@@ -274,8 +320,25 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       setAudioPlaying(false);
       console.warn("[音频] 候选音乐加载失败");
     });
+    // 播放进度监听（驱动灵动岛常驻的 X/X 时间）
+    const onProgress = () => publishMusicProgress(readMusicProgress(el));
+    const progressEvents = [
+      "timeupdate",
+      "durationchange",
+      "loadedmetadata",
+      "playing",
+      "pause",
+      "seeking",
+      "seeked",
+      "ended",
+      "emptied",
+      "error",
+    ];
+    for (const ev of progressEvents) el.addEventListener(ev, onProgress);
     audioElRef.current = el;
     return () => {
+      for (const ev of progressEvents) el.removeEventListener(ev, onProgress);
+      resetMusicProgress();
       try {
         el.pause();
         el.removeAttribute("src");
@@ -295,6 +358,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
     if (!url) return;
     if (el.getAttribute("src") !== url) {
       el.src = url;
+      resetMusicProgress();
       try {
         el.load();
       } catch {
@@ -320,7 +384,10 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       try {
         el.muted = false;
         applyMediaGain(el, volumeRef.current);
-        if (sameSrc && restartIfSame) el.currentTime = 0;
+        if (sameSrc && restartIfSame) {
+          el.currentTime = 0;
+          resetMusicProgress();
+        }
       } catch {
         /* 忽略 */
       }
@@ -614,6 +681,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
           }
         }
         setAudioPlaying(false);
+        resetMusicProgress();
       } else if (index === prevIdx) {
         playIndex(nextIdx, wasPlaying);
       }

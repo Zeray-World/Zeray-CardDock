@@ -3,7 +3,13 @@
 import { createContext, useContext, useState, ReactNode, useEffect, useRef, useCallback, useMemo } from "react";
 import { useColorMode } from "@chakra-ui/react";
 import { store } from "@/lib/store";
-import { native, deleteBackgroundAsset } from "@/lib/native-bridge";
+import {
+  native,
+  deleteBackgroundAsset,
+  deleteDownloadedWallpaper,
+  validateDownloadedWallpapers,
+  type DownloadedWallpaper,
+} from "@/lib/native-bridge";
 import {
   type TimeBgBoundaries,
   type TimeBgGroup,
@@ -27,6 +33,8 @@ type BackgroundMode = "none" | "preset" | "image" | "dynamic" | "time" | "wallpa
 export interface WallpaperEngineItem {
   name: string;
   path: string;
+  /** 文件大小（字节，扫描时带回；用于下载按钮提示 / 持久化） */
+  size?: number;
 }
 
 interface PresetBackground {
@@ -74,11 +82,25 @@ interface BackgroundContextType {
   /** 扫描到的可用工坊视频壁纸列表（只读复用） */
   wallpaperEngineItems: WallpaperEngineItem[];
   activeWallpaperEngineIndex: number;
-  /** 当前生效的工坊视频壁纸路径（backgroundMode === "wallpaper" 时显示） */
+  /** 当前生效的工坊视频壁纸标识（backgroundMode === "wallpaper" 时显示）。
+   *  工坊来源 = 原始绝对路径；已下载来源 = `wpdl://<相对文件名>` */
   wallpaperEngineVideo: string | null;
+  /** 已下载到程序 wallpapers/ 的工坊壁纸（新胶囊「已下载的工坊壁纸」） */
+  downloadedWallpapers: DownloadedWallpaper[];
+  /** 新胶囊右侧开关「启用本机 wallpaper 壁纸」：勾选 = 播放已下载的工坊壁纸 */
+  downloadedWallpaperEnabled: boolean;
+  activeDownloadedIndex: number;
+  /** 当前播放来源是否为已下载壁纸（勾选且列表非空） */
+  wallpaperUsesDownloaded: boolean;
   setWallpaperEngineEnabled: (enabled: boolean) => void;
   setWallpaperEngineItems: (items: WallpaperEngineItem[]) => void;
   setActiveWallpaperEngineIndex: (index: number) => void;
+  setDownloadedWallpaperEnabled: (enabled: boolean) => void;
+  /** 下载完成后把条目加入已下载列表（同文件去重） */
+  addDownloadedWallpaper: (item: DownloadedWallpaper) => void;
+  setActiveDownloadedIndex: (index: number) => void;
+  /** 删除一个已下载壁纸：先切走/释放视频占用 → 删文件 → 更新列表与索引；失败会回滚 */
+  deleteDownloadedWallpaper: (item: DownloadedWallpaper) => Promise<{ ok: boolean; message: string }>;
   /** 新增一个视频壁纸；超过上限返回 false */
   addDynamicBgVideo: (video: string) => boolean;
   /** 移除第 index 个视频壁纸（不改磁盘文件，调用方负责清理副本） */
@@ -142,9 +164,17 @@ const BackgroundContext = createContext<BackgroundContextType>({
   wallpaperEngineItems: [],
   activeWallpaperEngineIndex: 0,
   wallpaperEngineVideo: null,
+  downloadedWallpapers: [],
+  downloadedWallpaperEnabled: false,
+  activeDownloadedIndex: 0,
+  wallpaperUsesDownloaded: false,
   setWallpaperEngineEnabled: () => {},
   setWallpaperEngineItems: () => {},
   setActiveWallpaperEngineIndex: () => {},
+  setDownloadedWallpaperEnabled: () => {},
+  addDownloadedWallpaper: () => {},
+  setActiveDownloadedIndex: () => {},
+  deleteDownloadedWallpaper: async () => ({ ok: false, message: "当前不在桌面环境" }),
   addDynamicBgVideo: () => false,
   removeDynamicBgVideo: () => {},
   setActiveDynamicVideoIndex: () => {},
@@ -210,8 +240,18 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [wallpaperEngineInstalled, setWallpaperEngineInstalled] = useState(true);
   const [wallpaperEngineItems, setWallpaperEngineItemsState] = useState<WallpaperEngineItem[]>([]);
   const [activeWallpaperEngineIndex, setActiveWallpaperEngineIndexState] = useState(0);
-  const wallpaperEngineVideo =
-    wallpaperEngineItems[activeWallpaperEngineIndex]?.path ?? wallpaperEngineItems[0]?.path ?? null;
+  /** 已下载的工坊壁纸（wallpapers/ 里的副本）：列表 / 开关 / 当前项 */
+  const [downloadedWallpapers, setDownloadedWallpapersState] = useState<DownloadedWallpaper[]>([]);
+  const [downloadedWallpaperEnabled, setDownloadedWallpaperEnabledState] = useState(false);
+  const [activeDownloadedIndex, setActiveDownloadedIndexState] = useState(0);
+  // 播放来源：新开关开着且列表非空 → 播放已下载壁纸；否则播放上方工坊列表
+  const wallpaperUsesDownloaded = downloadedWallpaperEnabled && downloadedWallpapers.length > 0;
+  const wallpaperDownloadedActive = downloadedWallpapers[activeDownloadedIndex] ?? downloadedWallpapers[0] ?? null;
+  const wallpaperEngineVideo = wallpaperUsesDownloaded
+    ? wallpaperDownloadedActive
+      ? `wpdl://${wallpaperDownloadedActive.file}`
+      : null
+    : wallpaperEngineItems[activeWallpaperEngineIndex]?.path ?? wallpaperEngineItems[0]?.path ?? null;
   const [liquidGlassBlur, setLiquidGlassBlur] = useState(10);
   const [glassStyle, setGlassStyleState] = useState<GlassStyle>("off");
   // 由 glassStyle 派生：任何非 off 的玻璃样式都视为「启用玻璃」
@@ -234,6 +274,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const activeDynamicVideoIndexRef = useRef(0);
   const wallpaperEngineItemsRef = useRef<WallpaperEngineItem[]>([]);
   const activeWallpaperEngineIndexRef = useRef(0);
+  /** 已下载壁纸的同步镜像（事件回调 / 删除 / 轮换里读最新值） */
+  const downloadedWallpapersRef = useRef<DownloadedWallpaper[]>([]);
+  const downloadedWallpaperEnabledRef = useRef(false);
+  const activeDownloadedIndexRef = useRef(0);
 
   const { colorMode } = useColorMode();
 
@@ -271,7 +315,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         setWallpaperEngineInstalled(wallpaperLibAvailable);
 
         // 批量读取所有设置，减少 store IO 调用次数
-        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedWallpaperEnabled, savedWallpaperItemsRaw, savedWallpaperActiveIndex, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw] =
+        const [savedMode, savedImages, savedActiveIndex, savedDynamicVideo, savedVideosRaw, savedActiveVideoIndex, savedRotateMode, savedWallpaperEnabled, savedWallpaperItemsRaw, savedWallpaperActiveIndex, savedLiquidGlass, savedLiquidGlassBlur, savedIslandLiquidGlass, savedBgBlur, savedActivePreset, savedCarousel, savedJellyBounce, hasLaunched, savedIslandGlassMode, savedGlassStyle, savedTimeGroupsRaw, savedTimeActiveGroup, savedTimeBoundariesRaw, savedDownloadedItemsRaw, savedDownloadedEnabled, savedDownloadedActiveIndex] =
           await Promise.all([
             store.get<string>("background-mode"),
             store.get<string[]>("custom-bg-images"),
@@ -296,6 +340,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
             store.get<unknown>("time-bg-groups"),
             store.get<string>("time-bg-active-group"),
             store.get<unknown>("time-bg-boundaries"),
+            store.get<unknown>("wallpaper-downloaded-items"),
+            store.get<boolean>("wallpaper-downloaded-enabled"),
+            store.get<number>("wallpaper-downloaded-active-index"),
           ]);
 
         // 透明液态玻璃已移除：旧版模式 / 增强设置一律删除，统一走毛玻璃
@@ -407,6 +454,64 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           effectiveWallpaperActiveIndex = effectiveWallpaperItems.length - 1;
         }
         const wallpaperEngineEnabledEffective = savedWallpaperEnabled === true;
+        // 已下载工坊壁纸：清洗持久化数据 + 启动校验 wallpapers/ 里的文件是否还在
+        // （存的是相对文件名，换电脑 / 搬目录不受影响；只有文件真被外部删了才剔除并修正索引）
+        let effectiveDownloaded: DownloadedWallpaper[] = Array.isArray(savedDownloadedItemsRaw)
+          ? savedDownloadedItemsRaw
+              .filter(
+                (it): it is Record<string, unknown> =>
+                  !!it && typeof it === "object" && typeof (it as any).file === "string"
+              )
+              .map((it) => ({
+                id: typeof it.id === "string" && it.id.trim() ? it.id : String(it.file),
+                name: typeof it.name === "string" && it.name.trim() ? it.name : String(it.file),
+                file: String(it.file),
+                sourcePath: typeof it.sourcePath === "string" ? it.sourcePath : "",
+                size: typeof it.size === "number" && Number.isFinite(it.size) ? it.size : 0,
+                addedAt: typeof it.addedAt === "number" && Number.isFinite(it.addedAt) ? it.addedAt : 0,
+              }))
+          : [];
+        let downloadedItemsChanged = false;
+        {
+          const seenFiles = new Set<string>();
+          const deduped = effectiveDownloaded.filter((it) => {
+            const key = it.file.toLowerCase();
+            if (seenFiles.has(key)) return false;
+            seenFiles.add(key);
+            return true;
+          });
+          if (deduped.length !== effectiveDownloaded.length) downloadedItemsChanged = true;
+          effectiveDownloaded = deduped;
+          if (effectiveDownloaded.length > 0) {
+            try {
+              const r = await validateDownloadedWallpapers(effectiveDownloaded);
+              if (r.ok) {
+                if (r.items.length !== effectiveDownloaded.length) downloadedItemsChanged = true;
+                effectiveDownloaded = r.items;
+              }
+            } catch {
+              // 校验异常（浏览器预览 / 无后端）按原列表继续，不挡启动
+            }
+          }
+        }
+        let effectiveDownloadedActiveIndex =
+          typeof savedDownloadedActiveIndex === "number" && Number.isFinite(savedDownloadedActiveIndex)
+            ? Math.max(0, Math.floor(savedDownloadedActiveIndex))
+            : 0;
+        if (effectiveDownloaded.length === 0) {
+          effectiveDownloadedActiveIndex = 0;
+        } else if (effectiveDownloadedActiveIndex >= effectiveDownloaded.length) {
+          effectiveDownloadedActiveIndex = effectiveDownloaded.length - 1;
+        }
+        const downloadedEnabledEffective =
+          savedDownloadedEnabled === true && effectiveDownloaded.length > 0;
+        // 上方「启用本机 Wallpaper Engine 壁纸」与下方「启用本机 wallpaper 壁纸」联动：
+        // 任一开着都算启用壁纸背景；新开关开着时优先播放已下载壁纸（不依赖 local-wallpapers 库）。
+        const wallpaperWantEnabled = wallpaperEngineEnabledEffective || downloadedEnabledEffective;
+        const wallpaperHasPlayable =
+          (downloadedEnabledEffective && effectiveDownloaded.length > 0) ||
+          (wallpaperLibAvailable && effectiveWallpaperItems.length > 0);
+        const wallpaperEnabledEffective = wallpaperWantEnabled && wallpaperHasPlayable;
         // 先按原值初始化：校验失败/无后端时必须保留原列表继续用，
         // 不能留 null（后面会走 else 清空 customBgImages，再加新图就把设置里的旧列表覆盖掉）。
         const savedImageArray = savedImages && Array.isArray(savedImages) ? savedImages : null;
@@ -548,10 +653,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
               (savedMode === "dynamic" && videoMissing) ||
               (savedMode === "image" && imagesMissing) ||
               (savedMode === "time" && timeMissing) ||
-              (savedMode === "wallpaper" &&
-                (!wallpaperLibAvailable ||
-                  effectiveWallpaperItems.length === 0 ||
-                  !wallpaperEngineEnabledEffective))
+              (savedMode === "wallpaper" && !wallpaperEnabledEffective)
             ) {
               // 动态视频 / 自定义图片 / 时间变换分组已全部丢失：回退预设壁纸，而不是无声黑屏。
               // 回退要写盘 —— 不然下次启动又会走一遍「加载悬空模式 → 回退」的循环。
@@ -613,19 +715,40 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         // 本机 Wallpaper Engine 壁纸：写入状态与镜像；校验把失效项剔掉了就同步写回设置
         wallpaperEngineItemsRef.current = effectiveWallpaperItems;
         activeWallpaperEngineIndexRef.current = effectiveWallpaperActiveIndex;
-        // 没有可用壁纸 / 库缺失时不能保持“已启用”：否则背景回退预设后，
-        // 上方自定义背景开关会显示已勾选但被禁用、下方开关也仍勾着（状态错乱）。
-        const wallpaperEnabledEffective =
-          wallpaperEngineEnabledEffective && wallpaperLibAvailable && effectiveWallpaperItems.length > 0;
+        // 没有可用壁纸 / 库缺失时不能保持“已启用”：wallpaperEnabledEffective 已在上面按
+        // 「工坊开关 / 已下载开关联动 + 是否有可播资源」算好
         setWallpaperEngineEnabledState(wallpaperEnabledEffective);
         setWallpaperEngineItemsState(effectiveWallpaperItems);
         setActiveWallpaperEngineIndexState(effectiveWallpaperActiveIndex);
         if (wallpaperEngineEnabledEffective && !wallpaperEnabledEffective) {
           persist("wallpaper-engine-enabled", false);
         }
+        if (wallpaperEnabledEffective && !wallpaperEngineEnabledEffective) {
+          // 新开关单独开着（启动恢复）：补勾上方开关，保持联动状态一致
+          persist("wallpaper-engine-enabled", true);
+        }
         if (wallpaperItemsChanged) {
           if (effectiveWallpaperItems.length > 0) persist("wallpaper-engine-items", effectiveWallpaperItems);
           else persistDelete("wallpaper-engine-items");
+        }
+        // 已下载工坊壁纸：写入状态与镜像；失效项被剔除 / 越界索引修正时同步写回
+        downloadedWallpapersRef.current = effectiveDownloaded;
+        downloadedWallpaperEnabledRef.current = downloadedEnabledEffective;
+        activeDownloadedIndexRef.current = effectiveDownloadedActiveIndex;
+        setDownloadedWallpapersState(effectiveDownloaded);
+        setDownloadedWallpaperEnabledState(downloadedEnabledEffective);
+        setActiveDownloadedIndexState(effectiveDownloadedActiveIndex);
+        if (savedDownloadedEnabled === true && !downloadedEnabledEffective) {
+          persist("wallpaper-downloaded-enabled", false);
+        }
+        if (downloadedItemsChanged || (savedDownloadedActiveIndex ?? 0) !== effectiveDownloadedActiveIndex) {
+          if (effectiveDownloaded.length > 0) {
+            if (downloadedItemsChanged) persist("wallpaper-downloaded-items", effectiveDownloaded);
+            persist("wallpaper-downloaded-active-index", effectiveDownloadedActiveIndex);
+          } else {
+            persistDelete("wallpaper-downloaded-items");
+            persistDelete("wallpaper-downloaded-active-index");
+          }
         }
         // 时间变换分组：写入状态与镜像，选中的分组不存在时清掉
         if (timeActiveId && !effectiveTimeGroups.some((g) => g.id === timeActiveId)) {
@@ -920,6 +1043,12 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       setWallpaperEngineEnabledState(enabled);
       persist("wallpaper-engine-enabled", enabled);
       if (!enabled) {
+        // 上方总开关关闭：下方「启用本机 wallpaper 壁纸」同步取消勾选并停止播放
+        if (downloadedWallpaperEnabledRef.current) {
+          downloadedWallpaperEnabledRef.current = false;
+          setDownloadedWallpaperEnabledState(false);
+          persist("wallpaper-downloaded-enabled", false);
+        }
         if (backgroundMode === "wallpaper") {
           // 取消勾选时停用工坊壁纸背景，回到纯色底
           setBackgroundModePersist("none");
@@ -928,11 +1057,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       }
       // 勾选时若还没有可用壁纸但当前开着自定义背景：先把它关掉（勾选状态立即可见），
       // 等扫描到壁纸后由下面的 effect 自动切到 wallpaper 模式
-      if (
-        wallpaperEngineItemsRef.current.length === 0 &&
-        backgroundMode !== "none" &&
-        backgroundMode !== "wallpaper"
-      ) {
+      const hasPlayable =
+        (downloadedWallpaperEnabledRef.current && downloadedWallpapersRef.current.length > 0) ||
+        wallpaperEngineItemsRef.current.length > 0;
+      if (!hasPlayable && backgroundMode !== "none" && backgroundMode !== "wallpaper") {
         setBackgroundModePersist("none");
       }
     },
@@ -942,22 +1070,38 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   /**
    * 勾选「启用本机 Wallpaper Engine 壁纸」且已有可用壁纸时直接开始播放：
    * 没选过卡片就播第 1 个；不关闭自动轮播（关着就是单视频无限循环，开着按下方规则轮换）。
-   * 扫描结果为空时不切换背景（保持原有状态），等扫描到壁纸后自动开始播放。
+   * 下方「启用本机 wallpaper 壁纸」开着时优先播放已下载壁纸（沿用同一套轮播规则）。
+   * 没有任何可用壁纸时不切换背景（保持原有状态），等扫描到壁纸后自动开始播放。
    */
   useEffect(() => {
-    if (!wallpaperEngineInstalled) return;
     if (!wallpaperEngineEnabled) return;
-    if (wallpaperEngineItems.length === 0) return;
     if (backgroundMode === "wallpaper") return;
-    const idx = Math.max(
-      0,
-      Math.min(activeWallpaperEngineIndexRef.current, wallpaperEngineItems.length - 1)
-    );
-    activeWallpaperEngineIndexRef.current = idx;
-    setActiveWallpaperEngineIndexState(idx);
+    const useDownloaded = downloadedWallpaperEnabled && downloadedWallpapers.length > 0;
+    const total = useDownloaded ? downloadedWallpapers.length : wallpaperEngineItems.length;
+    if (total === 0) return;
+    if (useDownloaded) {
+      const idx = Math.max(0, Math.min(activeDownloadedIndexRef.current, total - 1));
+      activeDownloadedIndexRef.current = idx;
+      setActiveDownloadedIndexState(idx);
+      persist("wallpaper-downloaded-active-index", idx);
+    } else {
+      if (!wallpaperEngineInstalled) return;
+      const idx = Math.max(0, Math.min(activeWallpaperEngineIndexRef.current, total - 1));
+      activeWallpaperEngineIndexRef.current = idx;
+      setActiveWallpaperEngineIndexState(idx);
+      persist("wallpaper-engine-active-index", idx);
+    }
     setBackgroundModePersist("wallpaper");
-    persist("wallpaper-engine-active-index", idx);
-  }, [wallpaperEngineInstalled, wallpaperEngineEnabled, wallpaperEngineItems.length, backgroundMode, setBackgroundModePersist, persist]);
+  }, [
+    wallpaperEngineInstalled,
+    wallpaperEngineEnabled,
+    wallpaperEngineItems.length,
+    downloadedWallpaperEnabled,
+    downloadedWallpapers.length,
+    backgroundMode,
+    setBackgroundModePersist,
+    persist,
+  ]);
 
   const setWallpaperEngineItemsPersist = useCallback(
     (items: WallpaperEngineItem[]) => {
@@ -971,6 +1115,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         clean.push({
           name: it.name || it.path.split(/[\\/]/).pop() || it.path,
           path: it.path,
+          ...(typeof it.size === "number" && it.size > 0 ? { size: it.size } : {}),
         });
       }
       const active = clean.length
@@ -986,6 +1131,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       } else {
         persistDelete("wallpaper-engine-items");
         persistDelete("wallpaper-engine-active-index");
+        // 正在播放已下载壁纸时，工坊列表清空不影响播放（两个列表相互独立）
+        if (downloadedWallpaperEnabledRef.current && downloadedWallpapersRef.current.length > 0) {
+          return;
+        }
         if (backgroundMode === "wallpaper") {
           setBackgroundModePersist("none");
         }
@@ -1005,6 +1154,12 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       if (!wallpaperEngineInstalled) return;
       const cur = wallpaperEngineItemsRef.current;
       if (!cur.length || index < 0 || index >= cur.length) return;
+      // 当前开着已下载壁纸开关 → 点工坊卡片即切回工坊来源（新开关同步取消勾选，上方总开关保持开启）
+      if (downloadedWallpaperEnabledRef.current) {
+        downloadedWallpaperEnabledRef.current = false;
+        setDownloadedWallpaperEnabledState(false);
+        persist("wallpaper-downloaded-enabled", false);
+      }
       activeWallpaperEngineIndexRef.current = index;
       setActiveWallpaperEngineIndexState(index);
       if (!wallpaperEngineEnabled) {
@@ -1021,6 +1176,208 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     [persist, carouselEnabled, wallpaperEngineEnabled, wallpaperEngineInstalled, setBackgroundModePersist]
   );
 
+  // ─── 已下载工坊壁纸：新开关 / 加入列表 / 选定 / 删除 ─────────────────
+  /** 通知主布局：若常驻 <video>（含隐藏缓存态）正占用某视频，立刻卸载以释放 Windows 文件句柄 */
+  const releaseRetainedVideo = useCallback((key: string) => {
+    window.dispatchEvent(new CustomEvent("bg-video-release", { detail: { key } }));
+  }, []);
+
+  /** 勾选「启用本机 wallpaper 壁纸」：联动勾选上方总开关，立刻播放已下载壁纸 */
+  const setDownloadedWallpaperEnabledPersist = useCallback(
+    (enabled: boolean) => {
+      if (enabled) {
+        const dl = downloadedWallpapersRef.current;
+        if (dl.length === 0) return; // 空列表不允许启用（界面会提示先下载）
+        if (!downloadedWallpaperEnabledRef.current) {
+          downloadedWallpaperEnabledRef.current = true;
+          setDownloadedWallpaperEnabledState(true);
+          persist("wallpaper-downloaded-enabled", true);
+        }
+        if (!wallpaperEngineEnabled) {
+          setWallpaperEngineEnabledState(true);
+          persist("wallpaper-engine-enabled", true);
+        }
+        const idx = Math.max(0, Math.min(activeDownloadedIndexRef.current, dl.length - 1));
+        activeDownloadedIndexRef.current = idx;
+        setActiveDownloadedIndexState(idx);
+        persist("wallpaper-downloaded-active-index", idx);
+        // 切到 wallpaper 模式：上方「启用自定义背景」按现有互斥规则自动变为未勾选
+        // （上次自定义模式仍记在 last-custom-bg-mode，取消后按原逻辑恢复）
+        setBackgroundModePersist("wallpaper");
+        return;
+      }
+      if (!downloadedWallpaperEnabledRef.current) return;
+      downloadedWallpaperEnabledRef.current = false;
+      setDownloadedWallpaperEnabledState(false);
+      persist("wallpaper-downloaded-enabled", false);
+      if (backgroundMode === "wallpaper") {
+        if (wallpaperEngineEnabled && wallpaperEngineItemsRef.current.length > 0) {
+          // 回退上方工坊壁纸
+          const idx = Math.max(
+            0,
+            Math.min(activeWallpaperEngineIndexRef.current, wallpaperEngineItemsRef.current.length - 1)
+          );
+          activeWallpaperEngineIndexRef.current = idx;
+          setActiveWallpaperEngineIndexState(idx);
+          persist("wallpaper-engine-active-index", idx);
+        } else {
+          setBackgroundModePersist("none");
+          if (wallpaperEngineEnabled) {
+            setWallpaperEngineEnabledState(false);
+            persist("wallpaper-engine-enabled", false);
+          }
+        }
+      }
+    },
+    [persist, backgroundMode, wallpaperEngineEnabled, setBackgroundModePersist]
+  );
+
+  const addDownloadedWallpaper = useCallback(
+    (item: DownloadedWallpaper) => {
+      if (!item || !item.file) return;
+      const cur = downloadedWallpapersRef.current;
+      if (cur.some((it) => it.file.toLowerCase() === item.file.toLowerCase())) return;
+      const next = [...cur, item];
+      downloadedWallpapersRef.current = next;
+      setDownloadedWallpapersState(next);
+      persist("wallpaper-downloaded-items", next);
+    },
+    [persist]
+  );
+
+  /** 点已下载卡片：设为当前背景并打开新开关（同时关掉自动轮播，规则同上方工坊卡片） */
+  const setActiveDownloadedIndex = useCallback(
+    (index: number) => {
+      const cur = downloadedWallpapersRef.current;
+      if (!cur.length || index < 0 || index >= cur.length) return;
+      activeDownloadedIndexRef.current = index;
+      setActiveDownloadedIndexState(index);
+      persist("wallpaper-downloaded-active-index", index);
+      if (!downloadedWallpaperEnabledRef.current) {
+        downloadedWallpaperEnabledRef.current = true;
+        setDownloadedWallpaperEnabledState(true);
+        persist("wallpaper-downloaded-enabled", true);
+      }
+      if (!wallpaperEngineEnabled) {
+        setWallpaperEngineEnabledState(true);
+        persist("wallpaper-engine-enabled", true);
+      }
+      setBackgroundModePersist("wallpaper");
+      if (carouselEnabled) {
+        setCarouselEnabled(false);
+        persist("carousel-enabled", false);
+      }
+    },
+    [persist, carouselEnabled, wallpaperEngineEnabled, setBackgroundModePersist]
+  );
+
+  /**
+   * 删除已下载壁纸（右上角删除框）：
+   *  1) 正在播放 → 先把状态切到下一张/上一张（或回退工坊/纯色底），并通知主布局释放 <video> 句柄；
+   *  2) 调后端删除文件（后端对「刚切走还没释放」的占用会短重试）；
+   *  3) 删除失败（被占用 / 权限）→ 回滚列表 / 索引 / 开关 / 背景模式，交还界面提示重试；
+   *  4) 删除成功 → 列表与索引按删除位置修正（删到 0 张时清键并取消勾选）。
+   * 轮播用的是同一份列表与索引，索引修正后定时器下一次跳转绝不会指到已删项。
+   */
+  const deleteDownloadedWallpaperImpl = useCallback(
+    async (item: DownloadedWallpaper): Promise<{ ok: boolean; message: string }> => {
+      const cur = downloadedWallpapersRef.current;
+      const index = cur.findIndex((it) => it.file === item.file);
+      if (index < 0) return { ok: true, message: "" };
+      const snapshot = {
+        list: cur,
+        activeIdx: activeDownloadedIndexRef.current,
+        enabled: downloadedWallpaperEnabledRef.current,
+        mode: backgroundMode,
+        upperEnabled: wallpaperEngineEnabled,
+        workshopIdx: activeWallpaperEngineIndexRef.current,
+        carousel: carouselEnabled,
+      };
+      const nextList = cur.filter((_, i) => i !== index);
+      let nextActive = activeDownloadedIndexRef.current;
+      if (nextList.length === 0) {
+        nextActive = 0;
+      } else {
+        if (index < nextActive) nextActive -= 1;
+        else if (index === nextActive) nextActive = Math.min(index, nextList.length - 1);
+        nextActive = Math.max(0, Math.min(nextActive, nextList.length - 1));
+      }
+      const wasEnabled = snapshot.enabled;
+      const wasWallpaperMode = backgroundMode === "wallpaper";
+      // 先切走：正在播的若是这一张，视频源立刻变成下一张 / 其它来源，不会黑屏或 404
+      downloadedWallpapersRef.current = nextList;
+      activeDownloadedIndexRef.current = nextActive;
+      setDownloadedWallpapersState(nextList);
+      setActiveDownloadedIndexState(nextActive);
+      if (nextList.length > 0) {
+        persist("wallpaper-downloaded-items", nextList);
+        persist("wallpaper-downloaded-active-index", nextActive);
+      } else {
+        persistDelete("wallpaper-downloaded-items");
+        persistDelete("wallpaper-downloaded-active-index");
+      }
+      if (nextList.length === 0 && wasEnabled) {
+        downloadedWallpaperEnabledRef.current = false;
+        setDownloadedWallpaperEnabledState(false);
+        persist("wallpaper-downloaded-enabled", false);
+        if (wasWallpaperMode) {
+          if (wallpaperEngineEnabled && wallpaperEngineItemsRef.current.length > 0) {
+            const wIdx = Math.max(
+              0,
+              Math.min(activeWallpaperEngineIndexRef.current, wallpaperEngineItemsRef.current.length - 1)
+            );
+            activeWallpaperEngineIndexRef.current = wIdx;
+            setActiveWallpaperEngineIndexState(wIdx);
+            persist("wallpaper-engine-active-index", wIdx);
+          } else {
+            setBackgroundModePersist("none");
+            if (wallpaperEngineEnabled) {
+              setWallpaperEngineEnabledState(false);
+              persist("wallpaper-engine-enabled", false);
+            }
+          }
+        }
+      }
+      // 释放 <video> 对文件的占用（含切到静态背景后仍隐藏缓存的常驻视频）
+      releaseRetainedVideo(`wpdl://${item.file}`);
+      await new Promise<void>((r) => setTimeout(r, 160));
+      let result: { ok: boolean; message: string };
+      try {
+        result = await deleteDownloadedWallpaper(item.file);
+      } catch (e) {
+        result = { ok: false, message: `删除失败：${e instanceof Error ? e.message : String(e)}` };
+      }
+      if (!result.ok) {
+        // 回滚：恢复删除前的列表 / 索引 / 开关 / 背景模式（文件没删掉，条目必须还在）
+        downloadedWallpapersRef.current = snapshot.list;
+        activeDownloadedIndexRef.current = snapshot.activeIdx;
+        setDownloadedWallpapersState(snapshot.list);
+        setActiveDownloadedIndexState(snapshot.activeIdx);
+        downloadedWallpaperEnabledRef.current = snapshot.enabled;
+        setDownloadedWallpaperEnabledState(snapshot.enabled);
+        persist("wallpaper-downloaded-items", snapshot.list);
+        persist("wallpaper-downloaded-active-index", snapshot.activeIdx);
+        persist("wallpaper-downloaded-enabled", snapshot.enabled);
+        if (wallpaperEngineEnabled !== snapshot.upperEnabled) {
+          setWallpaperEngineEnabledState(snapshot.upperEnabled);
+          persist("wallpaper-engine-enabled", snapshot.upperEnabled);
+        }
+        if (activeWallpaperEngineIndexRef.current !== snapshot.workshopIdx) {
+          activeWallpaperEngineIndexRef.current = snapshot.workshopIdx;
+          setActiveWallpaperEngineIndexState(snapshot.workshopIdx);
+          persist("wallpaper-engine-active-index", snapshot.workshopIdx);
+        }
+        if (backgroundMode !== snapshot.mode) setBackgroundModePersist(snapshot.mode);
+        if (carouselEnabled !== snapshot.carousel) {
+          setCarouselEnabled(snapshot.carousel);
+          persist("carousel-enabled", snapshot.carousel);
+        }
+      }
+      return result;
+    },
+    [backgroundMode, carouselEnabled, persist, persistDelete, releaseRetainedVideo, setBackgroundModePersist, wallpaperEngineEnabled]
+  );
+
   // 壁纸轮播定时器：预设壁纸 / 自定义图片 / 多个动态视频 / 多个工坊视频共用 carouselEnabled 开关
   // 轮播是临时展示，用内部 setActivePresetIndex / setActiveBgIndex / setActiveDynamicVideoIndexState /
   // setActiveWallpaperEngineIndexState（不持久化），避免每 10 秒写一次磁盘；
@@ -1029,6 +1386,11 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const customBgImageCount = customBgImages.length;
   const dynamicBgVideoCount = dynamicBgVideos.length;
   const wallpaperEngineCount = wallpaperEngineItems.length;
+  const downloadedWallpaperCount = downloadedWallpapers.length;
+  // 轮换规则复用：上方工坊壁纸与已下载壁纸共用「自动轮播 + 顺序/随机 + 10 秒间隔」，
+  // 只是轮换的列表随来源切换（新开关开着且已下载列表非空 → 轮换已下载列表）。
+  const wallpaperUsesDownloadedList = downloadedWallpaperEnabled && downloadedWallpaperCount > 0;
+  const activeWallpaperCount = wallpaperUsesDownloadedList ? downloadedWallpaperCount : wallpaperEngineCount;
 
   useEffect(() => {
     const isPresetCarousel = backgroundMode === "preset" && carouselEnabled;
@@ -1038,7 +1400,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       backgroundMode === "wallpaper" &&
       wallpaperEngineEnabled &&
       carouselEnabled &&
-      wallpaperEngineCount > 1;
+      activeWallpaperCount > 1;
 
     if (isPresetCarousel || isImageCarousel || isVideoCarousel || isWallpaperCarousel) {
       const total = isPresetCarousel
@@ -1046,7 +1408,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         : isVideoCarousel
           ? dynamicBgVideoCount
           : isWallpaperCarousel
-            ? wallpaperEngineCount
+            ? activeWallpaperCount
             : customBgImageCount;
       carouselTimerRef.current = setInterval(() => {
         // 窗口最小化/隐藏到托盘时暂停轮播，降低后台 CPU 占用
@@ -1056,14 +1418,27 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         } else if (isImageCarousel) {
           setActiveBgIndex((prev) => (prev + 1) % total);
         } else if (isWallpaperCarousel) {
-          // 工坊壁纸轮换：沿用与动态视频相同的顺序 / 随机规则，随机不连续重复
-          const cur = Math.max(0, Math.min(activeWallpaperEngineIndexRef.current, total - 1));
+          // 工坊 / 已下载壁纸轮换：沿用与动态视频相同的顺序 / 随机规则，随机不连续重复
+          const cur = Math.max(
+            0,
+            Math.min(
+              wallpaperUsesDownloadedList
+                ? activeDownloadedIndexRef.current
+                : activeWallpaperEngineIndexRef.current,
+              total - 1
+            )
+          );
           const next =
             dynamicVideoRotateMode === "random"
               ? (cur + 1 + Math.floor(Math.random() * (total - 1))) % total
               : (cur + 1) % total;
-          activeWallpaperEngineIndexRef.current = next;
-          setActiveWallpaperEngineIndexState(next);
+          if (wallpaperUsesDownloadedList) {
+            activeDownloadedIndexRef.current = next;
+            setActiveDownloadedIndexState(next);
+          } else {
+            activeWallpaperEngineIndexRef.current = next;
+            setActiveWallpaperEngineIndexState(next);
+          }
         } else {
           // 视频壁纸轮换：顺序 = +1 循环；随机 = 在「除当前项以外」的候选里抽，绝不连续重复
           const cur = Math.max(0, Math.min(activeDynamicVideoIndexRef.current, total - 1));
@@ -1094,7 +1469,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     customBgImageCount,
     dynamicBgVideoCount,
     wallpaperEngineEnabled,
-    wallpaperEngineCount,
+    activeWallpaperCount,
+    wallpaperUsesDownloadedList,
+    downloadedWallpaperCount,
     dynamicVideoRotateMode,
   ]);
 
@@ -1282,6 +1659,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     wallpaperEngineItems,
     activeWallpaperEngineIndex,
     wallpaperEngineVideo,
+    downloadedWallpapers,
+    downloadedWallpaperEnabled,
+    activeDownloadedIndex,
+    wallpaperUsesDownloaded,
     timeBgGroups,
     timeBgActiveGroupId,
     timeBgBoundaries,
@@ -1308,6 +1689,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setWallpaperEngineEnabled: setWallpaperEngineEnabledPersist,
     setWallpaperEngineItems: setWallpaperEngineItemsPersist,
     setActiveWallpaperEngineIndex,
+    setDownloadedWallpaperEnabled: setDownloadedWallpaperEnabledPersist,
+    addDownloadedWallpaper,
+    setActiveDownloadedIndex,
+    deleteDownloadedWallpaper: deleteDownloadedWallpaperImpl,
     addTimeBgGroup,
     renameTimeBgGroup,
     setTimeBgGroupVideo,
@@ -1324,7 +1709,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     setActivePresetIndex: setActivePresetIndexPersist,
     setCarouselEnabled: setCarouselEnabledPersist,
     setJellyBounceEnabled: setJellyBounceEnabledPersist,
-  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, wallpaperEngineEnabled, wallpaperEngineInstalled, wallpaperEngineItems, activeWallpaperEngineIndex, wallpaperEngineVideo, setWallpaperEngineEnabledPersist, setWallpaperEngineItemsPersist, setActiveWallpaperEngineIndex, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
+  }), [backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, dynamicBgVideos, activeDynamicVideoIndex, dynamicVideoRotateMode, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, glassStyle, liquidGlassEnabled, liquidGlassBlur, islandLiquidGlassEnabled, islandGlassMode, backgroundBlur, activePresetIndex, carouselEnabled, jellyBounceEnabled, setBackgroundModePersist, setCustomBgImagesPersist, addCustomBgImage, removeCustomBgImage, setActiveBgIndexPersist, setDynamicBgVideoPersist, addDynamicBgVideo, removeDynamicBgVideo, setActiveDynamicVideoIndex, setDynamicVideoRotateMode, wallpaperEngineEnabled, wallpaperEngineInstalled, wallpaperEngineItems, activeWallpaperEngineIndex, wallpaperEngineVideo, downloadedWallpapers, downloadedWallpaperEnabled, activeDownloadedIndex, wallpaperUsesDownloaded, setWallpaperEngineEnabledPersist, setWallpaperEngineItemsPersist, setActiveWallpaperEngineIndex, setDownloadedWallpaperEnabledPersist, addDownloadedWallpaper, setActiveDownloadedIndex, deleteDownloadedWallpaperImpl, addTimeBgGroup, renameTimeBgGroup, setTimeBgGroupVideo, removeTimeBgGroupVideo, deleteTimeBgGroup, setTimeBgActiveGroupId, setTimeBgBoundary, setGlassStylePersist, setLiquidGlassEnabledPersist, setLiquidGlassBlurPersist, setIslandLiquidGlassEnabledPersist, setIslandGlassModePersist, setBackgroundBlurPersist, setActivePresetIndexPersist, setCarouselEnabledPersist, setJellyBounceEnabledPersist]);
 
   return (
     <BackgroundContext.Provider value={value}>

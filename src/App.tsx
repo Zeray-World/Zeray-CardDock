@@ -6,6 +6,10 @@ import HomePage from "./pages/HomePage";
 import SettingsPage from "./pages/SettingsPage";
 import { ErrorBoundary } from "./components/ui/error-boundary";
 import { DynamicIslandHost } from "./components/ui/dynamic-island";
+import { MusicIslandController } from "./components/ui/music-island-controller";
+import { WallpaperDownloadController } from "./components/ui/wallpaper-download-controller";
+import { TrayMenuController } from "./components/ui/tray-menu-controller";
+import { ScrollPerformanceController } from "./components/ui/scroll-performance-controller";
 import { readStartupPage, isValidStartupPage, STARTUP_PAGE_STORE_KEY } from "./config/startup-pages";
 import { HOME_PAGE_ID } from "./lib/launchers";
 import { store } from "./lib/store";
@@ -116,6 +120,14 @@ function App() {
         </Routes>
       )}
 
+      {/* 灵动岛常驻：播放候选音乐时顶部显示歌名 / 时间 / 三条杠（需在 AudioProvider 内） */}
+      <MusicIslandController />
+      {/* 已下载工坊壁纸：下载完成 / 失败事件 → 写入列表 + 灵动岛提示 */}
+      <WallpaperDownloadController />
+      {/* 托盘右键菜单：把配置 + 收藏/最近/自定义入口解析结果推给后端 */}
+      <TrayMenuController />
+      {/* 滚动流畅模式：滚动期间临时降级玻璃模糊 / 折射 / 阴影 / 过渡，停手恢复 */}
+      <ScrollPerformanceController />
       <DynamicIslandHost />
     </MainLayout>
   );

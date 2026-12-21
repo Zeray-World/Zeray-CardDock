@@ -19,9 +19,23 @@ export const GREETINGS_STORE_KEY = "zerayui_greetings";
 export const GREETING_INTERVAL_STORE_KEY = "zerayui_greeting_interval";
 /** 存储键：切换模式 */
 export const GREETING_MODE_STORE_KEY = "zerayui_greeting_mode";
+/** 存储键：首页问候语文字颜色（auto = 跟随背景明暗自适应） */
+export const GREETING_COLOR_STORE_KEY = "zerayui_greeting_color";
 
 /** 切换模式 */
 export type GreetingRotateMode = "sequential" | "random";
+/** 问候语颜色：auto 自适应（默认）/ 黑色 / 白色 / 青色 */
+export type GreetingColor = "auto" | "black" | "white" | "cyan";
+/** 三种预设颜色（与设置页小圆钮、首页渲染共用一处，避免两边写不一致） */
+export const GREETING_COLOR_VALUES: Record<Exclude<GreetingColor, "auto">, string> = {
+  black: "#141414",
+  white: "#FFFFFF",
+  cyan: "#22D3EE",
+};
+
+export function normalizeGreetingColor(raw: unknown): GreetingColor {
+  return raw === "black" || raw === "white" || raw === "cyan" ? raw : "auto";
+}
 
 /** 默认间隔（秒） */
 export const DEFAULT_GREETING_INTERVAL = 30;
@@ -83,6 +97,8 @@ export interface GreetingSettings {
   list: string[];
   interval: number;
   mode: GreetingRotateMode;
+  /** 首页问候语颜色；旧数据没有这个键 → auto（保持原来的自适应行为） */
+  color: GreetingColor;
 }
 
 /**
@@ -98,12 +114,14 @@ export function readGreetingSettingsSync(): GreetingSettings {
       list: normalizeGreetingList(list),
       interval: normalizeInterval(localStorage.getItem(GREETING_INTERVAL_STORE_KEY)),
       mode: normalizeMode(localStorage.getItem(GREETING_MODE_STORE_KEY)),
+      color: normalizeGreetingColor(localStorage.getItem(GREETING_COLOR_STORE_KEY)),
     };
   } catch {
     return {
       list: [],
       interval: DEFAULT_GREETING_INTERVAL,
       mode: "sequential",
+      color: "auto",
     };
   }
 }
@@ -112,15 +130,17 @@ export function readGreetingSettingsSync(): GreetingSettings {
 export async function loadGreetingSettings(): Promise<GreetingSettings> {
   const sync = readGreetingSettingsSync();
   try {
-    const [rawList, rawInterval, rawMode] = await Promise.all([
+    const [rawList, rawInterval, rawMode, rawColor] = await Promise.all([
       store.get<unknown>(GREETINGS_STORE_KEY),
       store.get<unknown>(GREETING_INTERVAL_STORE_KEY),
       store.get<unknown>(GREETING_MODE_STORE_KEY),
+      store.get<unknown>(GREETING_COLOR_STORE_KEY),
     ]);
     return {
       list: rawList != null ? normalizeGreetingList(rawList) : sync.list,
       interval: rawInterval != null ? normalizeInterval(rawInterval) : sync.interval,
       mode: rawMode != null ? normalizeMode(rawMode) : sync.mode,
+      color: rawColor != null ? normalizeGreetingColor(rawColor) : sync.color,
     };
   } catch {
     return sync;
@@ -132,12 +152,14 @@ export async function saveGreetingSettings(next: GreetingSettings): Promise<void
   const list = normalizeGreetingList(next.list);
   const interval = normalizeInterval(next.interval);
   const mode = normalizeMode(next.mode);
+  const color = normalizeGreetingColor(next.color);
 
   // 先写 localStorage（快，供下一次首帧），失败不影响 store
   try {
     localStorage.setItem(GREETINGS_STORE_KEY, JSON.stringify(list));
     localStorage.setItem(GREETING_INTERVAL_STORE_KEY, String(interval));
     localStorage.setItem(GREETING_MODE_STORE_KEY, mode);
+    localStorage.setItem(GREETING_COLOR_STORE_KEY, color);
   } catch {
     /* localStorage 满/被禁：store 仍会写，重启后能恢复 */
   }
@@ -146,6 +168,7 @@ export async function saveGreetingSettings(next: GreetingSettings): Promise<void
     await store.set(GREETINGS_STORE_KEY, list);
     await store.set(GREETING_INTERVAL_STORE_KEY, interval);
     await store.set(GREETING_MODE_STORE_KEY, mode);
+    await store.set(GREETING_COLOR_STORE_KEY, color);
     await store.save();
   } catch {
     /* 后端不可用：localStorage 已经写过了，至少本次会话内有效 */

@@ -5,6 +5,8 @@ import { useDynamicIsland } from "@/components/ui/dynamic-island";
 const LOGO_NAME_STORE_KEY = "zerayui_logo_name";
 /** 公告内容存储键 */
 const NOTICE_STORE_KEY = "zerayui_notice_text";
+/** 程序名（任务栏 / 托盘显示名）存储键；空 = 用默认 Zeray-CardDock */
+const APP_DISPLAY_NAME_STORE_KEY = "app-display-name";
 
 // 只保留真正用到的图标：之前删除功能后留下了一批未使用的导入
 import {
@@ -13,6 +15,7 @@ import {
   LuSettings,
   LuCheck,
   LuUpload,
+  LuDownload,
   LuX,
   LuPalette,
   LuSlidersHorizontal,
@@ -23,8 +26,9 @@ import {
   LuChevronDown,
   LuTrash2,
   LuMusic,
+  LuGauge,
 } from "react-icons/lu";
-import { useState, useRef, useEffect, useMemo } from "react";
+import { useState, useRef, useEffect, useMemo, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { useBackground, MAX_BG_IMAGES, MAX_BG_VIDEOS } from "@/contexts/background-context";
 import { useAudio, type AudioTrack } from "@/contexts/audio-context";
@@ -48,10 +52,14 @@ import { LiquidGlassCard } from "@/components/special/liquid-glass-card";
 import { LiquidGlassButton } from "@/components/special/liquid-glass-button";
 import { LiquidGlassMenuItem } from "@/components/special/liquid-glass-menu-item";
 import { ThemeSwitch } from "@/components/special/theme-switch";
+import { AuthorEggDialog } from "@/components/ui/author-egg-dialog";
+import { WallpaperThumb } from "@/components/ui/wallpaper-thumb";
+import { useOptimizationFlag } from "@/lib/optimization-settings";
 import { CustomSelect } from "@/components/special/custom-select";
 import { useSearchParams } from "react-router-dom";
-import AdvancedPage from "@/pages/AdvancedPage";
-import BatchPage from "@/pages/BatchPage";
+const AdvancedPage = lazy(() => import("@/pages/AdvancedPage"));
+const BatchPage = lazy(() => import("@/pages/BatchPage"));
+const OptimizationPage = lazy(() => import("@/pages/OptimizationPage"));
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import {
@@ -61,14 +69,30 @@ import {
   readStartupPage,
 } from "@/config/startup-pages";
 import { cmv } from "@/lib/cmv";
-import { GREETING_INTERVAL_OPTIONS, MAX_GREETINGS, MAX_GREETING_LENGTH, normalizeGreeting, normalizeGreetingList, normalizeInterval, normalizeMode, readGreetingSettingsSync, loadGreetingSettings, saveGreetingSettings, type GreetingRotateMode, type GreetingSettings } from "@/lib/greeting-rotation";
+import { GREETING_INTERVAL_OPTIONS, GREETING_COLOR_VALUES, MAX_GREETINGS, MAX_GREETING_LENGTH, normalizeGreeting, normalizeGreetingList, normalizeInterval, normalizeMode, readGreetingSettingsSync, loadGreetingSettings, saveGreetingSettings, type GreetingRotateMode, type GreetingColor, type GreetingSettings } from "@/lib/greeting-rotation";
+import { useIslandMusicResident } from "@/lib/music-island-setting";
+import { useFullscreenSettings, hydrateFullscreenSettings } from "@/lib/fullscreen";
+import {
+  useWallpaperDownloads,
+  beginWallpaperDownload,
+  cancelWallpaperDownloadTask,
+} from "@/lib/wallpaper-downloads";
+import {
+  useTrayMenuConfig,
+  hydrateTrayMenuConfig,
+  TRAY_MENU_CUSTOM_LIMIT,
+  TRAY_MENU_GROUP_LIMIT,
+} from "@/lib/tray-menu-config";
+import { loadLaunchers } from "@/lib/launchers";
 import {
   pickBackgroundFile,
   copyBackgroundAsset,
   deleteBackgroundAsset,
   backgroundAssetUrl,
   workshopWallpaperUrl,
+  downloadedWallpaperUrl,
   scanWallpaperEngine,
+  type DownloadedWallpaper,
   pickAndCopyAudioFile,
   pickAndCopyAudioFolder,
   deleteAudioAsset,
@@ -78,6 +102,7 @@ import {
   getAutoStart,
   setAutoStart as applyAutoStart,
   openUrl,
+  setAppDisplayName,
 } from "@/lib/native-bridge";
 import {
   APP_VERSION,
@@ -93,6 +118,7 @@ const settingItems = [
   { id: "general", labelKey: "settings.general", icon: LuSettings },
   { id: "appearance", labelKey: "settings.appearance", icon: LuMonitor },
   { id: "advanced", labelKey: "settings.advanced.label", icon: LuSlidersHorizontal },
+  { id: "optimization", label: "优化", icon: LuGauge },
   { id: "batch", label: "批量", icon: LuLayers },
   { id: "audio", label: "音频", icon: LuMusic },
   { id: "about", labelKey: "settings.about", icon: LuInfo },
@@ -129,9 +155,18 @@ function GeneralSettings() {
   const [greetingMode, setGreetingMode] = useState<GreetingRotateMode>(
     () => readGreetingSettingsSync().mode
   );
+  /** 首页问候语颜色：auto 自适应（默认）/ black / white / cyan */
+  const [greetingColor, setGreetingColor] = useState<GreetingColor>(
+    () => readGreetingSettingsSync().color
+  );
+  /** 颜色小圆钮的「弹一下」动效：记录刚被点击的颜色，动画播完清掉 */
+  const [greetingColorPop, setGreetingColorPop] = useState<GreetingColor | null>(null);
+  const greetingColorPopTimerRef = useRef<number | null>(null);
   const titleColor = useColorModeValue("gray.800", "#ffffff");
   const labelColor = useColorModeValue("gray.700", "#ffffff");
   const subLabelColor = useColorModeValue("gray.500", "#ffffff");
+  /** 问候语颜色小圆钮未选中时的描边（深浅主题都看得清） */
+  const greetingSwatchBorder = useColorModeValue("rgba(0,0,0,0.3)", "rgba(255,255,255,0.42)");
   // 问候语列表用到（输入框 + 列表项底色）
   const inputBg = useColorModeValue("white", "#1a1a1a");
   const inputBorder = useColorModeValue("gray.200", "#333333");
@@ -204,6 +239,7 @@ function GeneralSettings() {
       setGreetingItems(s.list);
       setGreetingInterval(s.interval);
       setGreetingMode(s.mode);
+      setGreetingColor(s.color ?? "auto");
     });
 
     // 读取"开机最小化启动"设置
@@ -264,24 +300,51 @@ function GeneralSettings() {
 
   /* ---------------- 问候语轮播 ---------------- */
 
-  /** 把当前三项设置落盘，并通知首页刷新 */
+  /** 把当前设置落盘，并通知首页刷新 */
   const persistGreetings = async (
     list: string[],
     interval: number,
-    mode: GreetingRotateMode
+    mode: GreetingRotateMode,
+    color: GreetingColor = greetingColor
   ) => {
     const next: GreetingSettings = {
       list: normalizeGreetingList(list),
       interval: normalizeInterval(interval),
       mode,
+      color,
     };
     await saveGreetingSettings(next);
     setGreetingItems(next.list);
     setGreetingInterval(next.interval);
     setGreetingMode(next.mode);
+    setGreetingColor(next.color);
     // 首页是常驻挂载的，必须靠事件通知它重新读取
     window.dispatchEvent(new CustomEvent("home-greetings-changed"));
   };
+
+  /** 点颜色小圆钮：立刻保存并让首页问候语平滑过渡到该颜色 */
+  const handleGreetingColorChange = (color: GreetingColor) => {
+    if (greetingColorPopTimerRef.current !== null) {
+      window.clearTimeout(greetingColorPopTimerRef.current);
+      greetingColorPopTimerRef.current = null;
+    }
+    setGreetingColorPop(color);
+    greetingColorPopTimerRef.current = window.setTimeout(() => {
+      greetingColorPopTimerRef.current = null;
+      setGreetingColorPop(null);
+    }, 420);
+    if (color === greetingColor) return;
+    void persistGreetings(greetingItems, greetingInterval, greetingMode, color);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (greetingColorPopTimerRef.current !== null) {
+        window.clearTimeout(greetingColorPopTimerRef.current);
+        greetingColorPopTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleAddGreeting = () => {
     const text = normalizeGreeting(greetingDraft);
@@ -609,6 +672,76 @@ function GeneralSettings() {
               首页左上角显示的那句话。留空则用自动问候（按时间与节日变化）。
               多条时会自动轮播，只有一条时固定显示。
             </Text>
+
+            {/* 问候语改色：小圆钮（黑 / 白 / 青），点击立即生效；沿用主题色预设的圆钮手感与弹跳动效 */}
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  问候语颜色
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  {greetingColor === "auto"
+                    ? "默认跟随背景明暗自适应；点右侧小圆钮可固定为黑色 / 白色 / 青色"
+                    : `当前固定为${greetingColor === "black" ? "黑色" : greetingColor === "white" ? "白色" : "青色"}，点击小圆钮立即生效，首页同步平滑变色`}
+                </Text>
+              </Box>
+              <HStack spacing={2} align="center" flexShrink={0}>
+                {(
+                  [
+                    { key: "black" as const, label: "黑色", bg: GREETING_COLOR_VALUES.black },
+                    { key: "white" as const, label: "白色", bg: GREETING_COLOR_VALUES.white },
+                    { key: "cyan" as const, label: "青色", bg: GREETING_COLOR_VALUES.cyan },
+                  ]
+                ).map((opt) => {
+                  const active = greetingColor === opt.key;
+                  const popping = greetingColorPop === opt.key;
+                  return (
+                    <Tooltip key={opt.key} label={opt.label} openDelay={300}>
+                      <Box
+                        as="button"
+                        type="button"
+                        aria-label={`问候语颜色：${opt.label}`}
+                        data-greeting-color={opt.key}
+                        w="20px"
+                        h="20px"
+                        p={0}
+                        borderRadius="full"
+                        bg={opt.bg}
+                        cursor="pointer"
+                        border="2px solid"
+                        borderColor={active ? config.primaryColor : greetingSwatchBorder}
+                        boxShadow={
+                          active
+                            ? `0 0 0 3px ${hexToRgba(config.primaryColor, 0.28)}`
+                            : "0 1px 3px rgba(0,0,0,0.25)"
+                        }
+                        transform={popping ? "scale(1.24)" : active ? "scale(1.08)" : "scale(1)"}
+                        transition="transform 0.34s cubic-bezier(0.34, 1.56, 0.64, 1), border-color 0.25s ease, box-shadow 0.4s ease"
+                        _hover={{ transform: "scale(1.16)" }}
+                        _active={{ transform: "scale(0.86)" }}
+                        onClick={() => handleGreetingColorChange(opt.key)}
+                        flexShrink={0}
+                      />
+                    </Tooltip>
+                  );
+                })}
+                {greetingColor !== "auto" && (
+                  <Button
+                    size="xs"
+                    variant="ghost"
+                    px={2}
+                    minW={0}
+                    h="22px"
+                    fontSize="2xs"
+                    color={subLabelColor}
+                    _hover={{ color: labelColor }}
+                    onClick={() => handleGreetingColorChange("auto")}
+                  >
+                    恢复自动
+                  </Button>
+                )}
+              </HStack>
+            </HStack>
 
             {/* 添加一条 */}
             <HStack spacing={2}>
@@ -1004,6 +1137,13 @@ function AppearanceSettings() {
     setWallpaperEngineEnabled,
     setWallpaperEngineItems,
     setActiveWallpaperEngineIndex,
+    downloadedWallpapers,
+    downloadedWallpaperEnabled,
+    activeDownloadedIndex,
+    wallpaperUsesDownloaded,
+    setDownloadedWallpaperEnabled,
+    setActiveDownloadedIndex,
+    deleteDownloadedWallpaper,
     setBackgroundMode,
     addCustomBgImage,
     removeCustomBgImage,
@@ -1041,6 +1181,215 @@ function AppearanceSettings() {
     setTimeBgActiveGroupId,
     setTimeBgBoundary,
   } = useBackground();
+  // 灵动岛常驻（外观页最顶部）：播放候选音乐时顶部常驻歌名 / 时间 / 三条杠
+  const [islandMusicResidentEnabled, setIslandMusicResidentEnabled] = useIslandMusicResident();
+  // 全屏功能 + 替代任务栏（外观页，灵动岛常驻下方）
+  const [fullscreenSettings, fullscreenActions] = useFullscreenSettings();
+  const [fullscreenBusy, setFullscreenBusy] = useState(false);
+  useEffect(() => {
+    void hydrateFullscreenSettings();
+  }, []);
+  const handleToggleFullscreen = async () => {
+    if (fullscreenBusy) return;
+    setFullscreenBusy(true);
+    try {
+      const r = await fullscreenActions.setEnabled(!fullscreenSettings.enabled);
+      if (!r.ok) {
+        toast({
+          title: "切换全屏失败",
+          description: r.message || "无法切换全屏",
+          status: "error",
+          duration: 4000,
+          isClosable: true,
+        });
+      }
+    } finally {
+      setFullscreenBusy(false);
+    }
+  };
+  const handleToggleReplaceTaskbar = async () => {
+    const r = await fullscreenActions.setReplaceTaskbar(!fullscreenSettings.replaceTaskbar);
+    if (!r.ok) {
+      toast({
+        title: "设置替代任务栏失败",
+        description: r.message || "无法更新任务栏主题层",
+        status: "error",
+        duration: 4000,
+        isClosable: true,
+      });
+    }
+  };
+  // 已下载工坊壁纸：下载任务状态（模块级 store，切到别的页面下载也不中断）
+  const wallpaperDownloads = useWallpaperDownloads();
+  const downloadedBySource = useMemo(() => {
+    const map = new Map<string, DownloadedWallpaper>();
+    for (const it of downloadedWallpapers) {
+      if (it.sourcePath) map.set(it.sourcePath.toLowerCase(), it);
+    }
+    return map;
+  }, [downloadedWallpapers]);
+  const [deletingDownloaded, setDeletingDownloaded] = useState<Record<string, boolean>>({});
+  const handleDeleteDownloadedWallpaper = async (item: DownloadedWallpaper) => {
+    if (deletingDownloaded[item.file]) return;
+    setDeletingDownloaded((prev) => ({ ...prev, [item.file]: true }));
+    try {
+      const r = await deleteDownloadedWallpaper(item);
+      if (!r.ok) {
+        toast({
+          title: "删除壁纸失败",
+          description: r.message || "文件可能正被占用，请稍后重试",
+          status: "error",
+          duration: 4500,
+          isClosable: true,
+        });
+      }
+    } finally {
+      setDeletingDownloaded((prev) => {
+        const next = { ...prev };
+        delete next[item.file];
+        return next;
+      });
+    }
+  };
+  // ── 程序名（任务栏 / 托盘显示名）──
+  const [appDisplayNameCurrent, setAppDisplayNameCurrent] = useState("");
+  const [appDisplayNameDraft, setAppDisplayNameDraft] = useState("");
+  const [appDisplayNameSaving, setAppDisplayNameSaving] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const saved = await store.get<string>(APP_DISPLAY_NAME_STORE_KEY);
+        if (cancelled) return;
+        const name = typeof saved === "string" ? saved.trim().slice(0, 40) : "";
+        setAppDisplayNameCurrent(name);
+        setAppDisplayNameDraft(name);
+      } catch {
+        /* 读失败按默认名显示 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const handleSaveAppDisplayName = async (raw: string) => {
+    if (appDisplayNameSaving) return;
+    const value = raw.replace(/\s+/g, " ").trim().slice(0, 40);
+    setAppDisplayNameSaving(true);
+    try {
+      const r = await setAppDisplayName(value);
+      if (!r.ok) {
+        toast({
+          title: "设置程序名失败",
+          description: r.message || "无法应用到任务栏 / 托盘",
+          status: "error",
+          duration: 4000,
+          isClosable: true,
+        });
+        return;
+      }
+      const applied = (r.name || value || "Zeray-CardDock").trim();
+      const isDefault = !value || applied === "Zeray-CardDock";
+      const savedName = isDefault ? "" : applied;
+      setAppDisplayNameCurrent(savedName);
+      setAppDisplayNameDraft(savedName);
+      try {
+        localStorage.setItem(APP_DISPLAY_NAME_STORE_KEY, savedName);
+      } catch {
+        /* 忽略镜像写失败 */
+      }
+      try {
+        if (savedName) await store.set(APP_DISPLAY_NAME_STORE_KEY, savedName);
+        else await store.delete(APP_DISPLAY_NAME_STORE_KEY);
+        await store.save();
+      } catch {
+        /* 已应用到当前窗口，写盘失败下次启动会回到默认名 */
+      }
+      toast({
+        title: isDefault ? "已恢复默认程序名" : "程序名已更新",
+        description: isDefault
+          ? "任务栏与托盘现在显示 Zeray-CardDock"
+          : `任务栏与托盘现在显示：${applied}`,
+        status: "success",
+        duration: 2600,
+        isClosable: true,
+      });
+    } catch (e) {
+      toast({
+        title: "设置程序名失败",
+        description: e instanceof Error ? e.message : String(e),
+        status: "error",
+        duration: 4000,
+        isClosable: true,
+      });
+    } finally {
+      setAppDisplayNameSaving(false);
+    }
+  };
+
+  // ── 自定义程序右键菜单（托盘右键）──
+  const [trayMenuCfg, setTrayMenuCfg] = useTrayMenuConfig();
+  type MenuPickItem = { id: string; name: string; path: string; pageName: string; tabName: string };
+  const [menuPickItems, setMenuPickItems] = useState<MenuPickItem[]>([]);
+  useEffect(() => {
+    void hydrateTrayMenuConfig();
+    let cancelled = false;
+    const refresh = async () => {
+      try {
+        const loaded = await loadLaunchers();
+        if (cancelled) return;
+        const out: MenuPickItem[] = [];
+        for (const p of loaded.data.pages) {
+          for (const t of p.tabs) {
+            for (const it of t.items) {
+              if (!it || !it.id || !it.path) continue;
+              out.push({
+                id: it.id,
+                name: it.name || it.path,
+                path: it.path,
+                pageName: p.name,
+                tabName: t.name,
+              });
+            }
+          }
+        }
+        setMenuPickItems(out);
+      } catch {
+        /* 读失败保持空列表 */
+      }
+    };
+    void refresh();
+    const onChanged = () => void refresh();
+    window.addEventListener("launcher-data-changed", onChanged);
+    window.addEventListener("launcher-data-reload", onChanged);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("launcher-data-changed", onChanged);
+      window.removeEventListener("launcher-data-reload", onChanged);
+    };
+  }, []);
+  const toggleCustomMenuId = (id: string) => {
+    const cur = trayMenuCfg.customItemIds;
+    if (cur.includes(id)) {
+      setTrayMenuCfg({ customItemIds: cur.filter((x) => x !== id) });
+      return;
+    }
+    if (cur.length >= TRAY_MENU_CUSTOM_LIMIT) {
+      toast({
+        title: `最多选 ${TRAY_MENU_CUSTOM_LIMIT} 个`,
+        description: "先取消一个已选的自定义程序入口，再选别的",
+        status: "warning",
+        duration: 2600,
+        isClosable: true,
+      });
+      return;
+    }
+    setTrayMenuCfg({ customItemIds: [...cur, id] });
+  };
+  const customMenuSelectedCount = trayMenuCfg.customItemIds.filter((id) =>
+    menuPickItems.some((it) => it.id === id)
+  ).length;
+
   // 时间变换壁纸：当前实际生效的分组（用于界面标记「使用中」）
   const activeTimeGroup = useMemo(
     () => pickActiveTimeBgGroup(timeBgGroups, timeBgActiveGroupId),
@@ -1075,7 +1424,7 @@ function AppearanceSettings() {
       const msg = r.message || "";
       setWallpaperScanMessage(msg);
       if (r.ok) {
-        const merged = r.items.map((it) => ({ name: it.name, path: it.path }));
+        const merged = r.items.map((it) => ({ name: it.name, path: it.path, size: it.size }));
         setWallpaperEngineItems(merged);
         if (merged.length === 0) {
           toast({
@@ -1468,6 +1817,97 @@ function AppearanceSettings() {
         {t("settings.appearanceSettings.title")}
       </Text>
 
+      {/* ── 灵动岛常驻（外观页最顶部）── */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          灵动岛常驻
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <HStack justify="space-between" spacing={3}>
+            <Box flex={1} minW={0}>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                灵动岛常驻
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                开启后，正在播放音乐时顶部灵动岛常驻：上方滚动显示音乐名，下方左边显示播放到第几秒（已播/总秒数），
+                右边三条杠播放动效；暂停或停止播放后自动收起。
+              </Text>
+            </Box>
+            <ThemeSwitch
+              size="md"
+              flexShrink={0}
+              isChecked={islandMusicResidentEnabled}
+              onChange={() => setIslandMusicResidentEnabled(!islandMusicResidentEnabled)}
+            />
+          </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* ── 全屏（铺满整屏含任务栏）+ 替代任务栏 ── */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          全屏
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm" minW={0}>
+          <VStack spacing={0} align="stretch">
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  启用全屏功能
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  默认关闭（普通最大化只到任务栏之上）。开启后窗口直接铺满整块屏幕（包括任务栏区域）；
+                  全屏时点标题栏的最大化按钮即可退出全屏。每次最大化后灵动岛会提醒可使用全屏，最多提醒 3 次。
+                </Text>
+              </Box>
+              <ThemeSwitch
+                size="md"
+                flexShrink={0}
+                isChecked={fullscreenSettings.enabled}
+                isDisabled={fullscreenBusy}
+                onChange={() => void handleToggleFullscreen()}
+              />
+            </HStack>
+            {fullscreenSettings.enabled && (
+              <>
+                <Divider my={3} borderColor={cardBorder} />
+                <HStack justify="space-between" spacing={3}>
+                  <Box flex={1} minW={0}>
+                    <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                      替代任务栏
+                    </Text>
+                    <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                      全屏时把系统任务栏的底色替换成跟随当前主题（主题色 / 深浅 / 液态玻璃质感）的半透明层；
+                      任务栏上已打开的程序图标（如微信、浏览器）保持原位、照常可点。不勾选时全屏会直接盖住任务栏，看不见任务栏。
+                    </Text>
+                  </Box>
+                  <ThemeSwitch
+                    size="md"
+                    flexShrink={0}
+                    isChecked={fullscreenSettings.replaceTaskbar}
+                    onChange={() => void handleToggleReplaceTaskbar()}
+                  />
+                </HStack>
+              </>
+            )}
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+
       <Box mb={6}>
         <Text
           fontSize="xs"
@@ -1543,10 +1983,11 @@ function AppearanceSettings() {
                 h="28px"
                 px={3}
                 borderRadius="full"
-                bg="rgba(255,255,255,0.10)"
-                color="rgba(238,244,255,0.88)"
-                border="1px solid rgba(255,255,255,0.16)"
-                _hover={{ bg: "rgba(255,255,255,0.20)", color: "#fff" }}
+                bg={cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.10)")}
+                color={labelColor}
+                border="1px solid"
+                borderColor={cardBorder}
+                _hover={{ bg: cmv("rgba(0,0,0,0.10)", "rgba(255,255,255,0.20)"), color: labelColor }}
                 onClick={() => void handlePickAppIcon()}
               >
                 {t("settings.appearanceSettings.appIconChoose", "选择图片")}
@@ -1558,8 +1999,11 @@ function AppearanceSettings() {
                   px={3}
                   borderRadius="full"
                   variant="ghost"
-                  color="rgba(238,244,255,0.62)"
-                  _hover={{ bg: "rgba(255,255,255,0.12)", color: "#fff" }}
+                  color={subLabelColor}
+                  _hover={{
+                    bg: cmv("rgba(0,0,0,0.06)", "rgba(255,255,255,0.12)"),
+                    color: labelColor,
+                  }}
                   onClick={() => void handleResetAppIcon()}
                 >
                   {t("settings.appearanceSettings.appIconReset", "恢复默认")}
@@ -1567,6 +2011,291 @@ function AppearanceSettings() {
               )}
             </HStack>
           </HStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* ── 程序名（任务栏 / 托盘显示名字）── */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          程序名
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm">
+          <VStack spacing={2.5} align="stretch">
+            <Box>
+              <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                自定义程序名
+              </Text>
+              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                任务栏（窗口标题）与托盘图标提示显示的名字；留空保存或点「恢复默认」即显示 Zeray-CardDock。当前：
+                <Text as="span" color={labelColor} fontWeight="semibold">
+                  {appDisplayNameCurrent || "Zeray-CardDock"}
+                </Text>
+              </Text>
+            </Box>
+            <HStack spacing={2}>
+              <Input
+                size="sm"
+                value={appDisplayNameDraft}
+                maxLength={40}
+                onChange={(e) => setAppDisplayNameDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void handleSaveAppDisplayName(appDisplayNameDraft);
+                  }
+                }}
+                placeholder="留空 = 默认 Zeray-CardDock"
+                borderRadius="lg"
+                fontSize="sm"
+                bg={cmv("white", "#1a1a1a")}
+                borderColor={cardBorder}
+              />
+              <LiquidGlassButton
+                size="xs"
+                variant="outline"
+                borderRadius="md"
+                isLoading={appDisplayNameSaving}
+                loadingText="保存中"
+                onClick={() => void handleSaveAppDisplayName(appDisplayNameDraft)}
+                flexShrink={0}
+              >
+                保存
+              </LiquidGlassButton>
+              <LiquidGlassButton
+                size="xs"
+                variant="outline"
+                borderRadius="md"
+                isDisabled={appDisplayNameSaving || (!appDisplayNameCurrent && !appDisplayNameDraft)}
+                onClick={() => {
+                  setAppDisplayNameDraft("");
+                  void handleSaveAppDisplayName("");
+                }}
+                flexShrink={0}
+              >
+                恢复默认
+              </LiquidGlassButton>
+            </HStack>
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* ── 自定义程序右键菜单（托盘图标右键菜单）── */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          自定义程序右键菜单
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm" minW={0}>
+          <VStack spacing={3} align="stretch">
+            <Text fontSize="xs" color={subLabelColor}>
+              右键点击托盘里的程序图标时弹出的菜单。勾选要显示的内容；「打开主界面」「退出」默认必须显示，可改显示名字。
+            </Text>
+
+            {/* 打开主界面（默认必选，可改名） */}
+            <HStack spacing={2.5} align="center">
+              <ThemeSwitch size="sm" isChecked isDisabled flexShrink={0} />
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  打开主界面
+                  <Text as="span" fontSize="10px" color={subLabelColor} fontWeight="normal" ml={1}>
+                    （默认必选）
+                  </Text>
+                </Text>
+              </Box>
+              <Input
+                size="xs"
+                w="136px"
+                maxLength={24}
+                value={trayMenuCfg.openLabel}
+                onChange={(e) => setTrayMenuCfg({ openLabel: e.target.value })}
+                onBlur={(e) => {
+                  const v = e.target.value.replace(/\s+/g, " ").trim();
+                  if (!v) setTrayMenuCfg({ openLabel: "打开主界面" });
+                  else if (v !== e.target.value) setTrayMenuCfg({ openLabel: v });
+                }}
+                borderRadius="md"
+                fontSize="xs"
+                bg={cmv("white", "#1a1a1a")}
+                borderColor={cardBorder}
+                placeholder="打开主界面"
+                flexShrink={0}
+              />
+            </HStack>
+
+            {/* 退出（默认必选，可改名） */}
+            <HStack spacing={2.5} align="center">
+              <ThemeSwitch size="sm" isChecked isDisabled flexShrink={0} />
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  退出
+                  <Text as="span" fontSize="10px" color={subLabelColor} fontWeight="normal" ml={1}>
+                    （默认必选）
+                  </Text>
+                </Text>
+              </Box>
+              <Input
+                size="xs"
+                w="136px"
+                maxLength={24}
+                value={trayMenuCfg.exitLabel}
+                onChange={(e) => setTrayMenuCfg({ exitLabel: e.target.value })}
+                onBlur={(e) => {
+                  const v = e.target.value.replace(/\s+/g, " ").trim();
+                  if (!v) setTrayMenuCfg({ exitLabel: "退出" });
+                  else if (v !== e.target.value) setTrayMenuCfg({ exitLabel: v });
+                }}
+                borderRadius="md"
+                fontSize="xs"
+                bg={cmv("white", "#1a1a1a")}
+                borderColor={cardBorder}
+                placeholder="退出"
+                flexShrink={0}
+              />
+            </HStack>
+
+            <Divider borderColor={cardBorder} />
+
+            {/* 展示收藏内容 */}
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  展示收藏内容
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  只展示收藏的前 {TRAY_MENU_GROUP_LIMIT} 个（按程序列表默认顺序）
+                </Text>
+              </Box>
+              <ThemeSwitch
+                size="md"
+                flexShrink={0}
+                isChecked={trayMenuCfg.showFavorites}
+                onChange={() => setTrayMenuCfg({ showFavorites: !trayMenuCfg.showFavorites })}
+              />
+            </HStack>
+
+            {/* 展示最近使用 */}
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  展示最近使用
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  只展示最近使用的前 {TRAY_MENU_GROUP_LIMIT} 个程序
+                </Text>
+              </Box>
+              <ThemeSwitch
+                size="md"
+                flexShrink={0}
+                isChecked={trayMenuCfg.showRecent}
+                onChange={() => setTrayMenuCfg({ showRecent: !trayMenuCfg.showRecent })}
+              />
+            </HStack>
+
+            {/* 自定义程序入口 */}
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  自定义程序入口
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  从已经添加的程序里最多选 {TRAY_MENU_CUSTOM_LIMIT} 个，右键菜单里点一下直接打开；已选{" "}
+                  {customMenuSelectedCount}/{TRAY_MENU_CUSTOM_LIMIT}
+                </Text>
+              </Box>
+              <ThemeSwitch
+                size="md"
+                flexShrink={0}
+                isChecked={trayMenuCfg.showCustom}
+                onChange={() => setTrayMenuCfg({ showCustom: !trayMenuCfg.showCustom })}
+              />
+            </HStack>
+
+            {trayMenuCfg.showCustom &&
+              (menuPickItems.length === 0 ? (
+                <Text fontSize="xs" color={subLabelColor}>
+                  还没有添加过任何程序卡片：先去首页添加程序，再回来勾选。
+                </Text>
+              ) : (
+                <VStack spacing={1.5} align="stretch" maxH="220px" overflowY="auto" pr={1}>
+                  {menuPickItems.map((it) => {
+                    const selectedIdx = trayMenuCfg.customItemIds.indexOf(it.id);
+                    const checked = selectedIdx >= 0;
+                    const full = !checked && customMenuSelectedCount >= TRAY_MENU_CUSTOM_LIMIT;
+                    return (
+                      <Box
+                        key={it.id}
+                        role="checkbox"
+                        aria-checked={checked}
+                        data-menu-pick-id={it.id}
+                        display="flex"
+                        alignItems="center"
+                        gap={2}
+                        px={2.5}
+                        py={1.5}
+                        borderRadius="md"
+                        border="1px solid"
+                        borderColor={checked ? getActiveColor() : cardBorder}
+                        bg={
+                          checked
+                            ? hexToRgba(getActiveColor(), 0.10)
+                            : cmv("rgba(0,0,0,0.03)", "rgba(255,255,255,0.04)")
+                        }
+                        cursor={full ? "not-allowed" : "pointer"}
+                        opacity={full ? 0.5 : 1}
+                        transition="all 0.18s ease"
+                        _hover={full ? undefined : { borderColor: getActiveColor() }}
+                        onClick={() => {
+                          if (full) return;
+                          toggleCustomMenuId(it.id);
+                        }}
+                      >
+                        <Box
+                          w="16px"
+                          h="16px"
+                          borderRadius="4px"
+                          border="2px solid"
+                          borderColor={checked ? getActiveColor() : subLabelColor}
+                          bg={checked ? getActiveColor() : "transparent"}
+                          display="flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          flexShrink={0}
+                          transition="all 0.18s ease"
+                        >
+                          {checked && <LuCheck size={11} color="var(--z-on-accent)" />}
+                        </Box>
+                        <Box flex={1} minW={0}>
+                          <Text fontSize="xs" color={labelColor} fontWeight="medium" noOfLines={1}>
+                            {it.name}
+                          </Text>
+                          <Text fontSize="10px" color={subLabelColor} noOfLines={1}>
+                            {it.pageName} / {it.tabName} · {it.path}
+                          </Text>
+                        </Box>
+                        {checked && (
+                          <Text fontSize="10px" color={getActiveColor()} fontWeight="bold" flexShrink={0}>
+                            #{selectedIdx + 1}
+                          </Text>
+                        )}
+                      </Box>
+                    );
+                  })}
+                </VStack>
+              ))}
+          </VStack>
         </LiquidGlassCard>
       </Box>
 
@@ -2811,7 +3540,7 @@ function AppearanceSettings() {
 
                     <Text fontSize="xs" color={subLabelColor} mt={3}>
                       已扫描到 {wallpaperEngineItems.length} 个视频壁纸；点击卡片设为当前背景（会停用自动轮播），
-                      鼠标悬停可预览。
+                      鼠标悬停可预览；把鼠标移到卡片上，点右上角下载小按钮可下载到程序内部（已下载的在最下方胶囊里管理）。
                     </Text>
                     <HStack
                       spacing={2}
@@ -2826,11 +3555,28 @@ function AppearanceSettings() {
                     >
                       {wallpaperEngineItems.map((item, index) => {
                         const isActive =
-                          backgroundMode === "wallpaper" && index === activeWallpaperEngineIndex;
+                          backgroundMode === "wallpaper" &&
+                          !wallpaperUsesDownloaded &&
+                          index === activeWallpaperEngineIndex;
                         const url = workshopWallpaperUrl(item.path);
+                        const task = wallpaperDownloads[item.path];
+                        const downloadedItem = downloadedBySource.get(item.path.toLowerCase());
+                        const isDownloaded = !!downloadedItem || (task?.state === "done" && !!task.file);
+                        const isDownloading = !isDownloaded && task?.state === "downloading";
+                        const isFailed = !isDownloaded && task?.state === "error";
+                        const dlTitle = isDownloaded
+                          ? "已下载到程序内部（在下方「已下载的工坊壁纸」里管理）"
+                          : isDownloading
+                            ? task?.stage === "converting"
+                              ? "正在转码为 H.264… 点击取消下载"
+                              : `正在下载 ${Math.round(task?.percent ?? 0)}%… 点击取消下载`
+                            : isFailed
+                              ? `下载失败：${task?.message || "未知错误"}（点击重试）`
+                              : "下载到程序内部（wallpapers/）";
                         return (
                           <Box
                             key={item.path}
+                            role="group"
                             position="relative"
                             w="160px"
                             h="90px"
@@ -2845,27 +3591,7 @@ function AppearanceSettings() {
                             _hover={{ borderColor: activeSlotBorder, transform: "scale(1.02)" }}
                             title={item.name}
                           >
-                            {url && (
-                              <video
-                                src={url}
-                                style={{
-                                  width: "100%",
-                                  height: "100%",
-                                  objectFit: "cover",
-                                  display: "block",
-                                }}
-                                muted
-                                loop
-                                playsInline
-                                preload="metadata"
-                                onMouseEnter={(e) => {
-                                  void e.currentTarget.play().catch(() => {});
-                                }}
-                                onMouseLeave={(e) => {
-                                  e.currentTarget.pause();
-                                }}
-                              />
-                            )}
+                            <WallpaperThumb thumbPath={item.path} videoUrl={url} />
                             <Box
                               position="absolute"
                               bottom={0}
@@ -2884,21 +3610,247 @@ function AppearanceSettings() {
                               <Box
                                 position="absolute"
                                 top={1}
-                                right={1}
+                                left={1}
                                 bg="blue.500"
                                 borderRadius="full"
                                 px={1.5}
                                 py={0.5}
+                                pointerEvents="none"
                               >
                                 <LuCheck size={10} color="white" />
                               </Box>
                             )}
+                            {/* 下载小按钮：只在鼠标移到卡片上时出现（下载中 / 失败态常显，方便看进度与重试） */}
+                            <Box
+                              position="absolute"
+                              top={1}
+                              right={1}
+                              role="button"
+                              aria-label={dlTitle}
+                              title={dlTitle}
+                              minW="22px"
+                              h="22px"
+                              px={isDownloading ? "5px" : 0}
+                              display="flex"
+                              alignItems="center"
+                              justifyContent="center"
+                              borderRadius="full"
+                              bg={
+                                isFailed
+                                  ? "rgba(180,90,10,0.86)"
+                                  : isDownloaded
+                                    ? "rgba(22,120,70,0.86)"
+                                    : "rgba(0,0,0,0.64)"
+                              }
+                              color="white"
+                              fontSize="8.5px"
+                              fontWeight="bold"
+                              style={{ fontVariantNumeric: "tabular-nums" }}
+                              lineHeight={1}
+                              opacity={isDownloading || isFailed ? 1 : 0}
+                              transition="opacity 0.18s ease, transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.18s ease"
+                              _groupHover={{ opacity: 1 }}
+                              _hover={{ transform: "scale(1.12)", bg: "rgba(0,0,0,0.82)" }}
+                              _active={{ transform: "scale(0.9)" }}
+                              cursor={isDownloaded ? "default" : "pointer"}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (isDownloaded) return;
+                                if (isDownloading) {
+                                  void cancelWallpaperDownloadTask(item.path);
+                                  return;
+                                }
+                                void beginWallpaperDownload({
+                                  name: item.name,
+                                  path: item.path,
+                                  size: item.size,
+                                });
+                              }}
+                            >
+                              {isDownloading ? (
+                                task?.stage === "converting" ? "转…" : `${Math.round(task?.percent ?? 0)}%`
+                              ) : isDownloaded ? (
+                                <LuCheck size={11} color="white" />
+                              ) : isFailed ? (
+                                <LuRotateCcw size={11} color="white" />
+                              ) : (
+                                <LuDownload size={12} color="white" />
+                              )}
+                            </Box>
                           </Box>
                         );
                       })}
                     </HStack>
                   </>
                 )}
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* ── 已下载的工坊壁纸（新胶囊，紧接在上方「本机 Wallpaper Engine 壁纸」下面）── */}
+      <Box mb={6}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          已下载的工坊壁纸
+        </Text>
+        <LiquidGlassCard px={4} py={3} boxShadow="sm" minW={0}>
+          <VStack spacing={0} align="stretch" minW={0} w="full">
+            <HStack justify="space-between" spacing={3}>
+              <Box flex={1} minW={0}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  启用本机 wallpaper 壁纸
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5}>
+                  勾选后直接播放已下载到程序里的工坊壁纸：会自动联动勾选上方的「启用本机 Wallpaper Engine 壁纸」，
+                  上方「启用自定义背景」按互斥规则自动停止（并记住上次自定义模式）；轮换沿用上方的「自动轮播」与「轮换规则（顺序 / 随机）」
+                </Text>
+              </Box>
+              <ThemeSwitch
+                size="md"
+                flexShrink={0}
+                isChecked={downloadedWallpaperEnabled}
+                isDisabled={downloadedWallpapers.length === 0}
+                opacity={downloadedWallpapers.length === 0 ? 0.35 : 1}
+                filter={downloadedWallpapers.length === 0 ? "grayscale(1)" : undefined}
+                title={
+                  downloadedWallpapers.length === 0
+                    ? "还没有已下载的壁纸：把鼠标移到上方工坊壁纸卡片上，点右上角下载按钮"
+                    : "勾选后直接播放已下载的工坊壁纸"
+                }
+                onChange={() => {
+                  if (downloadedWallpapers.length === 0) {
+                    toast({
+                      title: "还没有已下载的壁纸",
+                      description: "把鼠标移到上方工坊壁纸卡片上，点右上角下载小按钮即可下载到程序内部",
+                      status: "warning",
+                      duration: 3200,
+                      isClosable: true,
+                    });
+                    return;
+                  }
+                  setDownloadedWallpaperEnabled(!downloadedWallpaperEnabled);
+                }}
+              />
+            </HStack>
+
+            {downloadedWallpapers.length === 0 ? (
+              <Text fontSize="xs" color={subLabelColor} mt={3}>
+                还没有已下载的壁纸。把鼠标移到上方「本机 Wallpaper Engine 壁纸」的卡片上，
+                点右上角的下载小按钮，就能把工坊壁纸复制进程序目录 wallpapers/（之后不依赖 Steam 原文件，重启 / 换机器仍在）。
+              </Text>
+            ) : (
+              <>
+                <Divider my={3} borderColor={cardBorder} />
+                <Text fontSize="xs" color={subLabelColor}>
+                  已下载 {downloadedWallpapers.length} 张；点击卡片设为当前背景（会停用自动轮播），
+                  鼠标悬停可预览，点卡片右上角 × 即删除（同时删掉程序里的文件）
+                </Text>
+                <HStack
+                  spacing={2}
+                  mt={2}
+                  pb={1}
+                  align="flex-start"
+                  w="full"
+                  maxW="full"
+                  minW={0}
+                  overflowX="auto"
+                  overflowY="hidden"
+                >
+                  {downloadedWallpapers.map((item, index) => {
+                    const isActive = wallpaperUsesDownloaded && index === activeDownloadedIndex;
+                    const url = downloadedWallpaperUrl(item.file);
+                    const deleting = !!deletingDownloaded[item.file];
+                    return (
+                      <Box
+                        key={item.file}
+                        role="group"
+                        position="relative"
+                        w="160px"
+                        h="90px"
+                        flexShrink={0}
+                        borderRadius="lg"
+                        overflow="hidden"
+                        border="2px solid"
+                        borderColor={isActive ? activeSlotBorder : cardBorder}
+                        cursor="pointer"
+                        opacity={deleting ? 0.55 : 1}
+                        onClick={() => {
+                          if (!deleting) setActiveDownloadedIndex(index);
+                        }}
+                        transition="all 0.2s"
+                        _hover={{ borderColor: activeSlotBorder, transform: "scale(1.02)" }}
+                        title={item.name}
+                      >
+                        <WallpaperThumb thumbPath={`wallpapers/${item.file}`} videoUrl={url} />
+                        <Box
+                          position="absolute"
+                          bottom={0}
+                          left={0}
+                          right={0}
+                          px={1.5}
+                          py={1}
+                          bg="rgba(0,0,0,0.55)"
+                          pointerEvents="none"
+                        >
+                          <Text fontSize="10px" color="white" noOfLines={1}>
+                            {item.name}
+                          </Text>
+                        </Box>
+                        {isActive && (
+                          <Box
+                            position="absolute"
+                            top={1}
+                            left={1}
+                            bg="blue.500"
+                            borderRadius="full"
+                            px={1.5}
+                            py={0.5}
+                            pointerEvents="none"
+                          >
+                            <LuCheck size={10} color="white" />
+                          </Box>
+                        )}
+                        {/* 删除框：壁纸右上角，点击即删（正在播放的会先切走再删，失败自动回滚） */}
+                        <Box
+                          position="absolute"
+                          top={1}
+                          right={1}
+                          role="button"
+                          aria-label="删除已下载壁纸"
+                          title={deleting ? "正在删除…" : "删除（同时删掉程序里的文件）"}
+                          w="22px"
+                          h="22px"
+                          display="flex"
+                          alignItems="center"
+                          justifyContent="center"
+                          borderRadius="6px"
+                          bg="rgba(0,0,0,0.62)"
+                          color="white"
+                          border="1px solid rgba(255,255,255,0.28)"
+                          cursor={deleting ? "wait" : "pointer"}
+                          transition="all 0.18s ease"
+                          opacity={deleting ? 0.6 : 1}
+                          _hover={{ bg: "rgba(220,60,60,0.92)", borderColor: "rgba(255,255,255,0.55)" }}
+                          _active={{ transform: "scale(0.9)" }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteDownloadedWallpaper(item);
+                          }}
+                        >
+                          <LuX size={12} color="white" />
+                        </Box>
+                      </Box>
+                    );
+                  })}
+                </HStack>
+              </>
+            )}
           </VStack>
         </LiquidGlassCard>
       </Box>
@@ -3510,6 +4462,13 @@ function AudioSettings() {
   );
 }
 
+/** 关于页「项目作者」彩蛋文案（纯文本；三处触发共用同一个弹窗组件） */
+const AUTHOR_EGG_TEXT_RAPID = "别点啦 没东西 有这时间不如点个star!(︺︹︺)";
+const AUTHOR_EGG_TEXT_999 =
+  "哇，恭喜你，竟然点击了999次，不管你是改了源代码，还是真的点了999次，都证明你非常有毅力Ciallo～(∠・ω< )⌒☆（接下来真的啥都没了，不要点了）";
+const AUTHOR_EGG_TEXT_9999 =
+  "牛逼，还真点了这么多次，说实话，我也没想到这个能写点啥，反正... ...你很有毅力就对了";
+
 function AboutSettings() {
   const { t } = useTranslation();
   const { getActiveColor } = useThemeColor();
@@ -3518,7 +4477,8 @@ function AboutSettings() {
   const labelColor = useColorModeValue("gray.700", "#ffffff");
   const subLabelColor = useColorModeValue("gray.500", "#ffffff");
   const inputBg = useColorModeValue("white", "whiteAlpha.200");
-  const linkColor = "#3B82F6";
+  // 链接色跟随深浅主题（以前固定 #3B82F6，深色背景上对比度偏低）
+  const linkColor = useColorModeValue("#2563EB", "#60A5FA");
   const [versionExpanded, setVersionExpanded] = useState(false);
 
   // 应用名称（与标题栏共用同一个存储键）
@@ -3637,6 +4597,102 @@ function AboutSettings() {
         isClosable: true,
       });
     }
+  };
+
+  /* ── 关于页「项目作者」小彩蛋 ─────────────────────────────────────────
+   * 每次点击累计 +1（持久化到设置.json 的 about-author-egg-clicks，重启/手改源码都接着算）：
+   *   · 10 秒内点满 15 次        → 弹一次「别点啦 没东西…」
+   *   · 累计跨过 999             → 弹「哇，恭喜你，竟然点击了999次…」
+   *   · 累计跨过 9999            → 弹「牛逼，还真点了这么多次…」
+   * 优先级 9999 > 999 > 10 秒 15 次；每次点击只弹一个；累计到 9999 之后不再弹 15 次提醒。
+   */
+  const [eggDialogText, setEggDialogText] = useState<string | null>(null);
+  const authorClicksRef = useRef(0);
+  const authorClickStampsRef = useRef<number[]>([]);
+  const authorClickPersistTimerRef = useRef<number | null>(null);
+  /** 「10 秒内 15 次」彩蛋是否已经弹过（只触发一次，持久化，重启也不再弹） */
+  const authorRapidShownRef = useRef(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const [saved, rapidShown] = await Promise.all([
+          store.get<number>("about-author-egg-clicks"),
+          store.get<boolean>("about-author-egg-rapid-shown"),
+        ]);
+        if (cancelled) return;
+        if (typeof saved === "number" && Number.isFinite(saved) && saved > 0) {
+          authorClicksRef.current = Math.round(saved);
+        }
+        if (rapidShown === true) authorRapidShownRef.current = true;
+      } catch {
+        /* 读取失败从 0 开始 */
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const persistAuthorClicksDebounced = () => {
+    if (authorClickPersistTimerRef.current !== null) {
+      window.clearTimeout(authorClickPersistTimerRef.current);
+    }
+    authorClickPersistTimerRef.current = window.setTimeout(() => {
+      authorClickPersistTimerRef.current = null;
+      void store
+        .set("about-author-egg-clicks", authorClicksRef.current)
+        .then(() => store.save())
+        .catch(() => {});
+    }, 350);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (authorClickPersistTimerRef.current !== null) {
+        window.clearTimeout(authorClickPersistTimerRef.current);
+        authorClickPersistTimerRef.current = null;
+        void store
+          .set("about-author-egg-clicks", authorClicksRef.current)
+          .then(() => store.save())
+          .catch(() => {});
+      }
+    };
+  }, []);
+
+  const handleAuthorClick = () => {
+    const now = Date.now();
+    const prev = authorClicksRef.current;
+    const next = prev + 1;
+    authorClicksRef.current = next;
+
+    // 10 秒滑动窗口
+    const stamps = authorClickStampsRef.current.filter((ts) => now - ts < 10000);
+    stamps.push(now);
+    let rapidTriggered = false;
+    if (stamps.length >= 15) {
+      rapidTriggered = true;
+      stamps.length = 0; // 弹过之后重新计数下一轮
+    }
+    authorClickStampsRef.current = stamps;
+    persistAuthorClicksDebounced();
+
+    let text: string | null = null;
+    if (prev < 9999 && next >= 9999) {
+      text = AUTHOR_EGG_TEXT_9999;
+    } else if (prev < 999 && next >= 999) {
+      text = AUTHOR_EGG_TEXT_999;
+    } else if (rapidTriggered && next < 9999 && !authorRapidShownRef.current) {
+      // 10 秒内 15 次只触发一次（整段彩蛋总共只弹 3 次：极速 / 999 / 9999）
+      authorRapidShownRef.current = true;
+      text = AUTHOR_EGG_TEXT_RAPID;
+      void store
+        .set("about-author-egg-rapid-shown", true)
+        .then(() => store.save())
+        .catch(() => {});
+    }
+    if (text) setEggDialogText(text);
   };
 
   const curRelease = currentRelease();
@@ -3799,13 +4855,32 @@ function AboutSettings() {
           界面基于 NexBox（GPL-3.0）移植
         </Text>
 
-        {/* 项目作者 / 项目链接 */}
-        <VStack spacing={1} mt={4} align="center">
-          <Text fontSize="12px" color={labelColor} data-about-author="1">
-            项目作者：<Text as="span" fontWeight="semibold">{APP_AUTHOR}</Text>
-          </Text>
+        {/* 项目作者（上移一点并整体加大，点它有小彩蛋）/ 项目链接 */}
+        <VStack spacing={1} mt={2} align="center">
+          <Box
+            as="button"
+            type="button"
+            aria-label="项目作者：Zeray"
+            data-about-author="1"
+            onClick={handleAuthorClick}
+            px={3}
+            py={0.5}
+            border="none"
+            bg="transparent"
+            borderRadius="full"
+            cursor="pointer"
+            userSelect="none"
+            lineHeight={1.3}
+            transition="transform 0.18s cubic-bezier(0.34, 1.56, 0.64, 1), background 0.2s ease"
+            _hover={{ background: "var(--z-field-bg-hover)" }}
+            _active={{ transform: "scale(0.94)" }}
+          >
+            <Text fontSize="15px" color={labelColor} fontWeight="medium" display="inline">
+              项目作者：<Text as="span" fontSize="18px" fontWeight="bold" color={labelColor}>{APP_AUTHOR}</Text>
+            </Text>
+          </Box>
           <HStack spacing={1} justify="center" align="center">
-            <Text fontSize="12px" color={subLabelColor}>
+            <Text fontSize="13px" color={subLabelColor}>
               项目链接:
             </Text>
             <a
@@ -3816,7 +4891,7 @@ function AboutSettings() {
               }}
               style={{
                 color: linkColor,
-                fontSize: "12px",
+                fontSize: "13px",
                 fontWeight: 500,
                 textDecoration: "underline",
                 textUnderlineOffset: "2px",
@@ -3915,6 +4990,13 @@ function AboutSettings() {
           )}
         </Box>
       </LiquidGlassCard>
+
+      {/* 项目作者小彩蛋弹窗（纯文本 + 知道啦 / 就点） */}
+      <AuthorEggDialog
+        isOpen={eggDialogText !== null}
+        text={eggDialogText ?? ""}
+        onClose={() => setEggDialogText(null)}
+      />
     </Box>
   );
 }
@@ -3924,7 +5006,16 @@ export default function SettingsPage() {
   const [searchParams] = useSearchParams();
   const { t } = useTranslation();
   const { jellyBounceEnabled } = useBackground();
+  const lazyFallbackColor = useColorModeValue("gray.500", "whiteAlpha.700");
   const isFirstRender = useRef(true);
+  // 优化项「分页按需加载」默认关闭：关闭时进入设置页就把三个分页全部预取，切换无等待（等同优化前）
+  const [lazyPagesEnabled] = useOptimizationFlag("optimization-lazy-pages");
+  useEffect(() => {
+    if (lazyPagesEnabled) return;
+    void import("@/pages/AdvancedPage");
+    void import("@/pages/BatchPage");
+    void import("@/pages/OptimizationPage");
+  }, [lazyPagesEnabled]);
 
   // 支持通过 URL ?section=xxx 定位子菜单（如托盘"检查更新"导航到 /settings?section=about）
   useEffect(() => {
@@ -3985,8 +5076,11 @@ export default function SettingsPage() {
         <div key={activeItem} style={{ position: 'relative', zIndex: 1 }}>
           {activeItem === "general" && <GeneralSettings />}
           {activeItem === "appearance" && <AppearanceSettings />}
-          {activeItem === "advanced" && <AdvancedPage />}
-          {activeItem === "batch" && <BatchPage />}
+          <Suspense fallback={<Box py={10} textAlign="center" fontSize="sm" color={lazyFallbackColor}>加载中…</Box>}>
+            {activeItem === "advanced" && <AdvancedPage />}
+            {activeItem === "optimization" && <OptimizationPage />}
+            {activeItem === "batch" && <BatchPage />}
+          </Suspense>
           {activeItem === "audio" && <AudioSettings />}
           {activeItem === "about" && <AboutSettings />}
         </div>

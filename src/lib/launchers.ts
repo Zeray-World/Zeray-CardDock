@@ -1363,7 +1363,18 @@ export function pushRecent(item: LauncherItem): RecentEntry[] {
   } catch {
     /* 配额满就不记，不影响启动 */
   }
+  notifyRecentChanged();
   return next;
+}
+
+/** 广播「最近使用变了」：托盘右键菜单同步器据此重推「最近使用」前 3 条 */
+export const LAUNCHER_RECENT_CHANGED = "launcher-recent-changed";
+function notifyRecentChanged(): void {
+  try {
+    window.dispatchEvent(new CustomEvent(LAUNCHER_RECENT_CHANGED));
+  } catch {
+    /* 非浏览器环境忽略 */
+  }
 }
 
 /**
@@ -1385,6 +1396,7 @@ export function removeRecentByIds(ids: Iterable<string>): RecentEntry[] {
   } catch {
     /* 配额满就只改内存 */
   }
+  notifyRecentChanged();
   return next;
 }
 

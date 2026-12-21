@@ -371,6 +371,196 @@ def _resolve_workshop_wallpaper_file(raw: str) -> Path | None:
     return None
 
 
+# ---- 已下载工坊壁纸（复制进程序内部的 wallpapers/ 目录）----------------------
+# 下载 = 把工坊视频壁纸**复制**到程序根 wallpapers/。复制完成后不再依赖 Steam 工坊
+# 原文件（取消订阅 / 卸载 Wallpaper Engine 也能继续播放）。
+# 设置里只存**相对文件名**（同 audio/ 的做法），整个程序文件夹拷到别的机器、
+# 改名、搬盘后都还能找到文件。
+class _WallpaperDownloadCancelled(Exception):
+    """用户取消下载：在复制进度回调里抛出，由 _copy_atomic 的 finally 清理 .part。"""
+
+
+def _user_wallpapers_dir() -> Path:
+    """已下载工坊壁纸目录：项目根下的 wallpapers/。"""
+    d = APP_DIR / "wallpapers"
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    return d
+
+
+def _resolve_downloaded_wallpaper_file(file_name: str) -> Path | None:
+    """校验并解析 wallpapers/ 内的壁纸文件（只接受纯文件名，防目录穿越）。"""
+    if not isinstance(file_name, str) or not file_name.strip():
+        return None
+    if "/" in file_name or "\\" in file_name or ".." in file_name:
+        return None
+    try:
+        root = _user_wallpapers_dir().resolve()
+        target = (root / file_name).resolve()
+    except (OSError, ValueError):
+        return None
+    if target.parent != root or not target.is_file():
+        return None
+    if target.suffix.lower() not in _WORKSHOP_VIDEO_EXTS:
+        return None
+    return target
+
+
+def _gpu_acceleration_enabled_from_settings() -> bool:
+    """读 设置.json 的 gpu-acceleration-enabled（默认 False = 保持禁用 GPU 的稳定模式）。"""
+    try:
+        text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+        data = json.loads(text) if text and text.strip() else {}
+        return isinstance(data, dict) and data.get("gpu-acceleration-enabled") is True
+    except Exception:
+        return False
+
+
+def _cleanup_wallpaper_partials() -> None:
+    """清理上次下载中断（程序被杀 / 断电）残留的 .part / .conv.tmp.mp4 半成品。"""
+    try:
+        root = _user_wallpapers_dir()
+        entries = list(root.iterdir())
+    except OSError:
+        return
+    removed = 0
+    for f in entries:
+        try:
+            if not f.is_file():
+                continue
+            lower = f.name.lower()
+            if lower.endswith(".part") or ".conv.tmp.mp4" in lower:
+                f.unlink()
+                removed += 1
+        except OSError:
+            continue
+    if removed:
+        log(f"[工坊壁纸] 已清理 {removed} 个上次下载中断残留的半成品文件")
+
+
+# ---- 优化：背景视频压缩（1080P 上限 + 指定帧率，ffmpeg 重编码）----------------
+_VIDEO_COMPRESS_FPS_OPTIONS = (15, 30, 45, 60)
+_VIDEO_COMPRESS_TEMP_PREFIX = ".zopt_"
+
+
+def _find_ffprobe() -> str:
+    """找 ffprobe（优先和 ffmpeg 同目录）；没有返回空串（扫描仍可用，只是不显示分辨率/帧率）。"""
+    ffmpeg = _find_ffmpeg()
+    if ffmpeg:
+        cand = Path(ffmpeg).with_name("ffprobe.exe" if os.name == "nt" else "ffprobe")
+        if cand.is_file():
+            return str(cand)
+    return _first_on_path(["ffprobe", "ffprobe.exe"])
+
+
+def _cleanup_video_compress_temps() -> None:
+    """启动清理上次压缩中断残留的临时文件（backgrounds/ 与 wallpapers/ 下的 .zopt_*.mp4）。"""
+    removed = 0
+    for base in (APP_DIR / "backgrounds", APP_DIR / "wallpapers"):
+        try:
+            entries = list(base.iterdir()) if base.is_dir() else []
+        except OSError:
+            continue
+        for f in entries:
+            try:
+                if f.is_file() and f.name.startswith(_VIDEO_COMPRESS_TEMP_PREFIX) and f.name.lower().endswith(".mp4"):
+                    f.unlink()
+                    removed += 1
+            except OSError:
+                continue
+    if removed:
+        log(f"[视频压缩] 已清理 {removed} 个上次中断残留的临时文件")
+
+
+def _resolve_background_video_for_compress(raw) -> Path | None:
+    """校验目标是否为程序 backgrounds/ 目录内可直接压缩的视频文件（只允许 backgrounds/ 直接子文件）。"""
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    p = _resolve_app_path(raw.strip())
+    if p is None or not p.is_file():
+        return None
+    try:
+        root = _user_backgrounds_dir().resolve()
+        rp = p.resolve()
+    except (OSError, ValueError):
+        return None
+    if rp.parent != root or rp.suffix.lower() not in _WORKSHOP_VIDEO_EXTS:
+        return None
+    return rp
+
+
+def _collect_video_compress_candidates() -> list[dict]:
+    """扫描程序内可压缩视频：动态背景视频 / 时间变换视频 / 已下载工坊壁纸副本。"""
+    settings: dict = {}
+    try:
+        text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+        data = json.loads(text) if text and text.strip() else {}
+        if isinstance(data, dict):
+            settings = data
+    except Exception:
+        settings = {}
+    out: list[dict] = []
+    seen: set[str] = set()
+
+    def add_background(raw) -> None:
+        p = _resolve_background_video_for_compress(raw)
+        if p is None:
+            return
+        key = os.path.normcase(str(p))
+        if key in seen:
+            return
+        seen.add(key)
+        out.append(
+            {
+                "kind": "background",
+                "target": str(p),
+                "name": p.name,
+                "playingKey": str(p),
+                "sourcePath": str(p),
+            }
+        )
+
+    dv = settings.get("dynamic-bg-videos")
+    if isinstance(dv, list):
+        for v in dv:
+            add_background(v)
+    elif isinstance(settings.get("dynamic-bg-video"), str):
+        add_background(settings.get("dynamic-bg-video"))
+    tg = settings.get("time-bg-groups")
+    if isinstance(tg, list):
+        for g in tg:
+            if isinstance(g, dict) and isinstance(g.get("videos"), dict):
+                for v in g["videos"].values():
+                    add_background(v)
+    dls = settings.get("wallpaper-downloaded-items")
+    if isinstance(dls, list):
+        for it in dls:
+            if not isinstance(it, dict):
+                continue
+            file_name = it.get("file")
+            p = _resolve_downloaded_wallpaper_file(file_name if isinstance(file_name, str) else "")
+            if p is None:
+                continue
+            key = os.path.normcase(str(p))
+            if key in seen:
+                continue
+            seen.add(key)
+            nm = it.get("name")
+            name = nm.strip() if isinstance(nm, str) and nm.strip() else p.name
+            out.append(
+                {
+                    "kind": "wallpaper",
+                    "target": p.name,
+                    "name": name,
+                    "playingKey": f"wpdl://{p.name}",
+                    "sourcePath": str(p),
+                }
+            )
+    return out
+
+
 def _user_audio_dir() -> Path:
     """候选音乐存放目录：**项目根下的 audio/**（随程序文件夹一起拷贝即可换电脑）。
 
@@ -1919,6 +2109,17 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
             self._bg_serve_path = str(target)
             return False
 
+        # ── /user-wallpapers/* 映射到项目根 wallpapers/（已下载进程序的工坊壁纸）──
+        # 与 /user-backgrounds、/user-audio 同理：单独前缀，防目录穿越，支持 Range。
+        if path.startswith("/user-wallpapers/"):
+            rel = path[len("/user-wallpapers/") :]
+            target = _resolve_downloaded_wallpaper_file(rel)
+            if target is None:
+                self.send_error(404)
+                return True
+            self._bg_serve_path = str(target)
+            return False
+
         # ── /user-backgrounds/* 映射到程序数据目录里的用户上传背景 ──
         # ⚠️ 前缀必须和 public/backgrounds 区分开！
         # 预设壁纸的 URL 是 `/backgrounds/preset1.webp`（来自 dist/backgrounds/），
@@ -2462,6 +2663,26 @@ class Api:
         self._hotkey_thread_id: int | None = None
         self._hotkey_combos: list[str] = []
         self._hotkey_results: list[dict] = []
+        # 已下载工坊壁纸：后台下载任务表（job_id → 状态/进度），前端轮询进度
+        self._wallpaper_jobs: dict[str, dict] = {}
+        self._wallpaper_jobs_lock = threading.Lock()
+        # 优化：视频压缩任务表（同一时间只跑一个 ffmpeg 任务）+ 探测缓存
+        self._compress_jobs: dict[str, dict] = {}
+        self._compress_lock = threading.Lock()
+        self._compress_active_job: str = ""
+        self._video_probe_cache: dict = {}
+        # 程序名（任务栏 / 托盘显示）：空 = 用默认 APP_TITLE
+        self._app_display_name: str = ""
+        # 托盘右键菜单配置（前端推送的已解析条目：打开/退出文案 + 收藏/最近/自定义入口各前 3 条）
+        self._tray_menu_config: dict | None = None
+        # 全屏（铺满整屏含任务栏）/ 主题化任务栏覆盖层
+        self._fullscreen: bool = False
+        self._fullscreen_replace_taskbar: bool = False
+        self._fullscreen_prev_rect: tuple[int, int, int, int] | None = None
+        self._fullscreen_prev_style: int | None = None
+        self._fullscreen_prev_maximized: bool = False
+        self._fullscreen_overlay = None
+        self._fullscreen_overlay_timer = None
 
     # ---- 设置 / 程序列表持久化：存到项目根目录，不进 localStorage ----------------
     # 为什么要放在根目录：
@@ -3538,6 +3759,611 @@ class Api:
             kept.append({"name": clean_name, "path": str(target)})
         return {"ok": True, "items": kept}
 
+    # ---- 已下载工坊壁纸：下载任务 / 进度 / 取消 / 删除 / 校验 ----------
+    def _prune_wallpaper_jobs_locked(self) -> None:
+        """只保留最近 30 个已结束任务，避免长时间运行后任务表无限增长。"""
+        finished = [
+            jid
+            for jid, j in self._wallpaper_jobs.items()
+            if j.get("state") in ("done", "error", "cancelled")
+        ]
+        if len(finished) <= 30:
+            return
+        finished.sort(key=lambda jid: self._wallpaper_jobs[jid].get("created", 0))
+        for jid in finished[: len(finished) - 30]:
+            self._wallpaper_jobs.pop(jid, None)
+
+    def start_wallpaper_download(self, source: str = "", name: str = "") -> dict:
+        """把工坊视频壁纸复制进程序 wallpapers/（后台线程任务，前端轮询进度）。
+
+        返回 {"ok", "job_id", "file", "name", "size", "reused", "message", "code"?}：
+          · 源不在工坊目录 / 已消失 → ok=False / code="invalid_source"
+          · 同一源已经下载过（内容哈希同名）→ reused=True 直接成功，不再复制
+          · HEVC 且没装 ffmpeg 可转 → ok=False / code="unsupported_codec"
+        """
+        src = _resolve_workshop_wallpaper_file(source)
+        if src is None:
+            return {
+                "ok": False,
+                "code": "invalid_source",
+                "job_id": "",
+                "file": "",
+                "name": "",
+                "size": 0,
+                "reused": False,
+                "message": "源壁纸不存在或不在 Wallpaper Engine 工坊目录里（可能已取消订阅）",
+            }
+        display_name = name.strip() if isinstance(name, str) and name.strip() else src.stem
+        try:
+            dst_dir = _user_wallpapers_dir()
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            stat = src.stat()
+            import hashlib as _hashlib
+            import re as _re
+
+            digest = _hashlib.sha1(
+                f"{src.resolve()}-{stat.st_size}-{stat.st_mtime_ns}".encode()
+            ).hexdigest()[:10]
+            ascii_stem = _re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:40] or "wallpaper"
+            suffix = src.suffix.lower()
+            if suffix not in _WORKSHOP_VIDEO_EXTS:
+                suffix = ".mp4"
+            dst = dst_dir / f"{ascii_stem}_{digest}{suffix}"
+            converted = False
+            if suffix == ".mp4":
+                codec = _mp4_video_codec(src)
+                if codec in _MP4_VIDEO_CODECS_UNSUPPORTED:
+                    if not _find_ffmpeg():
+                        return {
+                            "ok": False,
+                            "code": "unsupported_codec",
+                            "job_id": "",
+                            "file": "",
+                            "name": display_name,
+                            "size": 0,
+                            "reused": False,
+                            "message": (
+                                "这个壁纸是 HEVC（H.265）编码，Windows 自带的 WebView 无法解码播放。"
+                                "请安装 ffmpeg 后重试，或换一个 H.264 编码的壁纸。"
+                            ),
+                        }
+                    dst = dst_dir / f"{ascii_stem}_{digest}_h264.mp4"
+                    converted = True
+            # 已经下载过（同内容哈希同名且文件存在）：直接复用
+            if dst.is_file():
+                try:
+                    return {
+                        "ok": True,
+                        "job_id": "",
+                        "file": dst.name,
+                        "name": display_name,
+                        "size": dst.stat().st_size,
+                        "reused": True,
+                        "message": "",
+                    }
+                except OSError:
+                    pass
+
+            job_id = f"wpdl-{int(time.time() * 1000)}-{os.urandom(3).hex()}"
+            job: dict = {
+                "job_id": job_id,
+                "state": "copying",
+                "stage": "copying",
+                "percent": 0.0,
+                "bytes": 0,
+                "total": int(stat.st_size),
+                "file": dst.name,
+                "name": display_name,
+                "source": str(src),
+                "size": int(stat.st_size),
+                "message": "",
+                "cancel": False,
+                "created": time.time(),
+            }
+            with self._wallpaper_jobs_lock:
+                self._prune_wallpaper_jobs_locked()
+                self._wallpaper_jobs[job_id] = job
+
+            def _worker() -> None:
+                try:
+                    if job.get("cancel"):
+                        raise _WallpaperDownloadCancelled()
+                    if converted:
+                        job["stage"] = "converting"
+                        ok_c, err = _transcode_to_h264_mp4(src, dst)
+                        if job.get("cancel"):
+                            raise _WallpaperDownloadCancelled()
+                        if not ok_c:
+                            raise OSError(f"转码失败：{err}")
+                        final_size = dst.stat().st_size if dst.is_file() else 0
+                        job["bytes"] = final_size
+                        job["total"] = final_size or job["total"]
+                    else:
+                        acc = 0
+                        total = max(1, int(job["total"]))
+
+                        def _on_progress(n: int) -> None:
+                            nonlocal acc
+                            if job.get("cancel"):
+                                raise _WallpaperDownloadCancelled()
+                            acc += n
+                            job["bytes"] = acc
+                            job["percent"] = min(99.0, round(acc * 100.0 / total, 1))
+
+                        _copy_atomic(src, dst, on_progress=_on_progress)
+                        if job.get("cancel"):
+                            raise _WallpaperDownloadCancelled()
+                        final_size = dst.stat().st_size if dst.is_file() else 0
+                        job["bytes"] = final_size
+                        job["total"] = final_size or job["total"]
+                    job["percent"] = 100.0
+                    job["size"] = final_size
+                    job["state"] = "done"
+                    log(f"[工坊壁纸] 下载完成：{dst.name}（{final_size} 字节）")
+                except _WallpaperDownloadCancelled:
+                    # 取消发生在原子替换之后：删掉刚写好的目标，不留半成品条目
+                    try:
+                        if dst.is_file():
+                            dst.unlink()
+                    except OSError:
+                        pass
+                    job["state"] = "cancelled"
+                    job["message"] = "已取消下载"
+                    log(f"[工坊壁纸] 已取消下载：{display_name}")
+                except OSError as exc:
+                    import errno as _errno
+
+                    if exc.errno == _errno.ENOSPC:
+                        msg = "磁盘空间不足，下载失败"
+                    else:
+                        msg = f"下载失败：{exc}"
+                    job["state"] = "error"
+                    job["message"] = msg
+                    log(f"[工坊壁纸] 下载失败 {src}：{exc}")
+                except Exception as exc:  # noqa: BLE001 - 后台线程异常必须落到任务状态里
+                    job["state"] = "error"
+                    job["message"] = f"下载失败：{exc}"
+                    log(f"[工坊壁纸] 下载异常 {src}：{type(exc).__name__}: {exc}")
+
+            threading.Thread(
+                target=_worker, name=f"wallpaper-dl-{job_id}", daemon=True
+            ).start()
+            log(f"[工坊壁纸] 开始下载：{src.name} -> {dst.name}（{job['total']} 字节）")
+            return {
+                "ok": True,
+                "job_id": job_id,
+                "file": dst.name,
+                "name": display_name,
+                "size": job["total"],
+                "reused": False,
+                "message": "",
+            }
+        except OSError as exc:
+            return {
+                "ok": False,
+                "code": "start_failed",
+                "job_id": "",
+                "file": "",
+                "name": display_name,
+                "size": 0,
+                "reused": False,
+                "message": f"无法开始下载：{exc}",
+            }
+
+    def get_wallpaper_download_progress(self, job_id: str = "") -> dict:
+        """查询下载任务进度（前端约 300ms 轮询一次）。"""
+        with self._wallpaper_jobs_lock:
+            job = self._wallpaper_jobs.get(job_id)
+            if not job:
+                return {
+                    "ok": False,
+                    "job_id": job_id,
+                    "state": "missing",
+                    "stage": "",
+                    "percent": 0,
+                    "bytes": 0,
+                    "total": 0,
+                    "file": "",
+                    "name": "",
+                    "size": 0,
+                    "message": "下载任务不存在（可能程序已重启）",
+                }
+            return {
+                "ok": True,
+                "job_id": job_id,
+                "state": job["state"],
+                "stage": job.get("stage", "copying"),
+                "percent": job["percent"],
+                "bytes": job["bytes"],
+                "total": job["total"],
+                "file": job["file"],
+                "name": job["name"],
+                "size": job.get("size", 0),
+                "message": job["message"],
+            }
+
+    def cancel_wallpaper_download(self, job_id: str = "") -> dict:
+        """取消下载任务：后台线程在下一个分块前发现标记后中止并清理 .part。"""
+        with self._wallpaper_jobs_lock:
+            job = self._wallpaper_jobs.get(job_id)
+            if not job:
+                return {"ok": False, "message": "下载任务不存在"}
+            if job["state"] in ("done", "error", "cancelled"):
+                return {"ok": True, "message": ""}
+            job["cancel"] = True
+            return {"ok": True, "message": ""}
+
+    def delete_downloaded_wallpaper(self, file_name: str = "") -> dict:
+        """删除 wallpapers/ 里的已下载壁纸（只允许该目录内的文件）。"""
+        if not isinstance(file_name, str) or not file_name.strip():
+            return {"ok": False, "message": "文件名无效"}
+        if "/" in file_name or "\\" in file_name or ".." in file_name:
+            return {"ok": False, "message": "文件名无效"}
+        try:
+            root = _user_wallpapers_dir().resolve()
+            target = (root / file_name).resolve()
+        except (OSError, ValueError) as exc:
+            return {"ok": False, "message": f"路径解析失败：{exc}"}
+        if target.parent != root:
+            return {"ok": False, "message": "该文件不在已下载壁纸目录内，已拒绝删除"}
+        if not target.exists():
+            return {"ok": True, "message": ""}
+        last_exc: OSError | None = None
+        # 正在播放的 <video> 切走时 Windows 可能还没释放文件句柄：短重试几次
+        for _ in range(10):
+            try:
+                target.unlink()
+                log(f"[工坊壁纸] 已删除已下载壁纸：{target.name}")
+                return {"ok": True, "message": ""}
+            except FileNotFoundError:
+                return {"ok": True, "message": ""}
+            except OSError as exc:
+                last_exc = exc
+                time.sleep(0.15)
+        return {"ok": False, "message": f"删除失败（文件可能正被占用）：{last_exc}"}
+
+    def validate_downloaded_wallpapers(self, items=None) -> dict:
+        """校验已下载壁纸列表：只保留 wallpapers/ 里真实存在的视频文件，字段规范化。"""
+        if not isinstance(items, list):
+            return {"ok": True, "items": []}
+        kept: list[dict] = []
+        seen: set[str] = set()
+        for raw in items:
+            if not isinstance(raw, dict):
+                continue
+            file_name = raw.get("file")
+            if not isinstance(file_name, str):
+                continue
+            target = _resolve_downloaded_wallpaper_file(file_name)
+            if target is None:
+                continue
+            marker = target.name.lower()
+            if marker in seen:
+                continue
+            seen.add(marker)
+            name = raw.get("name")
+            clean_name = name if isinstance(name, str) and name.strip() else target.stem
+            source_path = raw.get("sourcePath")
+            size = raw.get("size")
+            added_at = raw.get("addedAt")
+            item_id = raw.get("id")
+            try:
+                actual_size = int(target.stat().st_size)
+            except OSError:
+                continue
+            kept.append(
+                {
+                    "id": item_id if isinstance(item_id, str) and item_id.strip() else target.stem,
+                    "name": clean_name,
+                    "file": target.name,
+                    "sourcePath": source_path if isinstance(source_path, str) else "",
+                    "size": int(size) if isinstance(size, (int, float)) and size >= 0 else actual_size,
+                    "addedAt": int(added_at) if isinstance(added_at, (int, float)) else 0,
+                }
+            )
+        return {"ok": True, "items": kept}
+
+
+    # ---- 优化：背景视频压缩（扫描 / 开始 / 进度 / 取消）----------------
+    def _probe_video_meta(self, path: Path) -> dict:
+        """ffprobe 读分辨率 / 帧率 / 时长（按路径+大小+mtime 缓存，扫描多次不重复起进程）。"""
+        try:
+            st = path.stat()
+        except OSError:
+            return {"width": 0, "height": 0, "fps": 0.0, "duration": 0.0}
+        cache = getattr(self, "_video_probe_cache", None)
+        if cache is None:
+            self._video_probe_cache = {}
+            cache = self._video_probe_cache
+        key = (str(path), st.st_size, st.st_mtime_ns)
+        if key in cache:
+            return cache[key]
+        meta = {"width": 0, "height": 0, "fps": 0.0, "duration": 0.0}
+        ffprobe = _find_ffprobe()
+        if ffprobe:
+            try:
+                flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+                proc = subprocess.run(
+                    [
+                        ffprobe, "-v", "error", "-select_streams", "v:0",
+                        "-show_entries", "stream=width,height,avg_frame_rate,r_frame_rate",
+                        "-show_entries", "format=duration", "-of", "json", str(path),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=8,
+                    creationflags=flags,
+                )
+                if proc.returncode == 0:
+                    info = json.loads((proc.stdout or b"{}").decode("utf-8", "replace"))
+                    streams = info.get("streams") or []
+                    if streams:
+                        s0 = streams[0]
+                        meta["width"] = int(s0.get("width") or 0)
+                        meta["height"] = int(s0.get("height") or 0)
+                        rate = str(s0.get("avg_frame_rate") or s0.get("r_frame_rate") or "0/0")
+                        try:
+                            num, _, den = rate.partition("/")
+                            f = float(num) / float(den or 1) if float(den or 1) else 0.0
+                            meta["fps"] = round(f, 1) if f > 0 else 0.0
+                        except Exception:
+                            pass
+                    try:
+                        meta["duration"] = max(0.0, float((info.get("format") or {}).get("duration") or 0.0))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+        cache[key] = meta
+        return meta
+
+    def scan_compressible_videos(self) -> dict:
+        """扫描程序内可压缩视频并附大小 / 分辨率 / 帧率 / 是否支持压缩。"""
+        ffmpeg = _find_ffmpeg()
+        items: list[dict] = []
+        for c in _collect_video_compress_candidates():
+            p = Path(c["sourcePath"])
+            try:
+                size = p.stat().st_size
+            except OSError:
+                continue
+            meta = self._probe_video_meta(p)
+            compressible = p.suffix.lower() == ".mp4" and bool(ffmpeg)
+            reason = ""
+            if not ffmpeg:
+                reason = "未检测到 ffmpeg，无法压缩"
+            elif p.suffix.lower() != ".mp4":
+                reason = "WebM 暂不支持压缩（请先转成 MP4）"
+            items.append(
+                {
+                    "id": f"{c['kind']}:{c['target']}",
+                    "kind": c["kind"],
+                    "target": c["target"],
+                    "name": c["name"],
+                    "playingKey": c["playingKey"],
+                    "size": int(size),
+                    "ext": p.suffix.lower(),
+                    "width": int(meta.get("width") or 0),
+                    "height": int(meta.get("height") or 0),
+                    "fps": float(meta.get("fps") or 0.0),
+                    "duration": float(meta.get("duration") or 0.0),
+                    "compressible": compressible,
+                    "reason": reason,
+                }
+            )
+        return {"ok": True, "ffmpeg": bool(ffmpeg), "items": items}
+
+    def start_video_compress(self, kind: str = "", target: str = "", fps: int = 30) -> dict:
+        """开始压缩一个视频（同一时间只允许一个任务）。
+
+        1080P 上限（长边 ≤1920 等比缩小、不放大）+ 指定帧率（15/30/45/60）
+        H.264 CRF23 veryfast + AAC 160k + faststart；先写 .zopt_ 临时文件，
+        成功后校验并原子替换原文件；失败 / 取消原文件不动。
+        """
+        ffmpeg = _find_ffmpeg()
+        if not ffmpeg:
+            return {"ok": False, "job_id": "", "message": "未检测到 ffmpeg，无法压缩视频"}
+        try:
+            fps_int = int(fps)
+        except (TypeError, ValueError):
+            fps_int = 30
+        if fps_int not in _VIDEO_COMPRESS_FPS_OPTIONS:
+            fps_int = 30
+        if kind == "background":
+            src = _resolve_background_video_for_compress(target)
+        elif kind == "wallpaper":
+            src = _resolve_downloaded_wallpaper_file(target)
+        else:
+            src = None
+        if src is None:
+            return {"ok": False, "job_id": "", "message": "目标视频不存在或不在可压缩目录内（仅支持 backgrounds/ 的背景视频与 wallpapers/ 的已下载壁纸副本）"}
+        if src.suffix.lower() != ".mp4":
+            return {"ok": False, "job_id": "", "message": "WebM 暂不支持压缩（请先转成 MP4）"}
+        with self._compress_lock:
+            active_id = self._compress_active_job
+            if active_id:
+                ja = self._compress_jobs.get(active_id)
+                if ja and ja.get("state") == "running":
+                    return {"ok": False, "job_id": "", "message": "已有压缩任务在进行，请等它完成或先取消"}
+            job_id = f"vopt-{int(time.time() * 1000)}-{os.urandom(3).hex()}"
+            tmp = src.with_name(f"{_VIDEO_COMPRESS_TEMP_PREFIX}{src.stem}_{os.urandom(2).hex()}.mp4")
+            try:
+                old_size = src.stat().st_size
+            except OSError as exc:
+                return {"ok": False, "job_id": "", "message": f"读取视频失败：{exc}"}
+            meta = self._probe_video_meta(src)
+            job = {
+                "job_id": job_id,
+                "state": "running",
+                "percent": 0.0,
+                "kind": kind,
+                "target": target,
+                "name": src.name,
+                "src": str(src),
+                "tmp": str(tmp),
+                "old_size": int(old_size),
+                "new_size": 0,
+                "fps": fps_int,
+                "duration": float(meta.get("duration") or 0.0),
+                "message": "",
+                "cancel": False,
+                "proc": None,
+                "created": time.time(),
+            }
+            self._compress_jobs[job_id] = job
+            self._compress_active_job = job_id
+        threading.Thread(
+            target=self._run_video_compress_job,
+            args=(job, ffmpeg, src, tmp, fps_int),
+            name=f"video-compress-{job_id}",
+            daemon=True,
+        ).start()
+        log(f"[视频压缩] 开始：{src.name} → 1080P / {fps_int}fps（{old_size} 字节）")
+        return {"ok": True, "job_id": job_id, "name": src.name, "old_size": int(old_size), "fps": fps_int, "message": ""}
+
+    def _run_video_compress_job(self, job: dict, ffmpeg: str, src: Path, tmp: Path, fps: int) -> None:
+        """后台线程：调 ffmpeg 转码，解析 -progress 更新百分比，成功原子替换原视频。"""
+        duration = float(job.get("duration") or 0.0)
+        vf = (
+            "scale=w='if(gte(iw,ih),min(1920,iw),-2)':h='if(gte(iw,ih),-2,min(1920,ih))',"
+            f"fps={fps}"
+        )
+        cmd = [
+            ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-nostats",
+            "-progress", "pipe:1",
+            "-i", str(src),
+            "-map", "0:v:0", "-map", "0:a:0?",
+            "-vf", vf,
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "160k",
+            "-movflags", "+faststart",
+            str(tmp),
+        ]
+        try:
+            flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if os.name == "nt" else 0
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                creationflags=flags,
+            )
+            job["proc"] = proc
+            err_chunks: list[bytes] = []
+
+            def _drain() -> None:
+                try:
+                    for line in proc.stderr:  # type: ignore[union-attr]
+                        if len(err_chunks) < 40:
+                            err_chunks.append(line)
+                except Exception:
+                    pass
+
+            threading.Thread(target=_drain, daemon=True).start()
+            try:
+                for raw_line in proc.stdout:  # type: ignore[union-attr]
+                    line = raw_line.decode("utf-8", "replace").strip()
+                    if line.startswith("out_time_us=") or line.startswith("out_time_ms="):
+                        try:
+                            micros = float(line.split("=", 1)[1])
+                            sec = micros / 1_000_000.0
+                            if duration > 0 and sec >= 0:
+                                job["percent"] = max(0.0, min(99.0, round(sec * 100.0 / duration, 1)))
+                        except Exception:
+                            pass
+                    elif line == "progress=end":
+                        job["percent"] = 99.0
+            except Exception:
+                pass
+            proc.wait()
+            if job.get("cancel"):
+                job["state"] = "cancelled"
+                job["message"] = "已取消压缩"
+                try:
+                    if tmp.exists():
+                        tmp.unlink()
+                except OSError:
+                    pass
+                log(f"[视频压缩] 已取消：{src.name}")
+                return
+            if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 0:
+                err_lines = b"".join(err_chunks).decode("utf-8", "replace").strip().splitlines()
+                reason = err_lines[-1][:200] if err_lines else f"ffmpeg 退出码 {proc.returncode}"
+                raise OSError(f"转码失败：{reason}")
+            new_size = int(tmp.stat().st_size)
+            # 原子替换：目标若还被 <video> 占用会 PermissionError，短重试（前端开始前已先释放播放）
+            last_exc = None
+            replaced = False
+            for _ in range(15):
+                try:
+                    os.replace(tmp, src)
+                    replaced = True
+                    break
+                except PermissionError as exc:
+                    last_exc = exc
+                    time.sleep(0.2)
+            if not replaced:
+                raise OSError(f"替换原视频失败（文件可能仍被占用）：{last_exc}")
+            job["new_size"] = new_size
+            job["percent"] = 100.0
+            job["state"] = "done"
+            log(f"[视频压缩] 完成：{src.name} {job['old_size']} → {new_size} 字节（1080P/{fps}fps）")
+        except Exception as exc:
+            job["state"] = "error"
+            job["message"] = str(exc) or "压缩失败"
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+            log(f"[视频压缩] 失败 {src.name}：{exc}")
+        finally:
+            job["proc"] = None
+            with self._compress_lock:
+                if self._compress_active_job == job["job_id"]:
+                    self._compress_active_job = ""
+                finished = [kv for kv in self._compress_jobs.items() if kv[1].get("state") != "running"]
+                if len(finished) > 20:
+                    finished.sort(key=lambda kv: kv[1].get("created", 0))
+                    for jid, _ in finished[: len(finished) - 20]:
+                        self._compress_jobs.pop(jid, None)
+
+    def get_video_compress_progress(self, job_id: str = "") -> dict:
+        job = self._compress_jobs.get(job_id)
+        if not job:
+            return {
+                "ok": False, "job_id": job_id, "state": "missing", "percent": 0,
+                "name": "", "kind": "", "target": "", "old_size": 0, "new_size": 0,
+                "fps": 0, "message": "压缩任务不存在（可能程序已重启）",
+            }
+        return {
+            "ok": True,
+            "job_id": job["job_id"],
+            "state": job["state"],
+            "percent": round(float(job.get("percent") or 0.0), 1),
+            "name": job["name"],
+            "kind": job["kind"],
+            "target": job["target"],
+            "old_size": int(job.get("old_size") or 0),
+            "new_size": int(job.get("new_size") or 0),
+            "fps": int(job.get("fps") or 0),
+            "message": job.get("message") or "",
+        }
+
+    def cancel_video_compress(self, job_id: str = "") -> dict:
+        job = self._compress_jobs.get(job_id)
+        if not job:
+            return {"ok": False, "message": "压缩任务不存在"}
+        if job.get("state") != "running":
+            return {"ok": True, "message": ""}
+        job["cancel"] = True
+        proc = job.get("proc")
+        if proc is not None:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        return {"ok": True, "message": ""}
+
     # ---- 基础窗口操作 -------------------------------------------------
     def _hwnd(self) -> int:
         """取原生窗口句柄（WinForms Form.Handle）。拿不到返回 0。"""
@@ -3670,6 +4496,9 @@ class Api:
         """
         try:
             if self._tray_ready:
+                # 全屏时收进托盘：任务栏主题层也要一起藏起来，否则托盘里还挂着一块色条
+                if getattr(self, "_fullscreen", False):
+                    self._gui_invoke(lambda: self._hide_taskbar_overlay_sync())
                 self._window.hide()
                 return True
             self._window.minimize()
@@ -3679,8 +4508,11 @@ class Api:
             return False
 
     def toggle_maximize(self) -> bool:
-        """最大化 / 还原，返回操作后是否处于最大化状态。"""
+        """最大化 / 还原，返回操作后是否处于最大化状态。全屏中点击 = 退出全屏。"""
         try:
+            if getattr(self, "_fullscreen", False):
+                self._exit_fullscreen_via_gui()
+                return False
             if self._maximized:
                 self._window.restore()
                 self._maximized = False
@@ -3695,6 +4527,339 @@ class Api:
     def is_maximized(self) -> bool:
         """返回当前是否最大化（由 Python 侧记录）。"""
         return bool(self._maximized)
+
+    # ---- 全屏（铺满整块屏幕，含任务栏区域）/ 主题化任务栏替代 --------
+    @staticmethod
+    def _win_color(hex_str: str):
+        from System.Drawing import Color as _Color  # type: ignore
+
+        h = hex_str.lstrip("#")
+        return _Color.FromArgb(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+
+    @staticmethod
+    def _taskbar_rect() -> tuple[int, int, int, int] | None:
+        """当前主任务栏（Shell_TrayWnd）屏幕矩形；拿不到返回 None。"""
+        if os.name != "nt":
+            return None
+        try:
+            from ctypes import wintypes as _wt
+
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW("Shell_TrayWnd", None)
+            if not hwnd:
+                return None
+            rc = _wt.RECT()
+            if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rc)):
+                return None
+            if rc.right <= rc.left or rc.bottom <= rc.top:
+                return None
+            return (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+        except Exception:
+            return None
+
+    def _taskbar_overlay_style(self) -> tuple[str, float]:
+        """任务栏主题层的颜色 / 透明度：按当前 设置.json 的主题色 + 深浅 + 玻璃质感混出来。"""
+        settings: dict = {}
+        try:
+            text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+            data = json.loads(text) if text and text.strip() else {}
+            if isinstance(data, dict):
+                settings = data
+        except Exception:
+            settings = {}
+        palette = self._tray_palette(settings)
+        base = "#F6F9FF" if palette["light"] else "#0F1218"
+        tint = self._mix_hex(palette["accent"], base, 0.36 if palette["light"] else 0.30)
+        glass_on = str(settings.get("glass-style") or "off") != "off"
+        opacity = 0.62 if glass_on else 0.86
+        return tint, opacity
+
+    @staticmethod
+    def _make_overlay_click_through(hwnd: int) -> None:
+        """让覆盖层点击穿透、不抢焦点、不出现在任务栏 / Alt-Tab 里。"""
+        try:
+            user32 = ctypes.windll.user32
+            GWL_EXSTYLE = -20
+            WS_EX_LAYERED = 0x00080000
+            WS_EX_TRANSPARENT = 0x00000020
+            WS_EX_TOOLWINDOW = 0x00000080
+            WS_EX_NOACTIVATE = 0x08000000
+            ex = int(user32.GetWindowLongW(ctypes.c_void_p(hwnd), GWL_EXSTYLE)) & 0xFFFFFFFF
+            new_ex = ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+            signed = new_ex - 0x100000000 if new_ex > 0x7FFFFFFF else new_ex
+            user32.SetWindowLongW(ctypes.c_void_p(hwnd), GWL_EXSTYLE, ctypes.c_long(signed))
+        except Exception as exc:
+            log(f"[全屏] 任务栏主题层点击穿透设置失败：{exc}")
+
+    def _show_taskbar_overlay_sync(self) -> None:
+        """**[GUI 线程]** 在系统任务栏上盖一层跟随程序主题色的半透明层（点击穿透）。
+
+        只改「下面那条的颜色」：真实任务栏仍在原位，已打开的程序图标保持原样且照常可点。
+        用每 800ms 的定时器跟随任务栏位置（自动隐藏 / 分辨率变化）并保持置顶。
+        """
+        try:
+            rect = self._taskbar_rect()
+            if rect is None:
+                self._hide_taskbar_overlay_sync()
+                return
+            left, top, right, bottom = rect
+            width, height = right - left, bottom - top
+            tint, opacity = self._taskbar_overlay_style()
+            overlay = getattr(self, "_fullscreen_overlay", None)
+            if overlay is None:
+                from System.Windows.Forms import Form, FormBorderStyle, FormStartPosition, Timer  # type: ignore
+
+                form = Form()
+                form.FormBorderStyle = getattr(FormBorderStyle, "None")
+                form.ShowInTaskbar = False
+                form.TopMost = True
+                form.StartPosition = getattr(FormStartPosition, "Manual")
+                form.BackColor = self._win_color(tint)
+                form.Opacity = opacity
+                form.SetBounds(left, top, width, height)
+                form.Show()
+                self._fullscreen_overlay = form
+                self._make_overlay_click_through(int(form.Handle.ToInt32()))
+
+                timer = Timer()
+                timer.Interval = 800
+
+                def _tick(sender=None, e=None) -> None:
+                    try:
+                        if not getattr(self, "_fullscreen", False) or not getattr(
+                            self, "_fullscreen_replace_taskbar", False
+                        ):
+                            return
+                        ov = getattr(self, "_fullscreen_overlay", None)
+                        if ov is None:
+                            return
+                        r = self._taskbar_rect()
+                        if r is not None:
+                            l, t, rgt, b = r
+                            cur = ov.Bounds
+                            if (int(cur.X), int(cur.Y), int(cur.Width), int(cur.Height)) != (
+                                l, t, rgt - l, b - t
+                            ):
+                                ov.SetBounds(l, t, rgt - l, b - t)
+                        # 始终压在任务栏之上（任务栏被点击后可能重新置顶）
+                        ctypes.windll.user32.SetWindowPos(
+                            ctypes.c_void_p(int(ov.Handle.ToInt32())),
+                            ctypes.c_void_p(-1),
+                            0, 0, 0, 0,
+                            0x0001 | 0x0002 | 0x0010,  # NOSIZE | NOMOVE | NOACTIVATE
+                        )
+                    except Exception:
+                        pass
+
+                timer.Tick += _tick
+                timer.Start()
+                self._fullscreen_overlay_timer = timer
+            else:
+                overlay.BackColor = self._win_color(tint)
+                overlay.Opacity = opacity
+                overlay.SetBounds(left, top, width, height)
+                try:
+                    overlay.Show()
+                except Exception:
+                    pass
+                ctypes.windll.user32.SetWindowPos(
+                    ctypes.c_void_p(int(overlay.Handle.ToInt32())),
+                    ctypes.c_void_p(-1),
+                    0, 0, 0, 0,
+                    0x0001 | 0x0002 | 0x0010 | 0x0040,  # + SHOWWINDOW
+                )
+        except Exception as exc:
+            log(f"[全屏] 显示任务栏主题层失败：{exc}")
+
+    def _hide_taskbar_overlay_sync(self) -> None:
+        """**[GUI 线程]** 移除任务栏主题层。"""
+        timer = getattr(self, "_fullscreen_overlay_timer", None)
+        self._fullscreen_overlay_timer = None
+        if timer is not None:
+            try:
+                timer.Stop()
+                timer.Dispose()
+            except Exception:
+                pass
+        overlay = getattr(self, "_fullscreen_overlay", None)
+        self._fullscreen_overlay = None
+        if overlay is not None:
+            try:
+                overlay.Close()
+            except Exception:
+                pass
+
+    def _emit_frontend_event(self, name: str, detail_js: str) -> None:
+        """后台线程向前端派发 window 自定义事件（GUI 线程里同步 evaluate_js 会自己等自己）。"""
+        script = f"window.dispatchEvent(new CustomEvent('{name}',{{detail:{detail_js}}}))"
+
+        def _send() -> None:
+            try:
+                self._window.evaluate_js(script)
+            except Exception:
+                pass
+
+        threading.Thread(target=_send, name="frontend-event", daemon=True).start()
+
+    def _apply_taskbar_overlay_sync(self) -> None:
+        if getattr(self, "_fullscreen", False) and getattr(self, "_fullscreen_replace_taskbar", False):
+            self._show_taskbar_overlay_sync()
+        else:
+            self._hide_taskbar_overlay_sync()
+
+    def _enter_fullscreen_sync(self) -> None:
+        """**[GUI 线程]** 进入无边框全屏：铺满整块屏幕（含任务栏区域）。"""
+        if os.name != "nt":
+            return
+        try:
+            hwnd = self._hwnd()
+            if not hwnd:
+                log("[全屏] 拿不到窗口句柄，无法进入全屏")
+                return
+            if getattr(self, "_fullscreen", False):
+                self._apply_taskbar_overlay_sync()
+                return
+            from ctypes import wintypes as _wt
+            from System.Windows.Forms import Screen as _Screen  # type: ignore
+
+            user32 = ctypes.windll.user32
+            rect = _wt.RECT()
+            if not user32.GetWindowRect(ctypes.c_void_p(hwnd), ctypes.byref(rect)):
+                log("[全屏] 读取窗口位置失败")
+                return
+            GWL_STYLE = -16
+            WS_OVERLAPPEDWINDOW = 0x00CF0000
+            WS_POPUP = 0x80000000
+            WS_VISIBLE = 0x10000000
+            SWP_FRAMECHANGED = 0x0020
+            SWP_SHOWWINDOW = 0x0040
+            style = int(user32.GetWindowLongW(ctypes.c_void_p(hwnd), GWL_STYLE)) & 0xFFFFFFFF
+            self._fullscreen_prev_rect = (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+            self._fullscreen_prev_style = style
+            self._fullscreen_prev_maximized = bool(self._maximized)
+            bounds = _Screen.FromControl(self._window.native).Bounds
+            new_style = (style & ~WS_OVERLAPPEDWINDOW) | WS_POPUP | WS_VISIBLE
+            signed_style = new_style - 0x100000000 if new_style > 0x7FFFFFFF else new_style
+            user32.SetWindowLongW(ctypes.c_void_p(hwnd), GWL_STYLE, ctypes.c_long(signed_style))
+            user32.SetWindowPos(
+                ctypes.c_void_p(hwnd),
+                ctypes.c_void_p(-1),  # HWND_TOPMOST：压过任务栏
+                int(bounds.X), int(bounds.Y), int(bounds.Width), int(bounds.Height),
+                SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            )
+            self._fullscreen = True
+            self._maximized = False
+            self._apply_taskbar_overlay_sync()
+            # 通知前端（标题栏图标 / 设置页状态同步）——必须后台线程发，GUI 线程同步 evaluate_js 会卡死
+            self._emit_frontend_event("app-fullscreen-changed", "{fullscreen:true}")
+            log(f"[全屏] 已进入全屏：({int(bounds.X)},{int(bounds.Y)}) {int(bounds.Width)}x{int(bounds.Height)}")
+        except Exception as exc:
+            log(f"[全屏] 进入全屏失败：{exc}")
+
+    def _exit_fullscreen_sync(self) -> None:
+        """**[GUI 线程]** 退出全屏：还原原来窗口样式 / 位置（进全屏前是最大化就回到最大化）。"""
+        if not getattr(self, "_fullscreen", False):
+            self._hide_taskbar_overlay_sync()
+            return
+        try:
+            self._hide_taskbar_overlay_sync()
+            hwnd = self._hwnd()
+            if hwnd and os.name == "nt":
+                user32 = ctypes.windll.user32
+                GWL_STYLE = -16
+                SWP_FRAMECHANGED = 0x0020
+                SWP_SHOWWINDOW = 0x0040
+                SWP_NOACTIVATE = 0x0010
+                prev_style = getattr(self, "_fullscreen_prev_style", None)
+                was_max = bool(getattr(self, "_fullscreen_prev_maximized", False))
+                self._fullscreen = False
+                if prev_style is not None:
+                    signed_style = prev_style - 0x100000000 if prev_style > 0x7FFFFFFF else prev_style
+                    user32.SetWindowLongW(ctypes.c_void_p(hwnd), GWL_STYLE, ctypes.c_long(signed_style))
+                if was_max:
+                    self._window.maximize()
+                    self._maximized = True
+                else:
+                    prev_rect = getattr(self, "_fullscreen_prev_rect", None) or (100, 100, 1380, 920)
+                    l, t, r, b = prev_rect
+                    insert_after = -1 if self._always_on_top else -2  # TOPMOST / NOTOPMOST
+                    user32.SetWindowPos(
+                        ctypes.c_void_p(hwnd),
+                        ctypes.c_void_p(insert_after),
+                        int(l), int(t), int(r - l), int(b - t),
+                        SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_NOACTIVATE,
+                    )
+                    self._maximized = False
+            else:
+                self._fullscreen = False
+            self._emit_frontend_event("app-fullscreen-changed", "{fullscreen:false}")
+            log("[全屏] 已退出全屏")
+        except Exception as exc:
+            self._fullscreen = False
+            log(f"[全屏] 退出全屏失败：{exc}")
+
+    def _exit_fullscreen_via_gui(self) -> bool:
+        if not getattr(self, "_fullscreen", False):
+            return False
+        return bool(self._gui_invoke(self._exit_fullscreen_sync))
+
+    def set_fullscreen(self, enabled: bool = False, replace_taskbar=None) -> dict:
+        """开关全屏模式（设置 → 外观 → 全屏）。replace_taskbar 传了顺带更新「替代任务栏」。"""
+        want = bool(enabled)
+        if replace_taskbar is not None:
+            self._fullscreen_replace_taskbar = bool(replace_taskbar)
+        if os.name != "nt":
+            return {"ok": False, "fullscreen": False, "replaceTaskbar": bool(self._fullscreen_replace_taskbar), "message": "仅 Windows 支持全屏功能"}
+        result: dict = {}
+
+        def _apply() -> None:
+            if want:
+                self._enter_fullscreen_sync()
+            else:
+                self._exit_fullscreen_sync()
+            result.update(
+                {
+                    "ok": True,
+                    "fullscreen": bool(self._fullscreen),
+                    "replaceTaskbar": bool(self._fullscreen_replace_taskbar),
+                    "message": "" if bool(self._fullscreen) == want else "全屏切换未生效（窗口尚未就绪）",
+                }
+            )
+
+        if not self._gui_invoke(_apply):
+            return {
+                "ok": False,
+                "fullscreen": bool(self._fullscreen),
+                "replaceTaskbar": bool(self._fullscreen_replace_taskbar),
+                "message": "界面尚未就绪，无法切换全屏",
+            }
+        return result or {
+            "ok": True,
+            "fullscreen": bool(self._fullscreen),
+            "replaceTaskbar": bool(self._fullscreen_replace_taskbar),
+            "message": "",
+        }
+
+    def set_fullscreen_taskbar_replacement(self, enabled: bool = False) -> dict:
+        """切换「替代任务栏」：全屏时是否用跟随主题的任务栏底色覆盖系统任务栏。"""
+        self._fullscreen_replace_taskbar = bool(enabled)
+
+        def _apply() -> None:
+            self._apply_taskbar_overlay_sync()
+
+        ok = self._gui_invoke(_apply)
+        return {
+            "ok": bool(ok),
+            "enabled": bool(self._fullscreen_replace_taskbar),
+            "message": "" if ok else "界面尚未就绪，任务栏主题层将在下次进入全屏时生效",
+        }
+
+    def get_fullscreen_state(self) -> dict:
+        return {
+            "ok": True,
+            "fullscreen": bool(getattr(self, "_fullscreen", False)),
+            "replaceTaskbar": bool(getattr(self, "_fullscreen_replace_taskbar", False)),
+        }
 
     def _dispatch_exit_dialog(self) -> None:
         """让前端弹出「确认退出」弹窗（跟随主题的自绘 UI）。
@@ -3805,6 +4970,11 @@ class Api:
         except Exception as exc:
             log(f"[全局热键] 退出时停止监听失败：{exc}")
         try:
+            # 退出前收掉全屏任务栏主题层（独立 WinForms 窗口，不关会残留在桌面上）
+            try:
+                self._gui_invoke(self._hide_taskbar_overlay_sync)
+            except Exception:
+                pass
             self._hide_tray()
             self._window.destroy()
         except Exception as exc:
@@ -4079,6 +5249,12 @@ class Api:
                 self._window.native.Activate()
             except Exception:
                 pass
+            # 全屏从托盘恢复：把任务栏主题层重新盖回去
+            if getattr(self, "_fullscreen", False):
+                try:
+                    self._apply_taskbar_overlay_sync()
+                except Exception as exc:
+                    log(f"[全屏] 恢复任务栏主题层失败：{exc}")
         except Exception as exc:
             log(f"[托盘] 打开主界面失败：{exc}")
 
@@ -4134,6 +5310,137 @@ class Api:
         self._exit_confirmed = True
         self.destroy()
 
+    # ---- 程序名 / 托盘菜单配置 ------------------------------------------
+    @staticmethod
+    def _normalize_display_name(name) -> str:
+        """程序名清洗：去首尾空白 / 换行压成空格 / 最长 40 字；空 = 默认 APP_TITLE。"""
+        text = str(name or "").replace("\r", " ").replace("\n", " ").strip()
+        text = " ".join(text.split())
+        return text[:40] if text else APP_TITLE
+
+    def _apply_app_display_name_sync(self, name: str) -> str:
+        """**[GUI 线程内调用]** 把程序名应用到原生窗口标题（任务栏 / Alt-Tab）与托盘提示。"""
+        display = self._normalize_display_name(name)
+        self._app_display_name = display
+        hwnd = self._hwnd()
+        if hwnd:
+            try:
+                ctypes.windll.user32.SetWindowTextW(ctypes.c_void_p(hwnd), ctypes.c_wchar_p(display))
+            except Exception as exc:
+                log(f"[窗口] 设置程序名失败：{exc}")
+        try:
+            if self._tray is not None:
+                self._tray.Text = display[:63]
+        except Exception as exc:
+            log(f"[托盘] 更新程序名失败：{exc}")
+        return display
+
+    def set_app_display_name(self, name: str = "") -> dict:
+        """设置程序自定义名称：窗口标题（任务栏显示）与托盘提示同步更新。传空 = 恢复默认。"""
+        display = self._normalize_display_name(name)
+        ok = self._gui_invoke(lambda: self._apply_app_display_name_sync(display))
+        if not ok:
+            return {"ok": False, "name": self._app_display_name or APP_TITLE, "message": "无法应用到窗口/托盘（界面尚未就绪）"}
+        log(f"[窗口] 程序名已更新为：{display}")
+        return {"ok": True, "name": display, "message": ""}
+
+    def get_app_display_name(self) -> str:
+        return self._app_display_name or APP_TITLE
+
+    @staticmethod
+    def _normalize_tray_entry(raw) -> dict | None:
+        if not isinstance(raw, dict):
+            return None
+        path = raw.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return None
+        name = raw.get("name")
+        return {
+            "name": name.strip() if isinstance(name, str) and name.strip() else path.strip(),
+            "path": path.strip(),
+            "kind": raw.get("kind") if isinstance(raw.get("kind"), str) else "program",
+            "args": raw.get("args") if isinstance(raw.get("args"), str) else "",
+            "workDir": raw.get("workDir") if isinstance(raw.get("workDir"), str) else "",
+            "admin": bool(raw.get("admin")),
+            "isDir": bool(raw.get("isDir")),
+        }
+
+    def set_tray_menu_config(self, config=None) -> dict:
+        """接收前端推送的托盘右键菜单配置（前端已按程序列表 / 最近使用解析好条目）。
+
+        config = {
+          "openLabel": "打开主界面", "exitLabel": "退出",
+          "showFavorites": bool, "favorites": [entry...],
+          "showRecent": bool, "recent": [entry...],
+          "showCustom": bool, "custom": [entry...],
+        }
+        每组最多取前 3 条（前端也会截断，后端再兜一层）。
+        """
+        if not isinstance(config, dict):
+            config = {}
+
+        def clean_label(value, fallback: str) -> str:
+            text = " ".join(str(value or "").split())
+            return text[:24] if text else fallback
+
+        groups: list[dict] = []
+        for list_key, flag_key, title in (
+            ("favorites", "showFavorites", "收藏内容"),
+            ("recent", "showRecent", "最近使用"),
+            ("custom", "showCustom", "自定义程序入口"),
+        ):
+            if not config.get(flag_key):
+                continue
+            raw_list = config.get(list_key)
+            if not isinstance(raw_list, list):
+                continue
+            entries: list[dict] = []
+            seen: set[str] = set()
+            for raw in raw_list:
+                entry = self._normalize_tray_entry(raw)
+                if entry is None:
+                    continue
+                marker = os.path.normcase(entry["path"])
+                if marker in seen:
+                    continue
+                seen.add(marker)
+                entries.append(entry)
+                if len(entries) >= 3:
+                    break
+            if entries:
+                groups.append({"title": title, "entries": entries})
+        self._tray_menu_config = {
+            "openLabel": clean_label(config.get("openLabel"), "打开主界面"),
+            "exitLabel": clean_label(config.get("exitLabel"), "退出"),
+            "groups": groups,
+        }
+        return {"ok": True, "groups": len(groups)}
+
+    def _tray_launch_entry(self, entry: dict) -> None:
+        """托盘菜单点中「收藏 / 最近 / 自定义入口」条目：后台线程启动，不卡菜单。"""
+        def _run() -> None:
+            try:
+                path = str(entry.get("path") or "")
+                if not path:
+                    return
+                kind = entry.get("kind") or "program"
+                if kind == "file" or entry.get("isDir"):
+                    # 文件 / 目录：与卡片「系统默认方式打开」一致（资源管理器 / 默认程序）
+                    os.startfile(path)  # type: ignore[attr-defined]
+                    return
+                r = self.launch_program(
+                    path,
+                    str(entry.get("args") or ""),
+                    str(entry.get("workDir") or ""),
+                    bool(entry.get("admin")),
+                )
+                if isinstance(r, dict) and not r.get("ok"):
+                    log(f"[托盘菜单] 启动失败 {path}：{r.get('message')}")
+            except Exception as exc:
+                log(f"[托盘菜单] 启动异常：{type(exc).__name__}: {exc}")
+
+        threading.Thread(target=_run, name="tray-menu-launch", daemon=True).start()
+
     def _build_tray(self) -> None:
         """在 GUI 线程里创建托盘图标。失败只记日志，不影响主程序。"""
         try:
@@ -4142,7 +5449,7 @@ class Api:
 
             icon = NotifyIcon()
             icon.Icon = SysIcon(str(self._icon_path()))
-            icon.Text = APP_TITLE
+            icon.Text = (self._app_display_name or APP_TITLE)[:63]
 
             # 菜单不挂给 NotifyIcon（那是系统样式的原生菜单，改不动配色），
             # 右键时我们自己弹一个跟随主题的窗口。
@@ -4281,11 +5588,33 @@ class Api:
         fg = color(palette["fg"])
         hover = color(palette["hover"])
         border = color(palette["border"])
+        muted = color(self._mix_hex(palette["fg"], palette["bg"], 0.55))
+
+        # 菜单行：打开主界面 / 退出 / 收藏内容（前 3）/ 最近使用（前 3）/ 自定义程序入口（最多 3）
+        cfg = getattr(self, "_tray_menu_config", None) or {}
+        rows: list[dict] = [
+            {"kind": "action", "text": cfg.get("openLabel") or "打开主界面", "action": self._on_tray_open},
+            {"kind": "action", "text": cfg.get("exitLabel") or "退出", "action": self._on_tray_exit},
+        ]
+        for group in cfg.get("groups") or []:
+            entries = group.get("entries") or []
+            if not entries:
+                continue
+            rows.append({"kind": "header", "text": str(group.get("title") or "")})
+            for entry in entries:
+                rows.append(
+                    {
+                        "kind": "action",
+                        "text": str(entry.get("name") or entry.get("path") or "未命名"),
+                        "action": (lambda e=entry: self._tray_launch_entry(e)),
+                    }
+                )
 
         item_h = 32
+        header_h = 22
         pad = 5
-        width = 196
-        height = pad * 2 + item_h * 2 + 2
+        width = 212
+        height = pad * 2 + sum(header_h if r["kind"] == "header" else item_h for r in rows) + len(rows)
 
         form = Form()
         # .NET 的枚举成员叫 None，和 Python 关键字同名，只能 getattr 取
@@ -4343,10 +5672,34 @@ class Api:
             body.Controls.Add(btn)
             return btn
 
-        open_item = add_item("打开主界面", self._on_tray_open)
-        exit_item = add_item("退出", self._on_tray_exit)
-        open_item.SetBounds(pad, pad, width - pad * 2 - 2, item_h)
-        exit_item.SetBounds(pad, pad + item_h, width - pad * 2 - 2, item_h)
+        def add_header(text: str):
+            """分组标题（不可点，灰一点的小字）"""
+            lbl = Button()
+            lbl.Text = text
+            lbl.FlatStyle = FlatStyle.Flat
+            lbl.FlatAppearance.BorderSize = 0
+            lbl.FlatAppearance.MouseOverBackColor = bg
+            lbl.FlatAppearance.MouseDownBackColor = bg
+            lbl.UseVisualStyleBackColor = False
+            lbl.TextAlign = ContentAlignment.MiddleLeft
+            lbl.BackColor = bg
+            lbl.ForeColor = muted
+            lbl.Padding = Padding(10, 2, 0, 0)
+            lbl.TabStop = False
+            lbl.Cursor = Cursors.Default
+            body.Controls.Add(lbl)
+            return lbl
+
+        y_cursor = pad
+        for row in rows:
+            if row["kind"] == "header":
+                hdr = add_header(row["text"])
+                hdr.SetBounds(pad, y_cursor, width - pad * 2 - 2, header_h)
+                y_cursor += header_h + 1
+            else:
+                btn = add_item(row["text"], row["action"])
+                btn.SetBounds(pad, y_cursor, width - pad * 2 - 2, item_h)
+                y_cursor += item_h + 1
 
         # 失焦自动收起。刚弹出的一瞬间会先收到一次 Deactivate，
         # 用 220ms 的定时器"上膛"，避免菜单一闪就没了。
@@ -4491,6 +5844,25 @@ class Api:
                 log(f"[窗口] 设置最大化边界失败：{exc}")
             self._apply_window_icon()
             self._build_tray()
+            # 启动时恢复用户自定义程序名（设置.json 的 app-display-name → 窗口标题 / 托盘提示）
+            try:
+                text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+                saved_settings = json.loads(text) if text and text.strip() else {}
+                saved_name = saved_settings.get("app-display-name") if isinstance(saved_settings, dict) else ""
+                if isinstance(saved_name, str) and saved_name.strip():
+                    self._apply_app_display_name_sync(saved_name)
+            except Exception as exc:
+                log(f"[窗口] 读取自定义程序名失败（用默认名）：{exc}")
+            # 启动恢复全屏模式 / 替代任务栏（设置.json：fullscreen-mode-enabled / fullscreen-replace-taskbar）
+            try:
+                text, _ = _read_text_tolerant_impl(APP_DIR / "设置.json")
+                fs_settings = json.loads(text) if text and text.strip() else {}
+                if isinstance(fs_settings, dict):
+                    self._fullscreen_replace_taskbar = fs_settings.get("fullscreen-replace-taskbar") is True
+                    if fs_settings.get("fullscreen-mode-enabled") is True:
+                        self._enter_fullscreen_sync()
+            except Exception as exc:
+                log(f"[全屏] 启动恢复全屏失败：{exc}")
             try:
                 self._apply_global_hotkeys(self._load_global_hotkeys_from_settings())
             except Exception as exc:
@@ -7771,13 +9143,31 @@ def main() -> int:
                 "之前的设置会重新生效（数据没丢，只是换了 origin）。"
             )
 
-    # WebView2 启动参数：关闭 GPU 硬件加速，规避 NVIDIA 驱动在 ANGLE/D3D11
+    # WebView2 启动参数：默认关闭 GPU 硬件加速，规避 NVIDIA 驱动在 ANGLE/D3D11
     # 编译像素着色器时崩溃（表现为黑屏 + 背景视频报「播放不了」）。
     # 触发场景：动态视频背景 + 液态玻璃 backdrop-filter + 外观页滚动，GPU 进程崩溃后
     # 合成器黑屏、<video> 解码链路断开；软件合成下视频与界面均可正常渲染。
-    _wv_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").strip()
-    if "--disable-gpu" not in _wv_args.split():
-        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = f"{_wv_args} --disable-gpu".strip()
+    # 设置 → 高级 新增「GPU 硬件加速（实验）」（设置.json: gpu-acceleration-enabled）：
+    # 开启后不再注入 --disable-gpu；若因此黑屏/打不开程序，用户把该键改回 false 即可。
+    _wv_tokens = [a for a in os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "").split() if a]
+    if _gpu_acceleration_enabled_from_settings():
+        _wv_tokens = [a for a in _wv_tokens if a != "--disable-gpu"]
+        log("[GPU] 已开启 GPU 硬件加速（实验）：本次不注入 --disable-gpu；若界面黑屏/打不开，请把 设置.json 的 gpu-acceleration-enabled 改为 false")
+    else:
+        if "--disable-gpu" not in _wv_tokens:
+            _wv_tokens.append("--disable-gpu")
+        log("[GPU] 使用稳定模式（软件渲染）：已禁用 GPU 硬件加速")
+    if _wv_tokens:
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = " ".join(_wv_tokens)
+    else:
+        os.environ.pop("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", None)
+
+    # 启动时清理上次下载 / 视频压缩中断残留的半成品
+    _cleanup_wallpaper_partials()
+    try:
+        _cleanup_video_compress_temps()
+    except Exception as exc:
+        log(f"[视频压缩] 清理残留临时文件失败：{exc}")
 
     api = Api()
     api._start_minimized = bool(args.autostart)

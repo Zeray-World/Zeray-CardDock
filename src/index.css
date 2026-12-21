@@ -328,3 +328,114 @@ input.lyrics-vol-slider::-webkit-slider-thumb {
   cursor: pointer;
 }
 
+
+/* ── 灵动岛常驻：音乐岛（滚动歌名 + 三条杠播放动效）── */
+@keyframes island-music-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    /* 两份文本 + 36px 间隔：位移一份文本宽度 + 间隔，循环时无缝衔接 */
+    transform: translateX(calc(-50% - 18px));
+  }
+}
+.island-music-marquee {
+  animation-name: island-music-marquee;
+  animation-timing-function: linear;
+  animation-iteration-count: infinite;
+  will-change: transform;
+}
+.island-music-bars span {
+  display: block;
+  width: 3px;
+  border-radius: 999px;
+  background: currentColor;
+  transform-origin: center bottom;
+  will-change: transform;
+  /* 三根杠各自一套关键帧 + 负延迟（一开始就错峰），不再同起同落 */
+  animation: island-music-bar-1 1.05s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  animation-delay: -0.12s;
+}
+.island-music-bars span:nth-child(2) {
+  animation-name: island-music-bar-2;
+  animation-duration: 0.86s;
+  animation-delay: -0.32s;
+}
+.island-music-bars span:nth-child(3) {
+  animation-name: island-music-bar-3;
+  animation-duration: 1.22s;
+  animation-delay: -0.64s;
+}
+@keyframes island-music-bar-1 {
+  0%,
+  100% {
+    transform: scaleY(0.38);
+  }
+  30% {
+    transform: scaleY(0.92);
+  }
+  55% {
+    transform: scaleY(0.55);
+  }
+  78% {
+    transform: scaleY(1);
+  }
+}
+@keyframes island-music-bar-2 {
+  0%,
+  100% {
+    transform: scaleY(0.88);
+  }
+  25% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+  75% {
+    transform: scaleY(0.48);
+  }
+}
+@keyframes island-music-bar-3 {
+  0%,
+  100% {
+    transform: scaleY(0.58);
+  }
+  22% {
+    transform: scaleY(1);
+  }
+  48% {
+    transform: scaleY(0.34);
+  }
+  72% {
+    transform: scaleY(0.86);
+  }
+}
+/* 音乐常驻岛的歌名滚动与三条杠属于用户明确要求的状态指示，
+   即使系统开启了「减少动态效果」也必须照常播放，因此这里不做动画降级。 */
+
+/* 首页问候语改色：沿用主题色预设的顺滑过渡手感 */
+.home-greeting-color-text {
+  transition: color 0.45s cubic-bezier(0.4, 0, 0.2, 1), text-shadow 0.45s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* ── 滚动流畅模式（默认关闭，仅在设置 → 优化显式开启后由 z-scrolling 触发）──
+   只临时关闭高开销的模糊/折射/果冻过渡；不再强制覆盖卡片背景色（那会让整页发白）。 */
+html.z-scrolling {
+  --z-backdrop: none !important;
+}
+html.z-scrolling [class*="jelly-bounce"],
+html.z-scrolling [data-glass-style="liquid"],
+html.z-scrolling [data-glass-style="frost"],
+html.z-scrolling .real-liquid-glass,
+html.z-scrolling .island-frosted-glass,
+html.z-scrolling .chakra-modal__content,
+html.z-scrolling .chakra-modal__overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html.z-scrolling [class*="jelly-bounce"] {
+  transition: none !important;
+  animation: none !important;
+  box-shadow: none !important;
+}

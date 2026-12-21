@@ -21,6 +21,8 @@ thumbnails/*
 !thumbnails/.gitkeep
 backgrounds/*
 !backgrounds/.gitkeep
+# 用户添加的候选音乐（个人音频数据）
+audio/
 backups/
 
 # ── 运行时生成的用户数据文件 ─────────────────────

@@ -191,6 +191,62 @@ export default function AdvancedPage() {
   const inputBg = useColorModeValue("white", "#1a1a1a");
   const cardBorder = useColorModeValue("gray.200", "#333333");
   const hotkeyRowBg = useColorModeValue("gray.50", "whiteAlpha.50");
+  // 警告 / 危险语义色：跟随深浅主题（以前写死浅粉/浅橙文字，浅色主题下几乎看不清）
+  const amberText = useColorModeValue("#B45309", "#FFD9A0");
+  const dangerText = useColorModeValue("#DC2626", "#FF9B9B");
+  const dangerStrong = useColorModeValue("#B91C1C", "#FFD1D1");
+  const dangerSoft = useColorModeValue("#B91C1C", "#FFB0B0");
+  const dangerHoverColor = useColorModeValue("#991B1B", "#ffffff");
+
+  // ── GPU 硬件加速（实验）：存 设置.json，重启程序后由 main.py 决定是否禁用 GPU ──
+  const [gpuAccel, setGpuAccel] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("gpu-acceleration-enabled") === "true";
+    } catch {
+      return false;
+    }
+  });
+  useEffect(() => {
+    void (async () => {
+      try {
+        const saved = await store.get<boolean>("gpu-acceleration-enabled");
+        if (typeof saved === "boolean") {
+          setGpuAccel(saved);
+          try {
+            localStorage.setItem("gpu-acceleration-enabled", String(saved));
+          } catch {
+            /* 忽略镜像写失败 */
+          }
+        }
+      } catch {
+        /* 读失败沿用镜像值 */
+      }
+    })();
+  }, []);
+  const handleToggleGpuAccel = async () => {
+    const next = !gpuAccel;
+    setGpuAccel(next);
+    try {
+      localStorage.setItem("gpu-acceleration-enabled", String(next));
+    } catch {
+      /* 忽略镜像写失败 */
+    }
+    try {
+      await store.set("gpu-acceleration-enabled", next);
+      await store.save();
+    } catch (e) {
+      console.warn("[GPU] 保存设置失败：", e);
+    }
+    toast({
+      title: next ? "已开启 GPU 硬件加速（实验）" : "已关闭 GPU 硬件加速",
+      description: next
+        ? "重启程序后生效。若开启后黑屏 / 打不开程序：用记事本打开程序目录的 设置.json，把 \"gpu-acceleration-enabled\": true 改成 false 保存，再启动即可恢复。"
+        : "重启程序后恢复为稳定的软件渲染模式。",
+      status: next ? "warning" : "info",
+      duration: next ? 8000 : 3500,
+      isClosable: true,
+    });
+  };
 
   // ── 程序启动器设置（打开方式 / 添加时复制）──
   const [prefs, setPrefs] = useState<LauncherPrefs>(() => readPrefsSync());
@@ -837,6 +893,48 @@ export default function AdvancedPage() {
         {t("settings.advanced.label", "高级")}
       </Text>
 
+      {/* ── GPU 硬件加速（实验）── */}
+      <Box mb={4}>
+        <Text
+          fontSize="xs"
+          fontWeight="semibold"
+          color={subLabelColor}
+          mb={3}
+          textTransform="uppercase"
+          letterSpacing="0.05em"
+        >
+          性能（实验）
+        </Text>
+        <LiquidGlassCard px={4} py={4} boxShadow="sm">
+          <VStack align="stretch" spacing={2.5}>
+            <HStack justify="space-between" align="flex-start" spacing={4}>
+              <Box flex={1}>
+                <Text fontSize="sm" color={labelColor} fontWeight="medium">
+                  GPU 硬件加速（实验）
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
+                  默认关闭（软件渲染最稳定）。开启后让界面使用显卡渲染，滚动、视频和模糊效果会更流畅；
+                  但部分显卡驱动可能导致闪屏、黑屏甚至打不开程序，因此标为实验功能，修改后需重启程序生效。
+                </Text>
+              </Box>
+              <ThemeSwitch size="md" isChecked={gpuAccel} onChange={() => void handleToggleGpuAccel()} />
+            </HStack>
+            <Box
+              px={3}
+              py={2}
+              borderRadius="lg"
+              bg="rgba(255,184,77,0.12)"
+              border="1px solid rgba(255,184,77,0.38)"
+            >
+              <Text fontSize="xs" color={amberText} lineHeight="tall">
+                如果开启后程序打不开或一直黑屏：用记事本打开程序目录的 <b>设置.json</b>，找到{" "}
+                <b>"gpu-acceleration-enabled": true</b>，把 true 改成 false 保存，再重新启动即可恢复。
+              </Text>
+            </Box>
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+
       {/* 程序启动器 */}
       <LiquidGlassCard mb={4} px={4} py={5} boxShadow="sm">
         <VStack align="stretch" spacing={5}>
@@ -1223,7 +1321,7 @@ export default function AdvancedPage() {
                         installingArchive ? <Spinner size="xs" /> : <Plus size={13} />
                       }
                       bg="rgba(255,184,77,0.20)"
-                      color="#FFD9A0"
+                      color={amberText}
                       border="1px solid rgba(255,184,77,0.45)"
                       fontSize="12px"
                       fontWeight="normal"
@@ -1362,9 +1460,9 @@ export default function AdvancedPage() {
                       px={2.5}
                       borderRadius="full"
                       variant="ghost"
-                      color="#FF9B9B"
+                      color={dangerText}
                       leftIcon={<X size={11} />}
-                      _hover={{ bg: "rgba(255,90,90,0.18)", color: "#fff" }}
+                      _hover={{ bg: "rgba(255,90,90,0.18)", color: dangerHoverColor }}
                       onClick={() => handleRemoveIconRule(rule.ext)}
                     >
                       移除
@@ -1459,7 +1557,7 @@ export default function AdvancedPage() {
                 px={3}
                 borderRadius="full"
                 bg="rgba(255,120,120,0.16)"
-                color="#FFD1D1"
+                color={dangerStrong}
                 border="1px solid rgba(255,140,140,0.34)"
                 fontSize="12px"
                 fontWeight="normal"
@@ -1755,7 +1853,7 @@ export default function AdvancedPage() {
           <ModalBody pb={2}>
             <Text fontSize="12.5px" color="var(--z-text-sub)" lineHeight="tall">
               这些备份里的文件会被彻底删除，
-              <Text as="span" color="#FFB0B0" fontWeight="semibold">
+              <Text as="span" color={dangerSoft} fontWeight="semibold">
                 删了就找不回来
               </Text>
               。如果只是想清理磁盘，建议先点「管理备份」逐个打开看看再删。

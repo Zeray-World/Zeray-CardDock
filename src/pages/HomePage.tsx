@@ -66,7 +66,9 @@ import {
   normalizeGreetingList,
   normalizeInterval,
   nextGreetingIndex,
+  GREETING_COLOR_VALUES,
   type GreetingSettings,
+  type GreetingColor,
 } from "@/lib/greeting-rotation";
 import {
   MAX_BATCH_TASKS,
@@ -426,6 +428,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
   const greetingListRef = useRef<string[]>([]);
   /** 当前显示列表里的第几条 */
   const [greetingIndex, setGreetingIndex] = useState(0);
+  /** 首页问候语颜色（auto = 跟随背景明暗自适应；black / white / cyan 为设置页手动选的） */
+  const [greetingColor, setGreetingColor] = useState<GreetingColor>(
+    () => readGreetingSettingsSync().color
+  );
   const greetingSettingsRef = useRef<GreetingSettings>(readGreetingSettingsSync());
   const [isEditing, setIsEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -583,6 +589,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       greetingSettingsRef.current = { ...settings, list };
       setGreetingList(list);
       setGreetingIndex(0);
+      setGreetingColor(settings.color ?? "auto");
       setGreetingText(list.length ? list[0] : computeDefaultGreeting());
     })();
   }, []);
@@ -628,6 +635,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
         const settings = await loadGreetingSettings();
         greetingSettingsRef.current = settings;
         setGreetingList(settings.list);
+        setGreetingColor(settings.color ?? "auto");
         setGreetingIndex(0);
         setGreetingText(
           settings.list.length ? settings.list[0] : computeDefaultGreeting()
@@ -722,6 +730,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       list: normalizeGreetingList(nextList),
       interval: greetingSettingsRef.current.interval,
       mode: greetingSettingsRef.current.mode,
+      color: greetingSettingsRef.current.color,
     };
     await saveGreetingSettings(nextSettings);
     // 同时清掉旧版单条键，避免两套数据打架
@@ -744,6 +753,7 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       list: [],
       interval: greetingSettingsRef.current.interval,
       mode: greetingSettingsRef.current.mode,
+      color: greetingSettingsRef.current.color,
     };
     await saveGreetingSettings(nextSettings);
     await persistGreeting("");
@@ -758,6 +768,17 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
 
   const greeting = greetingText || "你好";
   const { main: greetingMain, emoji: greetingEmoji } = splitEmojiBlock(greeting);
+  // 问候语文字颜色：auto 走原来的背景自适应；选了黑/白/青就固定用所选颜色（带顺滑过渡）
+  const greetingDisplayColor =
+    greetingColor === "auto" ? adaptiveTextColor.text : GREETING_COLOR_VALUES[greetingColor];
+  const greetingDisplayShadow =
+    greetingColor === "auto"
+      ? adaptiveTextColor.shadow
+      : greetingColor === "white"
+        ? "0 2px 6px rgba(0,0,0,0.38)"
+        : greetingColor === "black"
+          ? "0 1px 2px rgba(255,255,255,0.18)"
+          : "0 2px 6px rgba(0,0,0,0.32)";
 
   /* ------------------------------------------------------------------ */
   /*                        程序启动器（分页 + 卡片）                      */
@@ -5069,9 +5090,10 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
               <Text
                 fontSize="3xl"
                 fontWeight="bold"
-                color={adaptiveTextColor.text}
-                textShadow={adaptiveTextColor.shadow}
+                color={greetingDisplayColor}
+                textShadow={greetingDisplayShadow}
                 lineHeight="1.4"
+                className="home-greeting-color-text"
               >
                 {greetingEmoji ? (
                   <>

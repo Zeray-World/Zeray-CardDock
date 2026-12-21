@@ -64,6 +64,16 @@ export type IconKey =
   | "gauge"
   | "settings";
 
+/** 音乐常驻岛内容（灵动岛常驻）：歌名 + 播放进度，固定尺寸两行布局 */
+export interface IslandMusicData {
+  /** 音乐名 / 文件名（过长时从左到右无缝滚动） */
+  title: string;
+  /** 已播放秒数 */
+  currentTime: number;
+  /** 总秒数（未知为 0） */
+  duration: number;
+}
+
 export interface IslandOptions {
   id?: string;
   title?: string;
@@ -81,6 +91,8 @@ export interface IslandOptions {
   persistent?: boolean;
   /** 有值时展开态渲染进度条（0-100） */
   progress?: number;
+  /** 音乐常驻岛：有值时走专用固定尺寸样式（滚动歌名 + 时间 X/X + 三条杠动效） */
+  music?: IslandMusicData;
   /**
    * 进度展示方式：
    *   "bar"（默认）= 原有进度条；
@@ -112,6 +124,8 @@ interface IslandItem {
   onCancel?: () => void;
   elevated?: boolean;
   onClick?: () => void;
+  /** 音乐常驻岛内容（专用样式） */
+  music?: IslandMusicData;
   /** onClick 是否存在（可序列化版本，供桌面岛窗口判断点击行为） */
   hasClick?: boolean;
   timer?: ReturnType<typeof setTimeout>;
@@ -268,6 +282,7 @@ function buildItem(options: IslandOptions): IslandItem {
     onCancel: options.onCancel,
     elevated: options.elevated,
     onClick: options.onClick,
+    music: options.music,
     hasClick: Boolean(options.onClick),
   };
 }
@@ -579,6 +594,115 @@ function SemanticIcon({ iconKey }: { iconKey: IconKey }) {
 /* ------------------------------------------------------------------ */
 const EXPANDED_WIDTH = 320;
 const COLLAPSED_HEIGHT = 30;
+/** 音乐常驻岛固定尺寸（两行：滚动歌名 / 时间 + 三条杠） */
+const MUSIC_WIDTH = 244;
+const MUSIC_HEIGHT = 58;
+
+/** 音乐名滚动：超出宽度时从左到右无缝循环滚动；短名字原地显示 */
+function MusicMarquee({ text, color }: { text: string; color: string }) {
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const measureRef = useRef<HTMLSpanElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [distance, setDistance] = useState(0);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const measure = measureRef.current;
+    if (!wrap || !measure) return;
+    const check = () => {
+      const textWidth = measure.scrollWidth;
+      const nextOverflow = textWidth > wrap.clientWidth + 1;
+      setOverflow(nextOverflow);
+      setDistance(nextOverflow ? textWidth + 36 : 0);
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, [text]);
+
+  // 约 42px/s 匀速滚动；长名字自动滚更久，不会快到看不清
+  const duration = distance > 0 ? Math.max(4, distance / 42) : 0;
+
+  return (
+    <div
+      ref={wrapRef}
+      style={{
+        width: "100%",
+        overflow: "hidden",
+        whiteSpace: "nowrap",
+        position: "relative",
+        height: 18,
+        display: "flex",
+        alignItems: "center",
+      }}
+    >
+      {/* 隐藏的测量副本：拿文本真实宽度（不参与布局） */}
+      <span
+        ref={measureRef}
+        aria-hidden
+        style={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          visibility: "hidden",
+          pointerEvents: "none",
+          fontSize: 12.5,
+          fontWeight: 700,
+          letterSpacing: "0.01em",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {text}
+      </span>
+      {overflow ? (
+        <div
+          className="island-music-marquee"
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 36,
+            animationDuration: `${duration}s`,
+          }}
+        >
+          <span style={{ fontSize: 12.5, fontWeight: 700, color, letterSpacing: "0.01em", flexShrink: 0 }}>
+            {text}
+          </span>
+          <span aria-hidden style={{ fontSize: 12.5, fontWeight: 700, color, letterSpacing: "0.01em", flexShrink: 0 }}>
+            {text}
+          </span>
+        </div>
+      ) : (
+        <span style={{ fontSize: 12.5, fontWeight: 700, color, letterSpacing: "0.01em", whiteSpace: "nowrap" }}>
+          {text}
+        </span>
+      )}
+    </div>
+  );
+}
+
+/** 三条杠播放动效（错峰起伏），一眼看出正在播放音乐 */
+function MusicBars({ color }: { color: string }) {
+  return (
+    <div
+      className="island-music-bars"
+      aria-hidden
+      style={{ display: "flex", alignItems: "flex-end", gap: 3, height: 14, color, flexShrink: 0 }}
+    >
+      <span style={{ height: 10 }} />
+      <span style={{ height: 14 }} />
+      <span style={{ height: 8 }} />
+    </div>
+  );
+}
+
+/** 已播秒数/总秒数：严格 X/X 纯数字格式，未知时长显示 0/0 */
+function formatMusicSeconds(currentTime: number, duration: number): string {
+  const total = Number.isFinite(duration) && duration > 0 ? Math.floor(duration) : 0;
+  const rawCur = Number.isFinite(currentTime) && currentTime > 0 ? Math.floor(currentTime) : 0;
+  const cur = total > 0 ? Math.min(rawCur, total) : rawCur;
+  return `${cur}/${total}`;
+}
 
 /** 岛体外层容器 id（自动化测试与调试定位用） */
 export const ISLAND_HOST_DOM_ID = "nexbox-dynamic-island-host";
@@ -588,14 +712,8 @@ export function DynamicIslandHost() {
   const { item, revision } = snapshot;
   const { config } = useThemeColor();
   const primaryColor = config.primaryColor;
-  const { liquidGlassEnabled, islandLiquidGlassEnabled, islandGlassMode } = useBackground();
+  const { glassStyle, liquidGlassEnabled, islandLiquidGlassEnabled, islandGlassMode } = useBackground();
   const { svgSupported } = useLiquidGlassRefraction();
-  // 总开关 + 灵动岛子开关（设置页液态玻璃卡片内，默认关闭）同时打开才启用玻璃。
-  const islandGlassOn = liquidGlassEnabled && islandLiquidGlassEnabled;
-  // 真实液态玻璃：SVG 位移折射，环境不支持时自动退化成毛玻璃
-  const islandGlassReal = islandGlassOn && islandGlassMode === "real" && svgSupported;
-  // 毛玻璃：纯模糊磨砂，不吃 SVG 滤镜
-  const islandGlassFrosted = islandGlassOn && !islandGlassReal;
   const controls = useAnimationControls();
   const [displayed, setDisplayed] = useState<IslandItem | null>(null);
   const [textVisible, setTextVisible] = useState(false);
@@ -613,18 +731,22 @@ export function DynamicIslandHost() {
   // dismiss 动画排队/进行中标记：期间收到新内容时改走「dismiss 完成后整体重新出现」，
   // 否则 effect 三分支全不命中（visibleRef 仍 true、revision 未变）→ dismiss 跑完后岛永久消失
   const dismissQueuedRef = useRef(false);
+  // 切歌动画代次：连续快速点上一首/下一首时，让排队中的旧切歌动画在中途立刻让位给最新一次
+  const musicSwitchEpochRef = useRef(0);
 
   useEffect(() => {
     itemRef.current = item;
   }, [item]);
 
 
-  // 静默实时更新（如下载进度）：同 id 时同步 displayed 内容，不触发动画
+  // 静默实时更新（如下载进度）：同 id 时同步 displayed 内容，不触发动画。
+  // 音乐岛切歌时先不换 displayed：等收回小圆点后再换上 NEW 歌名并整体展开，
+  // 否则新歌名会在收缩前闪现一下。
   useEffect(() => {
-    if (item && displayed?.id === item.id) {
-      setDisplayed(item);
-    }
-  }, [item, displayed?.id]);
+    if (!item || displayed?.id !== item.id) return;
+    if (item.music && displayed.music && item.music.title !== displayed.music.title) return;
+    setDisplayed(item);
+  }, [item, displayed?.id, displayed?.music]);
 
   // 文字显示不全时用右端淡出代替省略号：实时测量是否溢出。
   // 带回差：进入阈值 +2px、退出阈值 0px，宽度临界时 maskImage 不再反复翻转闪烁
@@ -667,8 +789,12 @@ export function DynamicIslandHost() {
     // 1. 淡化出圆形（图标已直接显示在圆形上）
     await controls.start({ opacity: 1, width: 30, height: COLLAPSED_HEIGHT });
     if (!visibleRef.current || !itemRef.current) return;
-    // 2. 文字浮现，向两侧扩散成胶囊
+    // 2. 文字浮现，向两侧扩散成胶囊；音乐常驻岛用固定尺寸（滚动歌名 / 时间 / 三条杠）
     setTextVisible(true);
+    if (itemRef.current?.music) {
+      await controls.start({ width: MUSIC_WIDTH, height: MUSIC_HEIGHT });
+      return;
+    }
     await controls.start({ width: "auto" });
   }, [controls]);
 
@@ -680,23 +806,66 @@ export function DynamicIslandHost() {
       setDisplayed(next);
       return;
     }
-    // 1. 缩成圆形（隐藏文字，图标保留在圆形上）
+    // 1. 缩成圆形（隐藏文字，图标保留在圆形上；音乐常驻岛高度也一并收回 30）
     setTextVisible(false);
-    await controls.start({ width: 30 });
+    await controls.start({ width: 30, height: COLLAPSED_HEIGHT });
     if (!visibleRef.current || !itemRef.current) return;
     // 2. 换上新内容，再扩散成胶囊
     setDisplayed(next);
     setTextVisible(true);
-    await controls.start({ width: "auto" });
+    if (next.music) {
+      await controls.start({ width: MUSIC_WIDTH, height: MUSIC_HEIGHT });
+      return;
+    }
+    // 从音乐常驻岛切回普通提示时高度要收回 30，否则残留 58 的高胶囊
+    await controls.start({ width: "auto", height: COLLAPSED_HEIGHT });
   }, [controls]);
 
-  const playDismiss = useCallback(async () => {
-    // 1. 缩成圆形（图标保留在圆形上）
+  /**
+   * 音乐岛切歌专用动画：
+   *   1. 像暂停一样收回成 30px 小圆点（文字先淡出，旧歌名保留到这一步）；
+   *   2. 小圆点淡到快消失（opacity 0.12，不真的消失）；
+   *   3. 就在快消失的瞬间换成新歌名 / 新进度，按 playAppear 的完整展开动画重新展开。
+   * 用 epoch 让连续点上一首/下一首时旧动画快速让位，不积压。
+   */
+  const playMusicSwitch = useCallback(async (epoch: number) => {
+    const stale = () => epoch !== musicSwitchEpochRef.current || !visibleRef.current || !itemRef.current?.music;
+    if (stale()) return;
     expandedRef.current = false;
     setExpanded(false);
     setExpandedTextVisible(false);
     setTextVisible(false);
-    await controls.start({ width: 30 });
+    // 1. 收回小圆点与淡到快消失合成同一段动画：收缩过程中一边变淡，
+    //    不在小圆点形态上停留等待（之前先收成点再淡出会看起来顿一下）。
+    await controls.start(
+      { width: 30, height: COLLAPSED_HEIGHT, opacity: 0.12, scale: 0.86 },
+      { duration: 0.34, ease: [0.4, 0, 0.2, 1] }
+    );
+    if (stale()) return;
+    // 2. 刚到最淡的一瞬间立刻换上新歌名 / 进度，回亮与展开同时进行，
+    //    从前后两段直接相接，中间没有停顿。
+    const next = itemRef.current;
+    if (!next || !next.music) return;
+    setDisplayed(next);
+    setTextVisible(true);
+    await controls.start(
+      {
+        opacity: 1,
+        scale: 1,
+        width: MUSIC_WIDTH,
+        height: MUSIC_HEIGHT,
+      },
+      { duration: 0.5, ease: [0.28, 0.28, 0.32, 1] }
+    );
+  }, [controls]);
+
+  const playDismiss = useCallback(async () => {
+    // 1. 缩成圆形（图标保留在圆形上；音乐常驻岛同时收回高度）
+    expandedRef.current = false;
+    setExpanded(false);
+    setExpandedTextVisible(false);
+    setTextVisible(false);
+    await controls.start({ width: 30, height: COLLAPSED_HEIGHT });
     // 2. 淡出
     await controls.start({ opacity: 0 });
     visibleRef.current = false;
@@ -741,13 +910,17 @@ export function DynamicIslandHost() {
   }, [controls]);
 
   const handleMouseEnter = useCallback(() => {
-    const id = itemRef.current?.id;
+    const cur = itemRef.current;
+    // 音乐常驻岛：固定形态，不响应悬停展开
+    if (!cur || cur.music) return;
+    const id = cur.id;
     if (!visibleRef.current || !id || expandedRef.current) return;
     run(playExpand);
     hold(id); // 悬停期间不自动关闭
   }, [run, playExpand]);
 
   const handleMouseLeave = useCallback(() => {
+    if (itemRef.current?.music) return;
     const id = itemRef.current?.id;
     if (!visibleRef.current || !id) return;
     if (expandedRef.current) run(playCollapse);
@@ -790,6 +963,8 @@ export function DynamicIslandHost() {
     const it = itemRef.current;
     const id = it?.id;
     if (!it || !id) return;
+    // 音乐常驻岛：点击不关闭、不展开（只由暂停/停止/开关控制收起）
+    if (it.music) return;
     if (it.onClick) {
       it.onClick();
       return;
@@ -814,7 +989,13 @@ export function DynamicIslandHost() {
       } else if (!visibleRef.current) {
         run(playAppear);
       } else if (revision !== lastRevisionRef.current) {
-        run(playReplace);
+        if (itemRef.current?.music) {
+          // 切歌：先收回小圆点，快消失前完整展开（连续点击用 epoch 丢弃旧动画）
+          const epoch = ++musicSwitchEpochRef.current;
+          run(() => playMusicSwitch(epoch));
+        } else {
+          run(playReplace);
+        }
       }
       lastRevisionRef.current = revision;
     } else if (visibleRef.current) {
@@ -827,11 +1008,28 @@ export function DynamicIslandHost() {
         }
       });
     }
-  }, [item, revision, run, playAppear, playReplace, playDismiss]);
+  }, [item, revision, run, playAppear, playReplace, playMusicSwitch, playDismiss]);
 
+  // 灵动岛皮肤：
+  //  · 普通提示：总开关 + 灵动岛子开关同时打开才启用玻璃（保留设置项语义）
+  //  · 音乐常驻岛：始终跟随全局主题样式（液态玻璃 / 毛玻璃 / 关闭 + 深浅），
+  //    不再出现全局主题是液态玻璃、音乐岛却是一块死黑胶囊的情况。
+  const musicFollowsTheme = !!displayed?.music;
+  const islandGlassOn = liquidGlassEnabled && (islandLiquidGlassEnabled || musicFollowsTheme);
+  // 真实液态玻璃：SVG 位移折射，环境不支持或全局主题不是液态玻璃时自动退化成毛玻璃
+  const islandGlassReal =
+    islandGlassOn && glassStyle === "liquid" && islandGlassMode === "real" && svgSupported;
+  // 毛玻璃：纯模糊磨砂，不吃 SVG 滤镜
+  const islandGlassFrosted = islandGlassOn && !islandGlassReal;
   // 非玻璃模式去掉 blur 后把透明度从 0.9/0.88 提到 0.96/0.95，补偿原本的通透感
   const pillBg = useColorModeValue("rgba(255,255,255,0.96)", "rgba(20,20,20,0.95)");
   const glassBg = useColorModeValue("rgba(255,255,255,0.10)", "rgba(12,12,12,0.22)");
+  // 音乐常驻岛要保证歌名/时间可读：液态玻璃底色比普通提示稍实一些，并带主题玻璃高光
+  const musicGlassBg = useColorModeValue("rgba(255,255,255,0.42)", "rgba(15,17,24,0.56)");
+  const musicGlassSheen = useColorModeValue(
+    "linear-gradient(160deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.10) 44%, rgba(255,255,255,0) 68%)",
+    "linear-gradient(160deg, rgba(255,255,255,0.16) 0%, rgba(255,255,255,0.04) 44%, rgba(255,255,255,0) 68%)"
+  );
   // 真实液态玻璃：SVG 位移折射 + 轻模糊 + 提饱和；折射强度/边缘带在 liquid-glass-svg-filter.tsx 顶部可调
   const glassBackdrop = `url(#${ISLAND_FILTER_ID}) blur(2px) saturate(1.35)`;
   // 毛玻璃：比真实液态玻璃更不透明 + 轻模糊，靠磨砂质感而不是折射。
@@ -841,7 +1039,15 @@ export function DynamicIslandHost() {
   // 非玻璃模式不挂任何 backdrop-filter：blur(20px) 挂在每帧改 width/height 的岛体上
   // 会强制每帧重新采样模糊整层重绘，且 WebView2 透明窗口上 blur 是已知闪烁源
   // （悬停文字闪、关闭后圆圈回闪的直接元凶），去掉后由 pillBg 提高不透明度补偿通透感
-  const islandBg = islandGlassReal ? glassBg : islandGlassFrosted ? frostBg : pillBg;
+  const islandBg = islandGlassReal
+    ? musicFollowsTheme && displayed?.music
+      ? musicGlassBg
+      : glassBg
+    : islandGlassFrosted
+      ? frostBg
+      : pillBg;
+  const islandSheen =
+    musicFollowsTheme && islandGlassReal && displayed?.music ? musicGlassSheen : undefined;
   const islandBackdrop = islandGlassReal
     ? glassBackdrop
     : islandGlassFrosted
@@ -864,6 +1070,8 @@ export function DynamicIslandHost() {
   const detailTitle = displayed?.title || displayed?.description || "";
   const detailDesc =
     displayed?.title && displayed?.description ? displayed.description : undefined;
+  // 音乐常驻岛：固定两行布局（滚动歌名 / 时间 + 三条杠），不走普通提示的折叠+悬停展开
+  const isMusicItem = !!displayed?.music;
 
   return (
     <div
@@ -892,13 +1100,18 @@ export function DynamicIslandHost() {
         onMouseLeave={handleMouseLeave}
         className={islandGlassClass}
         style={{
-          borderRadius: expanded ? 20 : 999,
-          background: islandBg,
+          borderRadius: isMusicItem ? 26 : expanded ? 20 : 999,
+          backgroundColor: islandBg,
+          backgroundImage: islandSheen,
+          boxShadow:
+            isMusicItem && islandGlassOn
+              ? `0 8px 22px -12px ${primaryColor}88, inset 0 1px 0 ${islandGlassReal ? "rgba(255,255,255,0.18)" : "rgba(255,255,255,0.10)"}`
+              : undefined,
           border: `1px solid ${pillBorder}`,
           backdropFilter: islandBackdrop,
           WebkitBackdropFilter: islandBackdrop,
           overflow: "hidden",
-          cursor: "pointer",
+          cursor: isMusicItem ? "default" : "pointer",
           pointerEvents: displayed ? "auto" : "none",
           display: "flex",
           alignItems: "center",
@@ -906,18 +1119,55 @@ export function DynamicIslandHost() {
         }}
       >
         <>
-        {/* 图标始终显示（圆形阶段即图标），扩散/收缩时文字淡入淡出 */}
-        <div style={{ padding: "0 0 0 4px", flexShrink: 0, display: "flex" }}>
-          {displayed?.icon ??
-            (displayed && (
-              <StatusIcon
-                status={displayed.status}
-                iconKey={displayed.iconKey}
-                primaryColor={primaryColor}
-                size={22}
-              />
-            ))}
-        </div>
+        {/* 图标始终显示（圆形阶段即图标），扩散/收缩时文字淡入淡出；音乐常驻岛不用图标 */}
+        {!isMusicItem && (
+          <div style={{ padding: "0 0 0 4px", flexShrink: 0, display: "flex" }}>
+            {displayed?.icon ??
+              (displayed && (
+                <StatusIcon
+                  status={displayed.status}
+                  iconKey={displayed.iconKey}
+                  primaryColor={primaryColor}
+                  size={22}
+                />
+              ))}
+          </div>
+        )}
+        {/* 音乐常驻岛：上方滚动歌名，下方左 X/X 时间、右三条杠播放动效 */}
+        {isMusicItem && displayed?.music && (
+          <div
+            style={{
+              position: "absolute",
+              inset: 0,
+              padding: "10px 14px 9px 14px",
+              display: "flex",
+              flexDirection: "column",
+              justifyContent: "space-between",
+              opacity: textVisible ? 1 : 0,
+              transition: "opacity 0.22s cubic-bezier(0.22, 1, 0.36, 1)",
+              pointerEvents: "none",
+            }}
+          >
+            <MusicMarquee text={displayed.music.title} color={titleColor} />
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: descColor,
+                  fontVariantNumeric: "tabular-nums",
+                  letterSpacing: "0.02em",
+                  lineHeight: 1,
+                }}
+              >
+                {formatMusicSeconds(displayed.music.currentTime, displayed.music.duration)}
+              </span>
+              <MusicBars color={primaryColor} />
+            </div>
+          </div>
+        )}
+        {!isMusicItem && (
+        <>
         {/* 折叠状态：精简短文案（单行） */}
         <motion.div
           animate={{ opacity: textVisible && !expanded ? 1 : 0 }}
@@ -1182,6 +1432,8 @@ export function DynamicIslandHost() {
               )}
             </motion.div>
           </div>
+        </>
+        )}
         </>
       </motion.div>
     </div>

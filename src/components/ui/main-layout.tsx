@@ -8,7 +8,7 @@ import { TitleBar } from "./title-bar";
 import { FloatingScrollbar } from "./floating-scrollbar";
 import { useBackground } from "@/contexts/background-context";
 import { useThemeColor } from "@/contexts/theme-color-context";
-import { backgroundAssetUrl, workshopWallpaperUrl } from "@/lib/native-bridge";
+import { backgroundAssetUrl, downloadedWallpaperUrl, workshopWallpaperUrl } from "@/lib/native-bridge";
 import { useAudio } from "@/contexts/audio-context";
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
@@ -246,6 +246,37 @@ export function MainLayout({ children }: MainLayoutProps) {
     retainedVideoRef.current = retainedVideo;
   }, [retainedVideo]);
 
+  // 删除已下载壁纸前，背景上下文会广播 bg-video-release：若常驻 <video>（含切到静态背景后
+  // 隐藏缓存的那份）正占用该文件，立刻卸载释放 Windows 文件句柄，否则后端删文件会被占用卡住。
+  useEffect(() => {
+    const onRelease = (e: Event) => {
+      const key = (e as CustomEvent<{ key?: string }>).detail?.key;
+      if (!key) return;
+      if (retainedVideoRef.current === key) {
+        retainedVideoRef.current = null;
+        setRetainedVideo(null);
+      }
+    };
+    window.addEventListener("bg-video-release", onRelease);
+    return () => window.removeEventListener("bg-video-release", onRelease);
+  }, []);
+
+  // 背景视频压缩完成后（bg-video-restore）：若当前处于视频背景模式、常驻 <video> 已被释放，
+  // 按当前模式重新挂载播放新文件（路径不变，本地服务 no-store，重新加载即读到压缩后的视频）。
+  useEffect(() => {
+    const onRestore = () => {
+      if (backgroundMode === "dynamic" && dynamicBgVideo) {
+        setRetainedVideo(dynamicBgVideo);
+      } else if (backgroundMode === "wallpaper" && wallpaperEngineVideo) {
+        setRetainedVideo(wallpaperEngineVideo);
+      } else if (backgroundMode === "time" && timeBgVideo) {
+        setRetainedVideo(timeBgVideo);
+      }
+    };
+    window.addEventListener("bg-video-restore", onRestore);
+    return () => window.removeEventListener("bg-video-restore", onRestore);
+  }, [backgroundMode, dynamicBgVideo, wallpaperEngineVideo, timeBgVideo]);
+
   // ── 时间变换的 3 秒切换动画 ──
   // out：旧视频 100% → 0%（1.5s 淡出）；in：新视频 0% → 100%（1.5s 淡入）；idle：普通 0.6s 淡入
   const [timeSwitchPhase, setTimeSwitchPhase] = useState<"idle" | "out" | "in">("idle");
@@ -372,6 +403,10 @@ export function MainLayout({ children }: MainLayoutProps) {
   }, []);
   const videoSrc = useMemo(() => {
     if (!retainedVideo) return null;
+    // 已下载进程序 wallpapers/ 的工坊壁纸：标识形如 wpdl://<相对文件名>
+    if (retainedVideo.startsWith("wpdl://")) {
+      return downloadedWallpaperUrl(retainedVideo.slice("wpdl://".length));
+    }
     // 工坊视频壁纸走只读 /workshop-wallpapers 路由（按已保存的工坊壁纸列表判断路径来源）
     const isWorkshopVideo = wallpaperEngineItems.some((it) => it.path === retainedVideo);
     return isWorkshopVideo ? workshopWallpaperUrl(retainedVideo) : backgroundAssetUrl(retainedVideo);

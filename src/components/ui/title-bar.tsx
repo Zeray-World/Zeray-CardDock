@@ -1,10 +1,17 @@
 "use client";
 
 import { Box, Flex, HStack, IconButton, useColorModeValue } from "@chakra-ui/react";
-import { LuMinus, LuSquare, LuCopy, LuX } from "react-icons/lu";
+import { LuMinus, LuSquare, LuCopy, LuX, LuMinimize2 } from "react-icons/lu";
 import { useCallback, useEffect, useState } from "react";
 import { store } from "@/lib/store";
 import { win, waitForPywebview } from "@/lib/window-bridge";
+import { getFullscreenState } from "@/lib/native-bridge";
+import { useDynamicIsland } from "@/components/ui/dynamic-island";
+import {
+  getFullscreenSettingsSnapshot,
+  maybeShowFullscreenHint,
+  setFullscreenEnabled,
+} from "@/lib/fullscreen";
 
 export function TitleBar() {
   const iconColor = useColorModeValue("gray.600", "gray.400");
@@ -16,17 +23,33 @@ export function TitleBar() {
 
   const [navPosition, setNavPosition] = useState<"left" | "top">("left");
   const [isMaximized, setIsMaximized] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const toast = useDynamicIsland("monitor");
 
-  // 等 pywebview 注入完成，再同步最大化状态
+  // 等 pywebview 注入完成，再同步最大化 / 全屏状态；监听后端全屏切换事件
   useEffect(() => {
     let disposed = false;
     (async () => {
       await waitForPywebview();
       if (disposed) return;
       setIsMaximized(await win.isMaximized());
+      const fs = await getFullscreenState();
+      if (!disposed) setIsFullscreen(fs.fullscreen);
     })();
+    const onFullscreenChanged = (e: Event) => {
+      const fullscreen = !!(e as CustomEvent<{ fullscreen?: boolean }>).detail?.fullscreen;
+      setIsFullscreen(fullscreen);
+      if (fullscreen) setIsMaximized(false);
+    };
+    const onSettingsChanged = () => {
+      if (!getFullscreenSettingsSnapshot().enabled) setIsFullscreen(false);
+    };
+    window.addEventListener("app-fullscreen-changed", onFullscreenChanged);
+    window.addEventListener("fullscreen-settings-changed", onSettingsChanged);
     return () => {
       disposed = true;
+      window.removeEventListener("app-fullscreen-changed", onFullscreenChanged);
+      window.removeEventListener("fullscreen-settings-changed", onSettingsChanged);
     };
   }, []);
 
@@ -61,8 +84,19 @@ export function TitleBar() {
   };
 
   const handleMaximize = async () => {
+    // 全屏中：点最大化按钮 = 退出全屏，并同步关掉设置里的全屏开关（避免重启又自动进全屏）
+    if (isFullscreen || getFullscreenSettingsSnapshot().enabled) {
+      const r = await setFullscreenEnabled(false);
+      if (r.ok) {
+        setIsFullscreen(false);
+        setIsMaximized(false);
+      }
+      return;
+    }
     const maximized = await win.toggleMaximize();
     setIsMaximized(maximized);
+    // 每次最大化后提醒「可以使用设置里的全屏功能」——灵动岛只弹 3 次，之后不再打扰
+    if (maximized) void maybeShowFullscreenHint((opts) => toast(opts));
   };
 
   const handleClose = () => {
@@ -116,8 +150,8 @@ export function TitleBar() {
             onClick={handleMinimize}
           />
           <IconButton
-            icon={isMaximized ? <LuCopy size={15} /> : <LuSquare size={15} />}
-            aria-label={isMaximized ? "还原" : "最大化"}
+            icon={isFullscreen ? <LuMinimize2 size={15} /> : isMaximized ? <LuCopy size={15} /> : <LuSquare size={15} />}
+            aria-label={isFullscreen ? "退出全屏" : isMaximized ? "还原" : "最大化"}
             variant="solid"
             borderRadius="full"
             bg={bgColor}
