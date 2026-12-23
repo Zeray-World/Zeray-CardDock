@@ -26,6 +26,7 @@ Zeray-CardDock 桌面壳：卡片式分类管理启动器，pywebview 套原生�
 from __future__ import annotations
 
 import argparse
+import organizer
 import ctypes
 import functools
 import http.server
@@ -2008,6 +2009,28 @@ def log(msg: str) -> None:
         pass
 
 
+def _port_has_listener(port: int) -> bool:
+    """127.0.0.1:port 上是否真有程序在监听。
+
+    不能拿「直接 bind 能不能成功」当判断：Windows 上，上一次运行关闭后残留的
+    TIME_WAIT 连接也会让不带 SO_REUSEADDR 的 bind 失败，而真正启动静态服务的
+    _ThreadingHTTPServer 开了 allow_reuse_address 可以正常绑定 —— 这就是以前
+    每次重启都误报「固定端口 5200 被占用」、白等 8 秒后换成随机端口的根源。
+    只有连接确实能建立，才说明有别的实例/程序在监听这个端口。
+    """
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+            return True
+    except OSError:
+        return False
+
+
+def _is_addr_in_use(exc: OSError) -> bool:
+    """bind 失败是不是「端口已被占用 / 处于 TIME_WAIT」这一类（可等待重试）。"""
+    winerr = getattr(exc, "winerror", None)
+    return winerr == 10048 or exc.errno in (98, 48, 10048)
+
+
 def pick_free_port(preferred: int | None = None, wait_seconds: float = 8.0) -> int:
     """向系统申请一个空闲端口，避免与其它程序冲突。
 
@@ -2029,14 +2052,33 @@ def pick_free_port(preferred: int | None = None, wait_seconds: float = 8.0) -> i
         deadline = time.monotonic() + max(0.0, wait_seconds)
         complained = False
         while True:
+            free = False
+            bind_err: OSError | None = None
+            # 先直接试绑（不带 SO_REUSEADDR）：正常情况下端口空闲，这一步就成功。
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                 try:
                     s.bind(("127.0.0.1", preferred))
-                    if complained:
-                        log(f"[信息] 端口 {preferred} 已释放，继续使用固定端口（设置不会丢）")
-                    return int(preferred)
-                except OSError:
-                    pass
+                    free = True
+                except OSError as exc:
+                    bind_err = exc
+            if bind_err is None:
+                free = True
+            elif _is_addr_in_use(bind_err):
+                # bind 失败不一定是真有程序占用：Windows 上上次运行残留的
+                # TIME_WAIT 连接也会让 bind 失败，但真正的 HTTPServer 带
+                # allow_reuse_address 能正常绑定。用连接探测确认是否真有监听者。
+                # （不要用 SO_REUSEADDR 试绑：Windows 上它会绕过正在监听的
+                #   端口，把真占用误判成空闲。）
+                free = not _port_has_listener(preferred)
+            else:
+                # 比如 Hyper-V / WSL 保留端口段（WinError 10013）：等待也不会好，
+                # 直接退回随机端口，不能把它当成空闲交给 start_static_server 去崩。
+                log(f"[信息] 固定端口 {preferred} 无法绑定（{bind_err}），改用随机端口")
+                break
+            if free:
+                if complained:
+                    log(f"[信息] 端口 {preferred} 已释放，继续使用固定端口（设置不会丢）")
+                return int(preferred)
             if time.monotonic() >= deadline:
                 break
             if not complained:
@@ -2636,7 +2678,18 @@ class Api:
     并同时参考窗口尺寸是否等于屏幕尺寸做兜底。
     """
 
+    def scan_organizer(self, paths=None):
+        return self._organizer.scan(paths)
+
+    def collect_organizer(self, tasks=None):
+        return self._organizer.collect(tasks)
+
+    def organizer_progress(self):
+        return self._organizer.progress.copy()
+
     def __init__(self, window=None):
+        self._organizer = organizer.Organizer(_user_library_dir, _claim_dst, _claim_file,
+                                               _copy_atomic, _rel_to_app)
         self._window = window
         self._maximized = False
         self._always_on_top = False
@@ -8910,24 +8963,32 @@ def main() -> int:
             log("       请先构建前端：pnpm install && pnpm build")
             return 1
         port = pick_free_port(FIXED_PORT)
-        httpd = start_static_server(DIST_DIR, port)
+        try:
+            httpd = start_static_server(DIST_DIR, port)
+        except OSError as exc:
+            # 探测与真正监听之间有极短竞争窗口（或端口类型不被允许）：
+            # 固定端口起不来时退回随机端口，绝不能让本地服务绑不上导致整个程序打不开。
+            if port != FIXED_PORT:
+                raise
+            log(f"[警告] 固定端口 {FIXED_PORT} 启动本地服务失败：{exc}，改用随机端口")
+            port = pick_free_port(None)
+            httpd = start_static_server(DIST_DIR, port)
         # 必须用根路径 "/" 而不是 "/index.html"：
         # 前端用 location.pathname === "/" 判断首页，写成 /index.html 会让首页被隐藏（整页空白）。
         # SimpleHTTPRequestHandler 对目录请求会自动返回 index.html。
         url = f"http://127.0.0.1:{port}/"
         log(f"[信息] 本地服务已启动：{url}")
         if port != FIXED_PORT:
-            # 端口被占用（例如同时开了两个实例）时会退回随机端口，
-            # 此时 origin 变了，localStorage 里的设置读不到，必须提示用户。
-            # 说明怎么恢复：关掉占着端口的那个实例再启动，origin 回到 5200，
-            # 之前存的设置就又读得到了（localStorage 是按 origin 存的，没被删）。
+            # 端口被占用（例如同时开了两个实例）时会退回随机端口。
+            # 设置已经以项目根的 设置.json 为权威（localStorage 只是首帧缓存），
+            # 换端口后前端仍会从 设置.json 读回主题/壁纸/问候语，不会丢设置。
             log(
-                f"[警告] 固定端口 {FIXED_PORT} 被占用，已改用 {port}；"
-                "本次启动将读不到之前保存的设置（主题/壁纸/问候语等）。"
+                f"[警告] 固定端口 {FIXED_PORT} 不可用（被占用或无法绑定），已改用 {port}；"
+                "设置仍从 设置.json 读取，不会丢失。"
             )
             log(
-                f"[提示] 关掉另一个 Zeray-CardDock 实例后重新启动，会回到固定端口，"
-                "之前的设置会重新生效（数据没丢，只是换了 origin）。"
+                f"[提示] 关掉占用 {FIXED_PORT} 的程序（或另一个 Zeray-CardDock 实例）后重启，"
+                "即可回到固定端口。"
             )
 
     # WebView2 启动参数：默认关闭 GPU 硬件加速，规避 NVIDIA 驱动在 ANGLE/D3D11
@@ -8974,6 +9035,7 @@ def main() -> int:
     # 系统关闭（Alt+F4 / 任务栏关闭）统一走这里：
     # 询问模式交给前端自绘弹窗，最小化模式收进托盘，直接退出模式放行。
     window.events.closing += api.on_window_closing
+    organizer.bind_drop(window, log)
 
     try:
         webview.start(

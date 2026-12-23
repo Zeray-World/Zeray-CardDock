@@ -165,6 +165,8 @@ export default function OptimizationPage() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const activeJobRef = useRef<{ jobId: string; item: CompressibleVideoItem } | null>(null);
+  /** 同步锁：从点下压缩到 activeJobRef 赋值之间（有 180ms 等待 + IPC）防止连点并发启动 */
+  const startingRef = useRef(false);
   const queueRef = useRef<string[]>([]);
   const itemsRef = useRef<CompressibleVideoItem[]>([]);
   const fpsRef = useRef(fps);
@@ -224,7 +226,7 @@ export default function OptimizationPage() {
 
   /** 跑队列里的下一个（一键压缩全部时逐个执行） */
   const runNextInQueue = useCallback(() => {
-    if (activeJobRef.current || unmountedRef.current) return;
+    if (activeJobRef.current || startingRef.current || unmountedRef.current) return;
     const nextId = queueRef.current.shift();
     if (!nextId) return;
     const item = itemsRef.current.find((it) => it.id === nextId);
@@ -314,39 +316,48 @@ export default function OptimizationPage() {
 
   const runItem = useCallback(
     async (item: CompressibleVideoItem) => {
-      if (activeJobRef.current) return;
+      if (activeJobRef.current || startingRef.current) return;
       if (!item.compressible) {
         toast({ title: "无法压缩", description: item.reason || "该视频不支持压缩", status: "warning", duration: 3200, isClosable: true });
         return;
       }
+      startingRef.current = true;
       patchStatus(item.id, { state: "working", percent: 0, message: "" });
       setActiveId(item.id);
-      // 先让主布局卸载正在播放 / 隐藏缓存着这个视频的 <video>，释放 Windows 文件句柄
       try {
-        window.dispatchEvent(new CustomEvent("bg-video-release", { detail: { key: item.playingKey } }));
-      } catch {
-        /* 忽略 */
+        // 先让主布局卸载正在播放 / 隐藏缓存着这个视频的 <video>，释放 Windows 文件句柄
+        try {
+          window.dispatchEvent(new CustomEvent("bg-video-release", { detail: { key: item.playingKey } }));
+        } catch {
+          /* 忽略 */
+        }
+        await new Promise<void>((r) => window.setTimeout(r, 180));
+        if (unmountedRef.current) return;
+        const r = await startVideoCompress(item.kind, item.target, fpsRef.current);
+        if (unmountedRef.current) return;
+        if (!r.ok) {
+          patchStatus(item.id, { state: "error", percent: 0, message: r.message || "无法开始压缩" });
+          setActiveId(null);
+          toast({
+            title: "无法开始压缩",
+            description: r.message || "请稍后重试",
+            status: "error",
+            duration: 4500,
+            isClosable: true,
+          });
+          // 「一键压缩全部」时这一项没启动成功，队列后面还有项就继续，不能整队停住
+          if (queueRef.current.length > 0) {
+            window.setTimeout(() => runNextInQueue(), 260);
+          }
+          return;
+        }
+        activeJobRef.current = { jobId: r.job_id, item };
+        startPolling();
+      } finally {
+        startingRef.current = false;
       }
-      await new Promise<void>((r) => window.setTimeout(r, 180));
-      if (unmountedRef.current) return;
-      const r = await startVideoCompress(item.kind, item.target, fpsRef.current);
-      if (unmountedRef.current) return;
-      if (!r.ok) {
-        patchStatus(item.id, { state: "error", percent: 0, message: r.message || "无法开始压缩" });
-        setActiveId(null);
-        toast({
-          title: "无法开始压缩",
-          description: r.message || "请稍后重试",
-          status: "error",
-          duration: 4500,
-          isClosable: true,
-        });
-        return;
-      }
-      activeJobRef.current = { jobId: r.job_id, item };
-      startPolling();
     },
-    [patchStatus, startPolling, toast]
+    [patchStatus, runNextInQueue, startPolling, toast]
   );
 
   const cancelCurrent = useCallback(async () => {
@@ -360,7 +371,7 @@ export default function OptimizationPage() {
   }, [toast]);
 
   const compressAll = useCallback(() => {
-    if (activeJobRef.current) return;
+    if (activeJobRef.current || startingRef.current) return;
     const ids = itemsRef.current.filter((it) => it.compressible && statusMap[it.id]?.state !== "done").map((it) => it.id);
     if (ids.length === 0) {
       toast({ title: "没有需要压缩的视频", description: "可压缩项都已处理或列表为空", status: "info", duration: 2600, isClosable: true });

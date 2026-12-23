@@ -346,7 +346,14 @@ def parse_raw(path: str | os.PathLike) -> dict:
 
     失败抛异常，调用方 `resolve()` 会吞掉并降级。
     """
-    data = Path(path).read_bytes()
+    if not isinstance(path, (str, os.PathLike)):
+        raise ValueError("快捷方式路径无效")
+    raw_path = os.fspath(path)
+    if isinstance(raw_path, bytes):
+        raw_path = os.fsdecode(raw_path)
+    if not raw_path.strip():
+        raise ValueError("快捷方式路径为空")
+    data = Path(raw_path).read_bytes()
     if len(data) < 0x4C:
         raise ValueError("文件太小，不是有效的快捷方式")
     if _u32(data, 0) != 0x4C:
@@ -535,8 +542,20 @@ def resolve(path: str | os.PathLike, max_depth: int = 8) -> dict:
         with _RESOLVE_CACHE_LOCK:
             hit = _RESOLVE_CACHE.get(cache_key)
         if hit is not None:
-            # 返回副本：调用方可能就地改字段，不能污染缓存里的那份
-            return {**hit, "chain": list(hit.get("chain") or [])}
+            # ⚠️ 失败结果（例如移动盘当时没插）不能一直缓存到 lnk 变化/重启：
+            #    目标后来出现或恢复了，下一次刷新/体检应该能立刻解析成功。
+            #    这里只做一个很便宜的 exists 检查；目标仍不存在才复用失败缓存
+            #    （避免死链反复走 PowerShell 兜底），存在就重新解析。
+            stale_fail = False
+            if not hit.get("ok"):
+                cached_target = str(hit.get("target") or "").strip()
+                try:
+                    stale_fail = bool(cached_target) and Path(cached_target).exists()
+                except OSError:
+                    stale_fail = False
+            if not stale_fail:
+                # 返回副本：调用方可能就地改字段，不能污染缓存里的那份
+                return {**hit, "chain": list(hit.get("chain") or [])}
 
     result = _resolve_uncached(path, max_depth)
 

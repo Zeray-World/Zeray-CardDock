@@ -128,6 +128,7 @@ import {
 } from "@/lib/launchers";
 import { ImportFolderModal, type ImportChoice } from "@/components/home/import-folder-modal";
 import { AddMenu, type AddChoice, type AddStorage } from "@/components/home/add-menu";
+import { DesktopOrganizer } from "@/components/home/desktop-organizer";
 import { importFolderToCards } from "@/lib/import-engine";
 import {
   describeSync,
@@ -404,7 +405,13 @@ function rememberTabDeletion(
   };
 }
 
-export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string }) {
+export default function HomePage({
+  pageId = HOME_PAGE_ID,
+  active = true,
+}: {
+  pageId?: string;
+  active?: boolean;
+}) {
   const navigate = useNavigate();
   const adaptiveTextColor = useAdaptiveTextColor();
   const toast = useDynamicIsland();
@@ -4937,6 +4944,30 @@ export default function HomePage({ pageId = HOME_PAGE_ID }: { pageId?: string })
       flexDirection="column"
       overflow="hidden"
     >
+      {active && data && activeTab && activePage && (
+        <DesktopOrganizer
+          tab={activeTab}
+          blocked={!dataHealthy || copying || !!importFolder}
+          save={async (items) => {
+            if (!dataHealthyRef.current) throw new Error("数据保护中，未写入程序列表");
+            const next = patchTab(
+              activeTab.id,
+              (tab) => {
+                const existing = new Set(tab.items.map((it) => it.id));
+                return {
+                  ...tab,
+                  items: [...tab.items, ...items.filter((it) => !existing.has(it.id))],
+                };
+              },
+              activePage.id
+            );
+            if (!next) throw new Error("目标分页已不存在，请检查文件库");
+            const saved = await persist(next);
+            if (!saved.ok) throw new Error(saved.message || "程序列表保存失败");
+          }}
+        />
+      )}
+
       {/* ===== 数据保护模式横幅 =====
           磁盘上的 程序列表.json 存在但读不出来（空文件 / 编码坏 / JSON 坏）。
           此时界面显示的是兜底数据，**任何改动都不会写盘** —— 否则会用

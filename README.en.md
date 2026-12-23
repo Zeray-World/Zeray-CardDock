@@ -45,6 +45,17 @@ A Windows desktop **app launcher**: organize your frequently used programs, imag
 > Deleting a page also removes the copies it placed in `library/` (the confirmation dialog spells out the count and consequences);
 > Home and Settings cannot be deleted, and copies still referenced by other pages are kept.
 
+### Desktop organizer / drop list
+
+A small floating button at the bottom-right of the home page opens the **Desktop list** (files and folders on your desktop);
+you can also drag files / folders from Explorer into the window to open the same list.
+
+- Each row can switch **Add by path / Copy into app**; click the **✓ check button** on the right to add that single item —
+  it disappears from the list immediately after a successful add
+- Search at the top only filters what is shown; **Add all (N)** adds every remaining item at once; ✕ only removes it from this list and can be undone
+- Failures keep the row and show the reason; a path already in the current tab is not added twice
+- Dropping a single file lets you choose shortcut (by path) or copy into the app; a dropped folder can be added as one folder card via **Whole folder**
+
 ### Copying a folder in: pick an entry, then decide when to copy
 
 Click `Add → A whole folder → Copy`: after choosing the folder the app **scans it and lists every file** so you pick the entry
@@ -88,6 +99,8 @@ icon / name / favorite / badge are all preserved, and the original file can be d
 > Card data lives in `程序列表.json` (pages & cards); theme / wallpaper / greetings / nav order live in `设置.json`.
 > Both are at the project root and travel with the folder (`localStorage` is only a first-paint cache, not the authority).
 > Manual edits or rolling back `设置.json` replace memory as a whole, so removed keys are not resurrected by the stale local cache, and a valid empty object `{}` can still be saved.
+> The local server prefers fixed port `5200`; only when it is genuinely occupied does it wait and switch to a random port,
+> and settings are still read from `设置.json` so nothing is lost.
 
 > **About "old data shows up on first launch"**: WebView2 data (localStorage / session) is stored in
 > `.webview_data/` inside the app folder, so it travels with the folder and is not shared between copies.

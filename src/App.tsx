@@ -99,7 +99,7 @@ function App() {
       {/* 启动器（主页 / 各大分页）：常驻，切页只换数据不卸载 */}
       <Box display={isLauncher ? "block" : "none"}>
         <ErrorBoundary area="首页">
-          <HomePage pageId={pageId} />
+          <HomePage pageId={pageId} active={isLauncher} />
         </ErrorBoundary>
       </Box>
 

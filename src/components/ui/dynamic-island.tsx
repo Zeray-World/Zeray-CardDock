@@ -289,9 +289,11 @@ function buildItem(options: IslandOptions): IslandItem {
 
 function show(options: IslandOptions) {
   const next = buildItem(options);
-  // 每次内容变更都递增：current 为 null 时也要让渲染端感知「有新内容」，
-  // 否则 dismiss 交叠期新 show 会因 revision 未变被 effect 忽略 → 岛失步/消失
-  revision++;
+  // 同一任务的加载进度原位刷新，不递增 revision，避免每次进度更新都重放收缩/展开动画；
+  // 其余内容变更仍递增 revision 让渲染端感知新内容。
+  const sameLoading =
+    current?.id === next.id && current?.status === "loading" && next.status === "loading";
+  if (!sameLoading) revision++;
   if (current?.timer) clearTimeout(current.timer);
   current = next;
   if (typeof next.duration === "number" && next.duration > 0) {

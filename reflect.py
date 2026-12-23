@@ -508,8 +508,12 @@ def path_stats(paths: list[str]) -> dict:
     刷新时要用它给新卡片补 size（排序「按大小」需要），
     也用来发现「卡片指向的东西已经没了」。
     """
+    if paths is None:
+        return {"ok": True, "items": {}, "count": 0}
+    if not isinstance(paths, (list, tuple)):
+        raise ValueError("paths 必须是路径字符串列表")
     items: dict[str, dict] = {}
-    for raw in paths or []:
+    for raw in paths:
         if not isinstance(raw, str) or not raw.strip():
             continue
         p = Path(raw)
