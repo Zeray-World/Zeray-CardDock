@@ -389,11 +389,7 @@ export async function loadPendingCards(): Promise<PendingCard[]> {
   }
 }
 
-/** 清空待建卡片（首页建完卡之后调用）。
- *
- * ⚠️ 同样要排队：如果此时还有 pushPendingCards 在飞，
- *    直接 delete 会把刚登记的那批一起抹掉（写序被打乱）。
- */
+/** 清空待建卡片（整库清空仅用于兼容保留；正常消费请用 removePendingCards 按批移除）。 */
 export async function clearPendingCards(): Promise<void> {
   const run = async () => {
     try {
@@ -401,6 +397,40 @@ export async function clearPendingCards(): Promise<void> {
       await store.save();
     } catch {
       /* 清不掉不致命：下次读到的卡片会重复建，但 name+path 去重能挡住 */
+    }
+  };
+  pendingWriteChain = pendingWriteChain.catch(() => undefined).then(run);
+  await pendingWriteChain;
+}
+
+/** 待建卡片稳定标识：同一副本容器 + 同一路径视为同一张待建卡（兼容历史无 id 数据） */
+export function pendingCardKey(card: Pick<PendingCard, "containerRel" | "path">): string {
+  return `${card.containerRel}::${card.path}`;
+}
+
+/**
+ * 按本批 key 移除已消费的待建卡片（在 pendingWriteChain 锁内读-改-写）。
+ *
+ * ⚠️ 不能消费完直接 clearPendingCards()：消费抽图标很慢，期间第二批复制完成
+ *    push 进来的待建项会被整库清空一起抹掉（文件已拷进 library/ 却永远建不出卡）。
+ *    这里只移除本次已消费的那几项，锁内排队保证与并发的 pushPendingCards 互不覆盖。
+ */
+export async function removePendingCards(consumed: PendingCard[]): Promise<void> {
+  if (!consumed.length) return;
+  const keys = new Set(consumed.map(pendingCardKey));
+  const run = async () => {
+    try {
+      const cur = await loadPendingCards();
+      const remaining = cur.filter((c) => !keys.has(pendingCardKey(c)));
+      if (remaining.length > 0) {
+        await store.set(PENDING_STORE, remaining);
+        await store.save();
+      } else {
+        await store.delete(PENDING_STORE);
+        await store.save();
+      }
+    } catch (e) {
+      console.warn("[批量] 移除已消费待建卡片失败：", e);
     }
   };
   pendingWriteChain = pendingWriteChain.catch(() => undefined).then(run);

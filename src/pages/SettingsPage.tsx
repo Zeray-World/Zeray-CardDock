@@ -80,6 +80,7 @@ import {
 import {
   useTrayMenuConfig,
   hydrateTrayMenuConfig,
+  getTrayMenuConfigSnapshot,
   TRAY_MENU_CUSTOM_LIMIT,
   TRAY_MENU_GROUP_LIMIT,
 } from "@/lib/tray-menu-config";
@@ -1399,6 +1400,18 @@ function AppearanceSettings() {
 
   // ── 自定义程序右键菜单（托盘右键）──
   const [trayMenuCfg, setTrayMenuCfg] = useTrayMenuConfig();
+  // 名称用本地草稿编辑：onChange 只存原始字符串（空格、空串都原样保留），onBlur 才清洗提交。
+  // 否则受控值每敲一键就被 cleanLabel 归一化（吃空格、空串立刻回弹默认文案），没法正常输入。
+  const [openLabelDraft, setOpenLabelDraft] = useState(trayMenuCfg.openLabel);
+  const [exitLabelDraft, setExitLabelDraft] = useState(trayMenuCfg.exitLabel);
+  const [openLabelFocused, setOpenLabelFocused] = useState(false);
+  const [exitLabelFocused, setExitLabelFocused] = useState(false);
+  useEffect(() => {
+    if (!openLabelFocused) setOpenLabelDraft(trayMenuCfg.openLabel);
+  }, [trayMenuCfg.openLabel, openLabelFocused]);
+  useEffect(() => {
+    if (!exitLabelFocused) setExitLabelDraft(trayMenuCfg.exitLabel);
+  }, [trayMenuCfg.exitLabel, exitLabelFocused]);
   type MenuPickItem = { id: string; name: string; path: string; pageName: string; tabName: string };
   const [menuPickItems, setMenuPickItems] = useState<MenuPickItem[]>([]);
   useEffect(() => {
@@ -1424,6 +1437,14 @@ function AppearanceSettings() {
           }
         }
         setMenuPickItems(out);
+        // 自动清理已删除卡片残留的旧 id：幽灵 id 不在列表渲染、无法取消勾选，
+        // 却会把 customItemIds.length 顶满 3 个上限导致再也勾不了新程序。
+        const validIds = new Set(out.map((it) => it.id));
+        const curIds = getTrayMenuConfigSnapshot().customItemIds;
+        const cleanedIds = curIds.filter((id) => validIds.has(id));
+        if (cleanedIds.length !== curIds.length) {
+          setTrayMenuCfg({ customItemIds: cleanedIds });
+        }
       } catch {
         /* 读失败保持空列表 */
       }
@@ -1439,7 +1460,8 @@ function AppearanceSettings() {
     };
   }, []);
   const toggleCustomMenuId = (id: string) => {
-    const cur = trayMenuCfg.customItemIds;
+    // 上限判断只用「当前还存在的卡片」id，残留旧 id 既不算满也不能挡住取消/新增
+    const cur = trayMenuCfg.customItemIds.filter((x) => menuPickItems.some((it) => it.id === x));
     if (cur.includes(id)) {
       setTrayMenuCfg({ customItemIds: cur.filter((x) => x !== id) });
       return;
@@ -2165,12 +2187,14 @@ function AppearanceSettings() {
                 size="xs"
                 w="136px"
                 maxLength={24}
-                value={trayMenuCfg.openLabel}
-                onChange={(e) => setTrayMenuCfg({ openLabel: e.target.value })}
+                value={openLabelDraft}
+                onFocus={() => setOpenLabelFocused(true)}
+                onChange={(e) => setOpenLabelDraft(e.target.value)}
                 onBlur={(e) => {
-                  const v = e.target.value.replace(/\s+/g, " ").trim();
-                  if (!v) setTrayMenuCfg({ openLabel: "打开主界面" });
-                  else if (v !== e.target.value) setTrayMenuCfg({ openLabel: v });
+                  setOpenLabelFocused(false);
+                  const v = e.target.value.replace(/\s+/g, " ").trim().slice(0, 24) || "打开主界面";
+                  setOpenLabelDraft(v);
+                  if (v !== trayMenuCfg.openLabel) setTrayMenuCfg({ openLabel: v });
                 }}
                 borderRadius="md"
                 fontSize="xs"
@@ -2196,12 +2220,14 @@ function AppearanceSettings() {
                 size="xs"
                 w="136px"
                 maxLength={24}
-                value={trayMenuCfg.exitLabel}
-                onChange={(e) => setTrayMenuCfg({ exitLabel: e.target.value })}
+                value={exitLabelDraft}
+                onFocus={() => setExitLabelFocused(true)}
+                onChange={(e) => setExitLabelDraft(e.target.value)}
                 onBlur={(e) => {
-                  const v = e.target.value.replace(/\s+/g, " ").trim();
-                  if (!v) setTrayMenuCfg({ exitLabel: "退出" });
-                  else if (v !== e.target.value) setTrayMenuCfg({ exitLabel: v });
+                  setExitLabelFocused(false);
+                  const v = e.target.value.replace(/\s+/g, " ").trim().slice(0, 24) || "退出";
+                  setExitLabelDraft(v);
+                  if (v !== trayMenuCfg.exitLabel) setTrayMenuCfg({ exitLabel: v });
                 }}
                 borderRadius="md"
                 fontSize="xs"
@@ -3029,7 +3055,17 @@ function AppearanceSettings() {
                                         (p, i) => i !== index && p === removedPath
                                       );
                                       if (!usedByTimeGroup && !stillInList) {
-                                        void deleteBackgroundAsset(removedPath);
+                                        void deleteBackgroundAsset(removedPath).then((r) => {
+                                          if (r && r.ok === false) {
+                                            toast({
+                                              title: "背景文件未能完全删除",
+                                              description: r.message || "文件仍被占用，可在 backgrounds 文件夹中手动清理",
+                                              status: "warning",
+                                              duration: 4200,
+                                              isClosable: true,
+                                            });
+                                          }
+                                        });
                                       }
                                     }
                                   }}
@@ -4081,10 +4117,26 @@ function AudioSettings() {
     }
   };
 
-  const handleRemoveTrack = (index: number) => {
+  const handleRemoveTrack = async (index: number) => {
     if (audioStopped) return;
-    const removed = removeTrack(index);
-    if (removed && removed.file) void deleteAudioAsset(removed.file);
+    const target = tracks[index];
+    if (!target) return;
+    // 先确认后端真的把 audio/ 文件删掉了再动列表：以前先 removeTrack 再忽略删除结果，
+    // 只读或占用导致后端删除失败时列表已没、文件却永久残留在磁盘上。
+    if (target.file) {
+      const r = await deleteAudioAsset(target.file).catch(() => ({ ok: false, message: "删除请求失败" }));
+      if (!r.ok && r.message !== "当前不在桌面环境") {
+        toast({
+          title: "音乐文件删除失败，已保留在列表中",
+          description: r.message || "文件可能正被播放或权限不足，可停止播放后重试",
+          status: "error",
+          duration: 4200,
+          isClosable: true,
+        });
+        return;
+      }
+    }
+    removeTrack(index);
   };
 
   const sourceCapsule = (
@@ -4392,7 +4444,7 @@ function AudioSettings() {
                         onClick={(e) => {
                           e.stopPropagation();
                           if (audioStopped) return;
-                          handleRemoveTrack(index);
+                          void handleRemoveTrack(index);
                         }}
                       />
                     </Box>

@@ -43,6 +43,8 @@ export interface WallpaperDownloadEventDetail {
 
 let tasks: Record<string, WallpaperDownloadTask> = {};
 const timers = new Map<string, number>();
+// 轮询链代数令牌：同一 sourcePath 只认最新一个 token，旧链在途请求返回后因 token 不符自动退出，不再多链并发
+const pollTokens = new Map<string, symbol>();
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -60,6 +62,12 @@ function clearTimer(sourcePath: string): void {
     window.clearTimeout(t);
     timers.delete(sourcePath);
   }
+}
+
+/** 彻底停止该任务的轮询：清 timer 同时作废当前 token，使仍在途的 tick 返回后立即退出 */
+function stopPolling(sourcePath: string): void {
+  clearTimer(sourcePath);
+  pollTokens.delete(sourcePath);
 }
 
 function announce(detail: WallpaperDownloadEventDetail): void {
@@ -87,23 +95,35 @@ export function useWallpaperDownloads(): Record<string, WallpaperDownloadTask> {
 }
 
 function pollJob(sourcePath: string, jobId: string, file: string, name: string, size: number): void {
+  const token = Symbol("wp-poll");
+  pollTokens.set(sourcePath, token);
+  const alive = () => pollTokens.get(sourcePath) === token;
   const tick = async () => {
+    if (!alive()) return;
     const cur = tasks[sourcePath];
-    if (!cur || cur.jobId !== jobId) return; // 已被取消 / 替换
+    if (!cur || cur.jobId !== jobId || cur.state !== "downloading") {
+      stopPolling(sourcePath);
+      return;
+    }
     let p;
     try {
       p = await getWallpaperDownloadProgress(jobId);
     } catch (e) {
-      clearTimer(sourcePath);
+      if (!alive()) return; // 已取消/被新链取代时，在途异常不再覆盖 cancelled 状态
+      stopPolling(sourcePath);
       const msg = `查询下载进度失败：${e instanceof Error ? e.message : String(e)}`;
-      setTask(sourcePath, { ...cur, state: "error", message: msg });
+      setTask(sourcePath, { ...tasks[sourcePath], state: "error", message: msg });
       announce({ type: "error", sourcePath, name, message: msg });
       return;
     }
+    if (!alive()) return; // 在途期间被取消/替换：直接退出旧链，绝不发完成或失败事件
     const still = tasks[sourcePath];
-    if (!still || still.jobId !== jobId) return;
+    if (!still || still.jobId !== jobId || still.state !== "downloading") {
+      stopPolling(sourcePath);
+      return;
+    }
     if (p.state === "done") {
-      clearTimer(sourcePath);
+      stopPolling(sourcePath);
       const finalFile = p.file || file;
       const finalSize = p.size || size;
       setTask(sourcePath, { ...still, state: "done", percent: 100, file: finalFile, size: finalSize });
@@ -111,19 +131,19 @@ function pollJob(sourcePath: string, jobId: string, file: string, name: string, 
       return;
     }
     if (p.state === "cancelled") {
-      clearTimer(sourcePath);
+      stopPolling(sourcePath);
       setTask(sourcePath, { ...still, state: "cancelled", percent: 0, message: "已取消下载" });
       announce({ type: "cancelled", sourcePath, name, message: "已取消下载" });
       return;
     }
     if (p.state === "error" || p.state === "missing" || !p.ok) {
-      clearTimer(sourcePath);
+      stopPolling(sourcePath);
       const msg = p.message || (p.state === "missing" ? "下载中断（程序可能已重启）" : "下载失败");
       setTask(sourcePath, { ...still, state: "error", message: msg });
       announce({ type: "error", sourcePath, name, message: msg });
       return;
     }
-    // copying / converting：更新进度，继续轮询
+    // copying / converting：更新进度，继续轮询（同一 token 唯一一条链）
     setTask(sourcePath, { ...still, percent: p.percent, stage: p.stage || "copying" });
     timers.set(sourcePath, window.setTimeout(() => void tick(), 300));
   };
@@ -177,6 +197,11 @@ export async function beginWallpaperDownload(item: {
     announce({ type: "done", sourcePath, name: item.name, file: finalFile, size: finalSize });
     return;
   }
+  // 启动 IPC 往返期间用户已点取消（state 已置 cancelled）：立即补取消刚拿到的后端任务，不重新置 downloading
+  if (tasks[sourcePath]?.state !== "downloading") {
+    if (res.job_id) void cancelWallpaperDownload(res.job_id).catch(() => {});
+    return;
+  }
   const task: WallpaperDownloadTask = {
     ...base,
     jobId: res.job_id,
@@ -187,17 +212,19 @@ export async function beginWallpaperDownload(item: {
   pollJob(sourcePath, res.job_id, res.file, item.name, task.size);
 }
 
-/** 取消下载：后端在下一个分块前中止并清理 .part，随后状态变 cancelled */
+/** 取消下载：立即停掉所有轮询链并置 cancelled（防连点重入），后端在下一个分块前中止并清理 .part */
 export async function cancelWallpaperDownloadTask(sourcePath: string): Promise<void> {
   const cur = tasks[sourcePath];
-  if (!cur || cur.state !== "downloading") return;
+  if (!cur || cur.state !== "downloading") return; // 连点第二次时 state 已是 cancelled，直接忽略
+  stopPolling(sourcePath);
+  setTask(sourcePath, { ...cur, state: "cancelled", percent: 0, message: "已取消下载" });
+  announce({ type: "cancelled", sourcePath, name: cur.name, message: "已取消下载" });
   if (cur.jobId) {
     try {
       await cancelWallpaperDownload(cur.jobId);
     } catch {
-      /* 忽略：轮询会给出最终状态 */
+      /* 忽略：状态已是 cancelled */
     }
-    clearTimer(sourcePath);
-    pollJob(sourcePath, cur.jobId, cur.file, cur.name, cur.size);
   }
+  // cur.jobId 为空时 startWallpaperDownload 仍在途，beginWallpaperDownload 返回处会自动补发取消
 }

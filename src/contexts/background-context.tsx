@@ -1350,6 +1350,14 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   // setActiveWallpaperEngineIndexState（不持久化），避免每 10 秒写一次磁盘；
   // 用户手动切换壁纸时才走对应的 *Persist 持久化。
   const carouselTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const videoCompressActiveRef = useRef(false);
+  useEffect(() => {
+    const onCompressActivity = (e: Event) => {
+      videoCompressActiveRef.current = (e as CustomEvent<{ active?: boolean }>).detail?.active === true;
+    };
+    window.addEventListener("bg-video-compress-active", onCompressActivity);
+    return () => window.removeEventListener("bg-video-compress-active", onCompressActivity);
+  }, []);
   const customBgImageCount = customBgImages.length;
   const dynamicBgVideoCount = dynamicBgVideos.length;
   const wallpaperEngineCount = wallpaperEngineItems.length;
@@ -1377,6 +1385,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       carouselTimerRef.current = setInterval(() => {
         // 窗口最小化/隐藏到托盘时暂停轮播，降低后台 CPU 占用
         if (document.hidden) return;
+        // 视频压缩期间暂停轮播：避免切回已释放 / 正在压缩的视频重新挂载 <video> 抢占文件句柄导致替换失败
+        if (videoCompressActiveRef.current) return;
         if (isImageCarousel) {
           setActiveBgIndex((prev) => (prev + 1) % total);
         } else if (isWallpaperCarousel) {

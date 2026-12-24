@@ -92,9 +92,10 @@ def _entry_info(p: Path) -> dict:
         info["size"] = 0 if info["isDir"] else int(st.st_size)
         info["mtime"] = int(st.st_mtime)
         info["ext"] = "" if info["isDir"] else p.suffix.lower()
-    except OSError:
-        # 单个条目读不到（权限/被占用）不该让整次扫描失败
-        pass
+    except OSError as exc:
+        # 记录原始异常：stat 失败的目录若按默认 isDir=False 往下走会被当成文件、不递归子目录，
+        # 导致子目录下所有已有卡误判 removed（diff_dir 会拦截 _stat_error 并作废 removed）。
+        info["_stat_error"] = exc
     return info
 
 
@@ -154,9 +155,11 @@ def _count_descendants(root: Path, depth_left: int, budget: dict) -> dict:
                     elif entry.is_file(follow_symlinks=False):
                         result["files"] += 1
                 except OSError:
+                    result["truncated"] = True
                     continue
     except OSError:
-        pass
+        # 读不了这个目录也当作数不全，绝不返回偏小数字还标 truncated=False
+        result["truncated"] = True
 
     return result
 
@@ -383,6 +386,14 @@ def diff_dir(path: str, existing: list[str], depth: int = 1) -> dict:
                         continue
                     budget["count"] += 1
                     info = _entry_info(Path(entry.path))
+                    stat_err = info.pop("_stat_error", None)
+                    if stat_err is not None:
+                        # stat 失败的条目可能是子目录（权限拒读属性等），没扫进去就不能删它下面的卡：
+                        # 走与 scandir 失败一致的「数据不可信」通道，清空 removed 并标截断。
+                        unreadable.append((str(entry.path), stat_err))
+                        truncated = True
+                        budget["truncated"] = True
+                        continue
                     try:
                         info["rel"] = str(Path(entry.path).relative_to(root))
                     except ValueError:

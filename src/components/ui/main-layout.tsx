@@ -13,6 +13,7 @@ import { useAudio } from "@/contexts/audio-context";
 import { store } from "@/lib/store";
 import { win } from "@/lib/window-bridge";
 import { ExitConfirmDialog } from "./exit-confirm-dialog";
+import { isVideoCompressingKey } from "@/lib/video-compress-store";
 import { StarAskDialog } from "./star-ask-dialog";
 import { pickActiveTimeBgGroup, resolveTimeBgVideo, msUntilNextTimePeriodChange, TIME_SWITCH_FADE_MS } from "@/lib/time-background";
 import { useEscBack } from "@/hooks/use-esc-back";
@@ -157,17 +158,24 @@ export function MainLayout({ children }: MainLayoutProps) {
   }, []);
 
   const handleExitConfirm = useCallback(
-    (minimize: boolean, remember: boolean) => {
+    async (minimize: boolean, remember: boolean) => {
       setExitOpen(false);
       setExitMinPref(minimize);
-      localStorage.setItem("nexbox_exit_minimize_pref", String(minimize));
-      store.set("nexbox_exit_minimize_pref", minimize).then(() => store.save()).catch(() => {});
-      if (remember) {
-        // 「不再提醒」= 把这次选择写进关闭行为；设置页的「关闭行为」会同步显示，
-        // 改回「每次询问」即可恢复弹窗。
-        const behavior = minimize ? "minimize" : "close";
-        localStorage.setItem("nexbox_close_behavior", behavior);
-        store.set("nexbox_close_behavior", behavior).then(() => store.save()).catch(() => {});
+      try {
+        localStorage.setItem("nexbox_exit_minimize_pref", String(minimize));
+        await store.set("nexbox_exit_minimize_pref", minimize);
+        if (remember) {
+          // 「不再提醒」= 把这次选择写进关闭行为；设置页的「关闭行为」会同步显示，
+          // 改回「每次询问」即可恢复弹窗。
+          const behavior = minimize ? "minimize" : "close";
+          localStorage.setItem("nexbox_close_behavior", behavior);
+          await store.set("nexbox_close_behavior", behavior);
+        }
+        // store.save() 在 browser-mock 中已真正落盘 设置.json 后才 resolve：
+        // 必须等它写完再 confirmExit（confirmExit 会立即销毁 WebView，定时器不再执行）。
+        await store.save();
+      } catch {
+        /* 本地缓存写入失败不阻止退出（后端 confirm_exit 仍会写 窗口设置.json） */
       }
       void win.confirmExit(minimize, remember);
     },
@@ -258,11 +266,11 @@ export function MainLayout({ children }: MainLayoutProps) {
   // 按当前模式重新挂载播放新文件（路径不变，本地服务 no-store，重新加载即读到压缩后的视频）。
   useEffect(() => {
     const onRestore = () => {
-      if (backgroundMode === "dynamic" && dynamicBgVideo) {
+      if (backgroundMode === "dynamic" && dynamicBgVideo && !isVideoCompressingKey(dynamicBgVideo)) {
         setRetainedVideo(dynamicBgVideo);
-      } else if (backgroundMode === "wallpaper" && wallpaperEngineVideo) {
+      } else if (backgroundMode === "wallpaper" && wallpaperEngineVideo && !isVideoCompressingKey(wallpaperEngineVideo)) {
         setRetainedVideo(wallpaperEngineVideo);
-      } else if (backgroundMode === "time" && timeBgVideo) {
+      } else if (backgroundMode === "time" && timeBgVideo && !isVideoCompressingKey(timeBgVideo)) {
         setRetainedVideo(timeBgVideo);
       }
     };
@@ -320,10 +328,10 @@ export function MainLayout({ children }: MainLayoutProps) {
         setRetainedVideo(null);
         retainedVideoRef.current = null;
       } else if (prev && prev !== next) {
-        startTimeSwitch(next);
+        if (!isVideoCompressingKey(next)) startTimeSwitch(next);
       } else if (!prev) {
         // 首次进入时间变换 / 之前没有可用视频：直接换源，普通淡入
-        setRetainedVideo(next);
+        if (!isVideoCompressingKey(next)) setRetainedVideo(next);
       }
       lastTimeVideoRef.current = next;
     } else {
@@ -332,9 +340,10 @@ export function MainLayout({ children }: MainLayoutProps) {
       pendingTimeVideoRef.current = null;
       setTimeSwitchPhase("idle");
       if (backgroundMode === "dynamic" && dynamicBgVideo) {
-        setRetainedVideo(dynamicBgVideo);
+        // 目标正被压缩（例如轮播切到压缩队列里的视频）：保持已释放状态，不挂载 <video> 抢句柄
+        if (!isVideoCompressingKey(dynamicBgVideo)) setRetainedVideo(dynamicBgVideo);
       } else if (backgroundMode === "wallpaper" && wallpaperEngineVideo) {
-        setRetainedVideo(wallpaperEngineVideo);
+        if (!isVideoCompressingKey(wallpaperEngineVideo)) setRetainedVideo(wallpaperEngineVideo);
       }
     }
   }, [backgroundMode, timeBgVideo, dynamicBgVideo, wallpaperEngineVideo, startTimeSwitch, clearTimeSwitchTimer]);
@@ -885,7 +894,9 @@ export function MainLayout({ children }: MainLayoutProps) {
         isOpen={exitOpen}
         initialMinimize={exitMinPref}
         onCancel={handleExitCancel}
-        onConfirm={handleExitConfirm}
+        onConfirm={(m, r) => {
+          void handleExitConfirm(m, r);
+        }}
       />
       <StarAskDialog
         isOpen={starAskCount > 0}

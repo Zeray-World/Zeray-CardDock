@@ -187,6 +187,23 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
     }
   };
 
+  // 串行化写盘链：防止连续两次写盘「后发起的旧快照先写完、先发起的慢写后落盘」互相覆盖
+  let writeChain: Promise<void> = Promise.resolve();
+  const enqueueWriteSettingsFile = (): Promise<void> => {
+    writeChain = writeChain.catch(() => undefined).then(() => writeSettingsFile());
+    return writeChain;
+  };
+
+  /** 取消 300ms 防抖并立即把当前内存快照写进 设置.json，返回真正写完的 Promise */
+  const flushFileSave = (): Promise<void> => {
+    if (fileSaveTimer) {
+      clearTimeout(fileSaveTimer);
+      fileSaveTimer = null;
+    }
+    if (!settingsHydrated || settingsReadOnly) return Promise.resolve();
+    return enqueueWriteSettingsFile();
+  };
+
   /** 300ms 内的连续改动合并成一次写盘（拖主题色滑杆别每次都写整份文件） */
   const queueFileSave = () => {
     if (!settingsHydrated) return;
@@ -194,7 +211,7 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
     if (fileSaveTimer) clearTimeout(fileSaveTimer);
     fileSaveTimer = setTimeout(() => {
       fileSaveTimer = null;
-      void writeSettingsFile();
+      void enqueueWriteSettingsFile();
     }, 300);
   };
 
@@ -353,14 +370,15 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
           queueFileSave();
           return;
         case "plugin:store|save":
-          // 显式 save 要取消挂起的 autoSave，避免写两次（与真实 store 一致）
+          // 显式 save 要取消挂起的 autoSave，避免写两次（与真实 store 一致）。
+          // 必须返回真正写盘完成的 Promise：以前只 queueFileSave() 排 300ms 防抖就立即 resolve，
+          // 调用方 await store.save() 后马上关窗时设置根本没写进 设置.json。
           if (autoSaveTimer) {
             clearTimeout(autoSaveTimer);
             autoSaveTimer = null;
           }
           persist();
-          queueFileSave();
-          return;
+          return flushFileSave();
         case "plugin:store|reload":
           return;
       }

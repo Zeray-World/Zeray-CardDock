@@ -193,7 +193,11 @@ async function collectEntries(folderPath: string, mode: TabSourceMode): Promise<
     }
     const cur = queue.shift()!;
     const sub = await scanDir(cur.path, false);
-    if (!sub.ok) continue;
+    if (!sub.ok) {
+      // 子目录读不了（如无权限）：不能静默当没看见，标记截断让结果提示用户只导了一部分
+      truncated = true;
+      continue;
+    }
     for (const e of sub.entries) {
       if (all.length >= MAX_ENTRIES) {
         truncated = true;
@@ -591,7 +595,7 @@ export async function importFolderToCards(options: ImportOptions): Promise<Impor
   }
 
   const notes: string[] = [];
-  if (collected.truncated) notes.push("目录内容太多，只取了一部分");
+  if (collected.truncated) notes.push("目录内容过多或部分子目录无权限读取，只取了一部分");
   // 超出后端单次复制上限（MAX_COPY_FILES=5000）时必须告诉用户。
   // 后端只复制前 5000 个、返回 ok:true/failed:0，超出的数量放在 skipped 里 ——
   // 不报出来的话用户以为 8000 个全导入了，实际少了 3000 个，事后无从发现。

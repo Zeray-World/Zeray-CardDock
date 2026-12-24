@@ -251,6 +251,16 @@ function shortenVerb(t: string): string {
 let current: IslandItem | null = null;
 // 持久基线（如更新下载岛）：普通提示显示时被覆盖，提示关闭后自动恢复
 let pending: IslandItem | null = null;
+// 所有仍活跃的持久任务（按最近发起顺序排列）。以前只有一个 pending 槽位，
+// 两个常驻任务（音乐岛 / 添加进度岛）并存时会互相覆盖 pending，导致 closePersistent
+// 因 pending.id 不匹配直接 return、留下 duration:null 的永久幽灵岛。
+const persistentItems = new Map<string, IslandItem>();
+
+function lastPersistentItem(): IslandItem | null {
+  let last: IslandItem | null = null;
+  for (const item of persistentItems.values()) last = item;
+  return last;
+}
 let revision = 0;
 const listeners = new Set<() => void>();
 let idSeed = 0;
@@ -306,18 +316,16 @@ function update(id: string, options: IslandOptions) {
   show({ ...options, id });
 }
 
-/** 显示持久基线（无自动关闭）。若当前正显示普通提示则不覆盖，等待其关闭后由 close() 恢复 */
+/** 显示持久基线（无自动关闭）。普通提示显示时不覆盖普通提示；另一个常驻岛显示时显式替换为新常驻岛 */
 function showPersistent(options: IslandOptions) {
   const next = buildItem({ ...options, duration: null });
+  if (persistentItems.has(next.id)) persistentItems.delete(next.id);
+  persistentItems.set(next.id, next);
   pending = next;
-  if (!current) {
+  if (!current || current.id === next.id || current.persistent) {
+    // 空屏直接显示 / 同 id 原位换内容 / 另一常驻岛让位给新常驻任务（保证新进度可见可取消）
     revision++;
-    current = next;
-    emit();
-  } else if (current.id === next.id) {
-    // 当前已是同 id 基线：直接换内容（触发 replace 动画）
-    revision++;
-    if (current.timer) clearTimeout(current.timer);
+    if (current?.timer) clearTimeout(current.timer);
     current = next;
     emit();
   }
@@ -326,12 +334,15 @@ function showPersistent(options: IslandOptions) {
 /**
  * 更新持久基线。animate=true 触发 replace 动画（状态切换：下载中→完成）；
  * animate=false 静默更新（进度实时刷新，避免每 200ms 缩→扩动画）。
- * 当前正显示普通提示时仅暂存 pending，待其关闭后恢复。
+ * 当前正显示普通提示时仅暂存基线数据，待其关闭后恢复；current 与 pending 独立匹配更新。
  */
 function updatePersistent(id: string, options: IslandOptions, animate = true) {
-  if (!pending || pending.id !== id) return;
-  const next = { ...pending, ...options, id };
-  pending = next;
+  const base = persistentItems.get(id) ?? (pending?.id === id ? pending : current?.id === id ? current : null);
+  if (!base) return;
+  const next: IslandItem = { ...base, ...options, id };
+  if (next.duration === undefined) next.duration = null;
+  if (persistentItems.has(id)) persistentItems.set(id, next);
+  if (pending?.id === id) pending = next;
   if (current?.id === id) {
     if (animate) revision++;
     if (current.timer) clearTimeout(current.timer);
@@ -340,14 +351,20 @@ function updatePersistent(id: string, options: IslandOptions, animate = true) {
   }
 }
 
-/** 关闭持久基线：清除 pending；若正显示基线则淡出，否则不影响当前普通提示 */
+/** 关闭持久基线：独立清理 pending 与登记表；若正显示该岛则切到仍活跃的另一常驻任务或关闭 */
 function closePersistent(id: string) {
-  if (!pending || pending.id !== id) return;
-  pending = null;
+  persistentItems.delete(id);
+  if (pending?.id === id) pending = null;
   if (current?.id === id) {
-    current = null;
+    if (current.timer) clearTimeout(current.timer);
+    const fallback = lastPersistentItem();
+    pending = fallback;
+    current = fallback;
     revision++;
     emit();
+  } else if (!pending) {
+    // 当前显示的是普通提示：把 pending 对齐到仍存活的常驻任务，供普通提示关闭后恢复
+    pending = lastPersistentItem();
   }
 }
 
@@ -432,7 +449,7 @@ export function useDynamicIsland(defaultIcon?: IconKey): DynamicIslandToast {
   return useMemo(() => makeToast(defaultIcon), [defaultIcon]);
 }
 
-function makeToast(defaultIcon?: IconKey): DynamicIslandToast {
+export function makeToast(defaultIcon?: IconKey): DynamicIslandToast {
   const resolveIcon = (options: IslandOptions): IslandOptions => {
     if (options.icon || options.iconKey) return options;
     if (defaultIcon && (options.status === "success" || options.status === "info")) {
@@ -1065,10 +1082,17 @@ export function DynamicIslandHost() {
   const descColor = useColorModeValue("rgba(0,0,0,0.62)", "rgba(255,255,255,0.66)");
   const barTrack = useColorModeValue("rgba(0,0,0,0.08)", "rgba(255,255,255,0.14)");
 
-  // 折叠：只显示精简短文案；展开：显示完整标题 + 详细描述
-  const collapsedText = displayed
-    ? shortenMessage(displayed.title || displayed.description || "")
-    : "";
+  // 折叠：普通提示只显示精简短文案；添加/导入进度岛折叠时也直接露出百分比与当前文件名（或失败原因）
+  const progressVal = displayed?.progress;
+  const collapsedText = !displayed
+    ? ""
+    : displayed.persistent && typeof progressVal === "number"
+      ? displayed.status === "error"
+        ? (displayed.description || "操作失败").slice(0, 24)
+        : progressVal >= 100 && displayed.description === "完成"
+          ? "已完成 100%"
+          : `${Math.round(progressVal)}%${displayed.description ? ` · ${displayed.description}` : ""}`
+      : shortenMessage(displayed.title || displayed.description || "");
   const detailTitle = displayed?.title || displayed?.description || "";
   const detailDesc =
     displayed?.title && displayed?.description ? displayed.description : undefined;

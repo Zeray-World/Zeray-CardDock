@@ -768,6 +768,40 @@ export async function setGlobalHotkeys(combos: string[]): Promise<GlobalHotkeysR
   };
 }
 
+/** 录制热键时临时挂起 / 恢复后端全局热键触发（避免按下旧组合直接触发隐藏窗口） */
+export async function setHotkeySuspended(suspended: boolean): Promise<boolean> {
+  const r = await native.call<{ ok: boolean }>("set_hotkey_suspended", suspended);
+  return !!r?.ok;
+}
+
+export interface MainLogReadResult {
+  ok: boolean;
+  text: string;
+  path: string;
+  size: number;
+  message?: string;
+}
+
+export async function readMainLog(lines = 300): Promise<MainLogReadResult> {
+  const r = await native.call<MainLogReadResult>("read_main_log", lines);
+  return r ?? { ok: false, text: "", path: "", size: 0, message: "当前不在桌面环境" };
+}
+
+export async function clearMainLog(): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("clear_main_log");
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
+export async function openMainLogFolder(): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("open_main_log_folder");
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
+export async function openMainLogFile(): Promise<{ ok: boolean; message: string }> {
+  const r = await native.call<{ ok: boolean; message: string }>("open_main_log_file");
+  return r ?? { ok: false, message: "当前不在桌面环境" };
+}
+
 /* ---- 首页「我的程序」：启动器相关 --------------------------------- */
 
 export interface PickProgramResult {

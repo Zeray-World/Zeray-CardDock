@@ -163,16 +163,30 @@ def check_pip() -> bool:
     return True
 
 
+_IMPORT_CHECK_TARGETS = {"PIL": "PIL.Image"}
+_BROKEN_IMPORTS: set[str] = set()
+
+
 def installed_version(import_name: str) -> str | None:
-    """某个包是否已装；装了返回版本号，没装返回 None。"""
+    """某个包是否可用；可用返回版本号，未装或已损坏返回 None。"""
+    import importlib.util
+
+    target = _IMPORT_CHECK_TARGETS.get(import_name, import_name)
     try:
-        mod = __import__(import_name)
+        mod = __import__(target)
         return getattr(mod, "__version__", "已安装")
     except ImportError:
+        # 包目录存在但子模块缺失（如缺 PIL.Image 的半成品安装）：记入强制重装名单
+        try:
+            if importlib.util.find_spec(import_name) is not None:
+                _BROKEN_IMPORTS.add(import_name)
+        except Exception:
+            pass
         return None
     except Exception:
-        # 导入时抛别的异常说明装了但有问题，仍算「已装」，让 pip 去修
-        return "已安装"
+        # 导入抛 OSError 等异常说明原生组件/DLL 已损坏：按未装处理并强制重装
+        _BROKEN_IMPORTS.add(import_name)
+        return None
 
 
 def show_status() -> tuple[list[tuple[str, str, str]], list[tuple[str, str, str]]]:
@@ -254,8 +268,8 @@ def pick_mirror(forced: str | None) -> dict[str, str]:
 # ── 3. 安装 ──────────────────────────────────────────────────────
 
 
-def pip_install(pkgs: list[str], mirror: dict[str, str]) -> bool:
-    """用指定镜像装一组包。返回是否全部成功。"""
+def pip_install(pkgs: list[str], mirror: dict[str, str], force: bool = False) -> bool:
+    """用指定镜像装一组包。返回是否全部成功。force=True 时强制重装当前包本体。"""
     if not pkgs:
         return True
 
@@ -274,6 +288,8 @@ def pip_install(pkgs: list[str], mirror: dict[str, str]) -> bool:
         "--retries",
         "3",
     ]
+    if force:
+        cmd += ["--force-reinstall", "--no-deps"]
     if mirror["trusted"]:
         cmd += ["--trusted-host", mirror["trusted"]]
     cmd += pkgs
@@ -308,7 +324,17 @@ def install_python_deps(missing: list[tuple[str, str, str]], mirror: dict[str, s
         say("")
         say(f"[安装] 第 {i}/{len(order)} 次尝试，使用 {m['name']}")
         if pip_install(pkgs, m):
-            return True
+            # 对「包目录在但原生模块损坏/子模块缺失」的包强制重装本体（--upgrade 不会重装坏包）
+            broken_now = [pkg for imp, pkg, _ in missing if imp in _BROKEN_IMPORTS]
+            ok_all = True
+            for bp in broken_now:
+                say(f"[修复] 包已损坏，强制重新安装：{bp}")
+                if not pip_install([bp], m, force=True):
+                    ok_all = False
+                    break
+            if ok_all:
+                _BROKEN_IMPORTS.clear()
+                return True
         if i < len(order):
             say("[重试] 换下一个源继续…")
 
@@ -434,7 +460,8 @@ def final_check() -> bool:
     all_ok = True
     for imp, pkg, desc in PYTHON_DEPS:
         # 用子进程 import：本进程可能已经缓存了旧的 import 失败状态
-        code, _out = run([sys.executable, "-c", f"import {imp}"], timeout=60)
+        check_target = _IMPORT_CHECK_TARGETS.get(imp, imp)
+        code, _out = run([sys.executable, "-c", f"import {check_target}"], timeout=60)
         if code == 0:
             say(f"   [OK]  {pkg:<12} 可以正常导入")
         else:

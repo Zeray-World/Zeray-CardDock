@@ -57,6 +57,11 @@ import {
   getArchiveTools,
   installArchiveBackend,
   setGlobalHotkeys,
+  setHotkeySuspended,
+  readMainLog,
+  clearMainLog,
+  openMainLogFolder,
+  openMainLogFile,
   type BackupItem,
   type ArchiveToolsStatus,
   type GlobalHotkeyResult,
@@ -704,6 +709,50 @@ export default function AdvancedPage() {
   const [hotkeySupported, setHotkeySupported] = useState(true);
   const [hotkeyBusy, setHotkeyBusy] = useState(false);
   const [hotkeyRecording, setHotkeyRecording] = useState(false);
+  // 运行日志面板
+  const [logModalOpen, setLogModalOpen] = useState(false);
+  const [logText, setLogText] = useState("");
+  const [logLoading, setLogLoading] = useState(false);
+  const [logBusy, setLogBusy] = useState(false);
+
+  const refreshMainLog = async () => {
+    setLogLoading(true);
+    try {
+      const r = await readMainLog(400);
+      if (r.ok) {
+        setLogText(r.text);
+      } else {
+        setLogText("");
+        toast({
+          title: "读取日志失败",
+          description: r.message || "无法读取 main.log",
+          status: "error",
+          duration: 3600,
+          isClosable: true,
+        });
+      }
+    } finally {
+      setLogLoading(false);
+    }
+  };
+
+  const handleClearMainLog = async () => {
+    if (logBusy) return;
+    setLogBusy(true);
+    try {
+      const r = await clearMainLog();
+      toast({
+        title: r.ok ? "日志已清空" : "清空日志失败",
+        description: r.ok ? "后续运行记录会继续写入 main.log" : r.message || "请稍后重试",
+        status: r.ok ? "success" : "error",
+        duration: 2800,
+        isClosable: true,
+      });
+      if (logModalOpen) await refreshMainLog();
+    } finally {
+      setLogBusy(false);
+    }
+  };
 
   const applyHotkeysResult = (combos: string[], results: GlobalHotkeyResult[]) => {
     setHotkeyCombos(combos);
@@ -799,6 +848,16 @@ export default function AdvancedPage() {
       setHotkeyBusy(false);
     }
   };
+
+  // 录制期间临时挂起后端全局热键（独立 effect 只随布尔状态变化触发一次，cleanup 必恢复）：
+  // 否则已绑定的组合键会被 Win32 RegisterHotKey 截获成 WM_HOTKEY 直接隐藏主窗口
+  useEffect(() => {
+    if (!hotkeyRecording) return;
+    void setHotkeySuspended(true);
+    return () => {
+      void setHotkeySuspended(false);
+    };
+  }, [hotkeyRecording]);
 
   // 录制组合键：只监听一次按键（最多 3 个键，至少一个修饰键 + 一个主键）
   useEffect(() => {
@@ -1794,6 +1853,130 @@ export default function AdvancedPage() {
           )}
         </VStack>
       </LiquidGlassCard>
+
+      {/* ============ 运行日志面板 ============ */}
+      <Box mt={5}>
+        <LiquidGlassCard px={4} py={4} boxShadow="sm">
+          <VStack spacing={3} align="stretch">
+            <HStack justify="space-between" flexWrap="wrap" spacing={2}>
+              <Box>
+                <Text fontSize="sm" fontWeight="semibold" color={labelColor}>
+                  运行日志（排查问题用）
+                </Text>
+                <Text fontSize="xs" color={subLabelColor} mt={1}>
+                  后端与前端关键操作记录在同一文件 main.log（超过 1MB 自动滚动保留最近内容）。遇到问题时可以查看或清掉旧日志复现。
+                </Text>
+              </Box>
+            </HStack>
+            <HStack spacing={2} flexWrap="wrap">
+              <Button
+                size="sm"
+                h="32px"
+                px={3.5}
+                borderRadius="full"
+                bg="rgba(var(--z-accent-rgb), 0.20)"
+                color="var(--z-text)"
+                border="1px solid var(--z-accent-border)"
+                fontSize="12px"
+                fontWeight="normal"
+                _hover={{ bg: "rgba(var(--z-accent-rgb), 0.34)" }}
+                onClick={() => {
+                  setLogModalOpen(true);
+                  void refreshMainLog();
+                }}
+              >
+                一键查看日志
+              </Button>
+              <Button
+                size="sm"
+                h="32px"
+                px={3.5}
+                borderRadius="full"
+                variant="outline"
+                borderColor={cardBorder}
+                color={labelColor}
+                fontSize="12px"
+                fontWeight="normal"
+                isLoading={logBusy}
+                onClick={() => void handleClearMainLog()}
+              >
+                一键清除日志
+              </Button>
+              <Button
+                size="sm"
+                h="32px"
+                px={3.5}
+                borderRadius="full"
+                variant="ghost"
+                fontSize="12px"
+                fontWeight="normal"
+                color={subLabelColor}
+                onClick={() => {
+                  void openMainLogFolder().then((r) => {
+                    if (!r.ok) toast({ title: "打开失败", description: r.message, status: "error", duration: 3200, isClosable: true });
+                  });
+                }}
+              >
+                打开文件所在位置
+              </Button>
+              <Button
+                size="sm"
+                h="32px"
+                px={3.5}
+                borderRadius="full"
+                variant="ghost"
+                fontSize="12px"
+                fontWeight="normal"
+                color={subLabelColor}
+                onClick={() => {
+                  void openMainLogFile().then((r) => {
+                    if (!r.ok) toast({ title: "打开失败", description: r.message, status: "error", duration: 3200, isClosable: true });
+                  });
+                }}
+              >
+                用记事本打开
+              </Button>
+            </HStack>
+          </VStack>
+        </LiquidGlassCard>
+      </Box>
+
+      {/* 日志查看弹窗 */}
+      <Modal isOpen={logModalOpen} onClose={() => setLogModalOpen(false)} isCentered size="3xl">
+        <ModalOverlay bg="var(--z-overlay)" backdropFilter="var(--z-backdrop)" />
+        <ModalContent bg="var(--z-panel-bg)" border="1px solid var(--z-panel-border)" borderRadius="20px" color={labelColor} mx={4}>
+          <ModalHeader fontSize="15px">main.log 最新日志（末尾 400 行）</ModalHeader>
+          <ModalCloseButton color={subLabelColor} />
+          <ModalBody pb={2}>
+            <Box
+              as="pre"
+              maxH="58vh"
+              overflow="auto"
+              px={3}
+              py={2.5}
+              borderRadius="md"
+              border="1px solid"
+              borderColor={cardBorder}
+              bg="rgba(0,0,0,0.28)"
+              fontSize="11px"
+              lineHeight="1.55"
+              whiteSpace="pre-wrap"
+              wordBreak="break-all"
+              userSelect="text"
+            >
+              {logLoading ? "正在读取日志…" : logText || "（暂无日志）"}
+            </Box>
+          </ModalBody>
+          <ModalFooter gap={2}>
+            <Button size="sm" variant="outline" borderColor={cardBorder} color={labelColor} isLoading={logLoading} onClick={() => void refreshMainLog()}>
+              刷新
+            </Button>
+            <Button size="sm" variant="ghost" color={subLabelColor} onClick={() => setLogModalOpen(false)}>
+              关闭
+            </Button>
+          </ModalFooter>
+        </ModalContent>
+      </Modal>
 
       {/* ============ 备份面板 ============ */}
       <BackupsPanel

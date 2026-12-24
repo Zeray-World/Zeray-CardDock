@@ -21,21 +21,18 @@ import { useDynamicIsland } from "@/components/ui/dynamic-island";
 import { useOptimizationFlag } from "@/lib/optimization-settings";
 import {
   scanCompressibleVideos,
-  startVideoCompress,
-  getVideoCompressProgress,
-  cancelVideoCompress,
   type CompressibleVideoItem,
 } from "@/lib/native-bridge";
+import {
+  useVideoCompressSnapshot,
+  setVideoCompressItems,
+  setVideoCompressFps,
+  requestCompressItem,
+  requestCompressAll,
+  cancelCompressCurrent,
+} from "@/lib/video-compress-store";
 
 const FPS_OPTIONS = [15, 30, 45, 60] as const;
-
-type ItemUiStatus = {
-  state: "idle" | "working" | "done" | "error";
-  percent: number;
-  message: string;
-  oldSize?: number;
-  newSize?: number;
-};
 
 function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "0 MB";
@@ -155,37 +152,14 @@ export default function OptimizationPage() {
     }
   }, []);
 
-  /* ── 背景视频压缩 ── */
+  /* ── 背景视频压缩：任务状态与队列在模块级 video-compress-store，切走子菜单卸载本页不中断 ── */
   const [scanning, setScanning] = useState(false);
   const [ffmpegOk, setFfmpegOk] = useState(true);
   const [items, setItems] = useState<CompressibleVideoItem[]>([]);
   const [scanMessage, setScanMessage] = useState("");
   const [fps, setFps] = useState<number>(30);
-  const [statusMap, setStatusMap] = useState<Record<string, ItemUiStatus>>({});
-  const [activeId, setActiveId] = useState<string | null>(null);
-  const pollTimerRef = useRef<number | null>(null);
-  const activeJobRef = useRef<{ jobId: string; item: CompressibleVideoItem } | null>(null);
-  /** 同步锁：从点下压缩到 activeJobRef 赋值之间（有 180ms 等待 + IPC）防止连点并发启动 */
-  const startingRef = useRef(false);
-  const queueRef = useRef<string[]>([]);
-  const itemsRef = useRef<CompressibleVideoItem[]>([]);
-  const fpsRef = useRef(fps);
+  const { statusMap, activeId, listRefreshTick } = useVideoCompressSnapshot();
   const unmountedRef = useRef(false);
-  fpsRef.current = fps;
-
-  const patchStatus = useCallback((id: string, patch: Partial<ItemUiStatus>) => {
-    setStatusMap((prev) => ({
-      ...prev,
-      [id]: { state: "idle", percent: 0, message: "", ...(prev[id] || {}), ...patch },
-    }));
-  }, []);
-
-  const stopPoll = useCallback(() => {
-    if (pollTimerRef.current !== null) {
-      window.clearInterval(pollTimerRef.current);
-      pollTimerRef.current = null;
-    }
-  }, []);
 
   const scan = useCallback(async (silent = false) => {
     if (!silent) setScanning(true);
@@ -207,7 +181,7 @@ export default function OptimizationPage() {
       }
       setFfmpegOk(r.ffmpeg);
       setItems(r.items);
-      itemsRef.current = r.items;
+      setVideoCompressItems(r.items);
       setScanMessage("");
     } finally {
       if (!unmountedRef.current) setScanning(false);
@@ -219,167 +193,22 @@ export default function OptimizationPage() {
     void scan();
     return () => {
       unmountedRef.current = true;
-      stopPoll();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 跑队列里的下一个（一键压缩全部时逐个执行） */
-  const runNextInQueue = useCallback(() => {
-    if (activeJobRef.current || startingRef.current || unmountedRef.current) return;
-    const nextId = queueRef.current.shift();
-    if (!nextId) return;
-    const item = itemsRef.current.find((it) => it.id === nextId);
-    if (!item || !item.compressible) {
-      runNextInQueue();
-      return;
-    }
-    void runItem(item);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  useEffect(() => {
+    setVideoCompressFps(fps);
+  }, [fps]);
 
-  const finishJob = useCallback(async () => {
-    stopPoll();
-    const active = activeJobRef.current;
-    activeJobRef.current = null;
-    if (unmountedRef.current) return;
-    // 压完让主布局按当前背景重新加载视频（路径不变，服务端 no-store，会读到新文件）
-    try {
-      window.dispatchEvent(new CustomEvent("bg-video-restore"));
-    } catch {
-      /* 忽略 */
-    }
-    await scan(true);
-    if (unmountedRef.current) return;
-    setActiveId(null);
-    // 队列里还有就继续下一个
-    if (queueRef.current.length > 0) {
-      window.setTimeout(() => runNextInQueue(), 260);
-    }
-  }, [runNextInQueue, scan, stopPoll]);
-
-  const pollOnce = useCallback(async () => {
-    const active = activeJobRef.current;
-    if (!active) {
-      stopPoll();
-      return;
-    }
-    const p = await getVideoCompressProgress(active.jobId);
-    if (unmountedRef.current || !activeJobRef.current || activeJobRef.current.jobId !== active.jobId) return;
-    const id = active.item.id;
-    if (p.state === "running") {
-      patchStatus(id, { state: "working", percent: p.percent });
-      return;
-    }
-    if (p.state === "done") {
-      patchStatus(id, {
-        state: "done",
-        percent: 100,
-        oldSize: p.old_size || active.item.size,
-        newSize: p.new_size,
-        message: "",
-      });
-      toast({
-        title: "视频压缩完成",
-        description: `${p.name || active.item.name}：${formatBytes(p.old_size || active.item.size)} → ${formatBytes(p.new_size)}（1080P / ${p.fps || fpsRef.current}fps）`,
-        status: "success",
-        duration: 4200,
-        isClosable: true,
-      });
-      await finishJob();
-      return;
-    }
-    if (p.state === "cancelled") {
-      patchStatus(id, { state: "idle", percent: 0, message: "" });
-      toast({ title: "已取消压缩", description: active.item.name, status: "info", duration: 2600, isClosable: true });
-      queueRef.current = [];
-      await finishJob();
-      return;
-    }
-    // error / missing
-    const msg = p.message || (p.state === "missing" ? "压缩任务丢失（程序可能已重启）" : "压缩失败");
-    patchStatus(id, { state: "error", percent: 0, message: msg });
-    toast({
-      title: "视频压缩失败",
-      description: `${active.item.name}：${msg}`,
-      status: "error",
-      duration: 6000,
-      isClosable: true,
-    });
-    await finishJob();
-  }, [finishJob, patchStatus, stopPoll, toast]);
-
-  const startPolling = useCallback(() => {
-    stopPoll();
-    pollTimerRef.current = window.setInterval(() => void pollOnce(), 450);
-  }, [pollOnce, stopPoll]);
-
-  const runItem = useCallback(
-    async (item: CompressibleVideoItem) => {
-      if (activeJobRef.current || startingRef.current) return;
-      if (!item.compressible) {
-        toast({ title: "无法压缩", description: item.reason || "该视频不支持压缩", status: "warning", duration: 3200, isClosable: true });
-        return;
-      }
-      startingRef.current = true;
-      patchStatus(item.id, { state: "working", percent: 0, message: "" });
-      setActiveId(item.id);
-      try {
-        // 先让主布局卸载正在播放 / 隐藏缓存着这个视频的 <video>，释放 Windows 文件句柄
-        try {
-          window.dispatchEvent(new CustomEvent("bg-video-release", { detail: { key: item.playingKey } }));
-        } catch {
-          /* 忽略 */
-        }
-        await new Promise<void>((r) => window.setTimeout(r, 180));
-        if (unmountedRef.current) return;
-        const r = await startVideoCompress(item.kind, item.target, fpsRef.current);
-        if (unmountedRef.current) return;
-        if (!r.ok) {
-          patchStatus(item.id, { state: "error", percent: 0, message: r.message || "无法开始压缩" });
-          setActiveId(null);
-          toast({
-            title: "无法开始压缩",
-            description: r.message || "请稍后重试",
-            status: "error",
-            duration: 4500,
-            isClosable: true,
-          });
-          // 「一键压缩全部」时这一项没启动成功，队列后面还有项就继续，不能整队停住
-          if (queueRef.current.length > 0) {
-            window.setTimeout(() => runNextInQueue(), 260);
-          }
-          return;
-        }
-        activeJobRef.current = { jobId: r.job_id, item };
-        startPolling();
-      } finally {
-        startingRef.current = false;
-      }
-    },
-    [patchStatus, runNextInQueue, startPolling, toast]
-  );
-
-  const cancelCurrent = useCallback(async () => {
-    const active = activeJobRef.current;
-    if (!active) return;
-    queueRef.current = [];
-    const r = await cancelVideoCompress(active.jobId);
-    if (!r.ok) {
-      toast({ title: "取消失败", description: r.message || "无法取消压缩任务", status: "warning", duration: 3000, isClosable: true });
-    }
-  }, [toast]);
+  // 后台任务收尾后刷新一次列表（文件大小已变化），挂载状态下保持数据新鲜
+  useEffect(() => {
+    if (listRefreshTick > 0) void scan(true);
+  }, [listRefreshTick, scan]);
 
   const compressAll = useCallback(() => {
-    if (activeJobRef.current || startingRef.current) return;
-    const ids = itemsRef.current.filter((it) => it.compressible && statusMap[it.id]?.state !== "done").map((it) => it.id);
-    if (ids.length === 0) {
-      toast({ title: "没有需要压缩的视频", description: "可压缩项都已处理或列表为空", status: "info", duration: 2600, isClosable: true });
-      return;
-    }
-    queueRef.current = ids;
-    runNextInQueue();
-  }, [runNextInQueue, statusMap, toast]);
+    requestCompressAll();
+  }, []);
 
   const compressibleCount = useMemo(() => items.filter((it) => it.compressible).length, [items]);
   const totalBytes = useMemo(() => items.reduce((sum, it) => sum + (it.size || 0), 0), [items]);
@@ -617,7 +446,7 @@ export default function OptimizationPage() {
                               borderColor={cardBorder}
                               leftIcon={<LuX size={11} />}
                               isDisabled={!isActive}
-                              onClick={() => void cancelCurrent()}
+                              onClick={() => void cancelCompressCurrent()}
                               _hover={{ bg: "rgba(220,60,60,0.12)" }}
                               data-compress-cancel="1"
                             >
@@ -636,7 +465,7 @@ export default function OptimizationPage() {
                             leftIcon={<LuDownload size={11} />}
                             isDisabled={!ffmpegOk || !it.compressible || !!activeId}
                             isLoading={false}
-                            onClick={() => void runItem(it)}
+                            onClick={() => requestCompressItem(it)}
                             data-compress-btn={it.id}
                           >
                             {st.state === "error" ? "重试" : st.state === "done" ? "再压一次" : "压缩"}

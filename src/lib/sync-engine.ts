@@ -345,6 +345,16 @@ export async function syncTabWithSource(
     if (!srcRoot) return false;
     return k === srcRoot || k.startsWith(srcRoot + "/");
   };
+  // 只删落在当前 mode/depth 实际扫描范围内的卡：files / folders 模式只扫第一层，
+  // 用户重定向或额外导入到子目录里的卡根本没参与本次扫描，不能因出现在 removed 而误删。
+  const inSourceScope = (p: string): boolean => {
+    if (!inSourceDir(p)) return false;
+    const k = normalizeStoredPath(p);
+    const rel = k.slice(srcRoot.length).replace(/^\/+/, "");
+    if (!rel) return false;
+    if (source.mode === "files" || source.mode === "folders") return !rel.includes("/");
+    return true;
+  };
 
   const removedSet = new Set(diff.removed.map((p) => normalizeStoredPath(p)));
   const keptItems: LauncherItem[] = [];
@@ -359,7 +369,8 @@ export async function syncTabWithSource(
       isAuto &&
       removedSet.has(key) &&
       !isShortcutItem(it) &&
-      inSourceDir(it.path)
+      !isIgnored(source, it.path) &&
+      inSourceScope(it.path)
     ) {
       removed += 1;
       continue; // 丢掉这张卡

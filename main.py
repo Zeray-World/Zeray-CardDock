@@ -695,6 +695,20 @@ def _copy_audio_file_to_dir(src: Path, audio_dir: Path) -> dict:
         src_size = 0
         digest = hashlib.sha1(str(src).encode()).hexdigest()[:10]
     ascii_stem = re.sub(r"[^A-Za-z0-9_-]", "", src.stem)[:40] or "music"
+    # 源文件本身就在输出目录 audio/ 里：直接复用原文件，绝不再复制成「原名_<新哈希>.mp3」
+    try:
+        # 含连续两点 ".." 的文件名虽不含路径分隔符，但会被 _resolve_audio_file 防穿越规则拒绝，
+        # 不能直接复用原名（否则加成功却 404、重启被剔除），落到下面哈希重命名复制分支。
+        if src.resolve().parent == audio_dir.resolve() and ".." not in src.name:
+            return {
+                "ok": True,
+                "file": src.name,
+                "name": src.name,
+                "size": src_size,
+                "message": "",
+            }
+    except OSError:
+        pass
     dst = audio_dir / f"{ascii_stem}_{digest}.mp3"
     # 同一源文件已复制过（目标同名且大小一致）→ 直接复用，重复添加 / 批量重扫秒完成
     if dst.is_file() and src_size > 0:
@@ -1467,6 +1481,12 @@ def _transcode_to_h264_mp4(src: Path, dst: Path) -> tuple[bool, str]:
             lines = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()
             reason = lines[-1][:200] if lines else f"ffmpeg 退出码 {proc.returncode}"
             return False, reason
+        # 目标若因同名同 hash 已存在且为只读，Windows 下 os.replace 会失败，先去只读位
+        try:
+            if dst.exists() and not (dst.stat().st_mode & 0o222):
+                os.chmod(dst, 0o666)
+        except OSError:
+            pass
         os.replace(tmp, dst)
         return True, ""
     except Exception as exc:
@@ -1826,10 +1846,22 @@ def _copy_atomic(src: Path, dst: Path, on_progress=None) -> None:
         actual = tmp.stat().st_size
         if actual != expected:
             raise OSError(f"复制不完整（期望 {expected} 字节，实际 {actual} 字节）")
+        # copy2/copystat 会把源文件的「只读」属性一起带过来：必须清掉，否则落盘后的文件
+        # 删除（unlink）和下次覆盖（os.replace 到只读目标）都会抛 PermissionError [WinError 5]。
+        try:
+            os.chmod(tmp, 0o666)
+        except OSError:
+            pass
+        try:
+            if dst.exists() and not (dst.stat().st_mode & 0o222):
+                os.chmod(dst, 0o666)
+        except OSError:
+            pass
         os.replace(tmp, dst)
     finally:
         try:
             if tmp.exists():
+                os.chmod(tmp, 0o666)
                 tmp.unlink()
         except OSError:
             pass
@@ -1989,21 +2021,25 @@ def write_autostart(enable: bool, command: str) -> bool:
         return False
 
 
+_LOG_LOCK = threading.RLock()
+
+
 def log(msg: str) -> None:
     """打印日志，同时追加到项目根 main.log。
 
     为什么要落文件：窗口启动后 stdout 就看不到了（双击启动时连控制台都没有），
     用户报「点了没反应」这类问题时，唯一能定位的依据就是后端有没有收到调用。
-    日志按大小滚动（超过 1MB 截断重来），避免无限增长。
+    日志按大小滚动（超过 1MB 截断重来），避免无限增长。加锁防多线程并发滚动互相覆盖。
     """
     print(msg, flush=True)
     try:
-        # 简单滚动：超过 1MB 就只保留最近的部分
-        if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1024 * 1024:
-            tail = LOG_FILE.read_text(encoding="utf-8", errors="replace")[-200_000:]
-            LOG_FILE.write_text(tail, encoding="utf-8")
-        with LOG_FILE.open("a", encoding="utf-8") as f:
-            f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg + "\n")
+        with _LOG_LOCK:
+            # 简单滚动：超过 1MB 就只保留最近的部分
+            if LOG_FILE.exists() and LOG_FILE.stat().st_size > 1024 * 1024:
+                tail = LOG_FILE.read_text(encoding="utf-8", errors="replace")[-200_000:]
+                LOG_FILE.write_text(tail, encoding="utf-8")
+            with LOG_FILE.open("a", encoding="utf-8") as f:
+                f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + msg + "\n")
     except Exception:
         # 写日志失败绝不能影响主流程
         pass
@@ -2088,6 +2124,28 @@ def pick_free_port(preferred: int | None = None, wait_seconds: float = 8.0) -> i
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+# 新实例双击启动时通知已有实例唤出窗口的回调（main() 里绑定到 Api 实例）
+_ON_ACTIVATE_REQUEST = None
+
+
+def _try_activate_running_instance(port: int) -> bool:
+    """若固定端口上跑的是本程序的已有实例，请它把主窗口唤到前台。
+
+    只有收到约定的 token 才返回 True：如果 5200 端口只是被其它无关软件占用，
+    会返回 404 / SPA 页面 / 非约定内容，返回 False 让调用方走原来的换随机端口逻辑。
+    """
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(f"http://127.0.0.1:{port}/__zeray_activate", method="GET")
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            body = resp.read(256).decode("utf-8", errors="ignore")
+        return "zeray-activated-ok" in body
+    except Exception as exc:
+        log(f"[实例] 尝试唤醒已有实例失败（将按原流程换端口）：{type(exc).__name__}: {exc}")
+        return False
 
 
 class QuietHandler(http.server.SimpleHTTPRequestHandler):
@@ -2275,6 +2333,22 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         self._bg_serve_path = None
+        # 单实例唤醒内部接口：已有实例收到后把主窗口切到前台，新实例收到 token 后直接退出
+        if self.path.split("?", 1)[0] == "/__zeray_activate":
+            cb = _ON_ACTIVATE_REQUEST
+            if cb is not None:
+                try:
+                    threading.Thread(target=cb, name="activate-existing", daemon=True).start()
+                except Exception:
+                    pass
+            body = b"zeray-activated-ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+            return
         try:
             if self._try_spa_fallback():
                 return
@@ -2545,7 +2619,11 @@ def write_window_prefs(prefs: dict) -> bool:
     用户明明设过「直接退出」却被弹框问。
     做法：先写同目录临时文件并 fsync，再用 os.replace 原子替换。
     """
-    tmp_file = WINDOW_PREFS_FILE.with_name(WINDOW_PREFS_FILE.name + ".tmp")
+    # 临时名带 pid + 线程 id：_PREFS_LOCK 只是进程内锁，跨进程多实例并发写时
+    # 固定 .tmp 会互相截断/覆盖内容，或一方 replace 后另一方找不到 .tmp。
+    tmp_file = WINDOW_PREFS_FILE.with_name(
+        f"{WINDOW_PREFS_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
     try:
         text = json.dumps(prefs, ensure_ascii=False, indent=2)
     except (TypeError, ValueError) as exc:
@@ -2557,7 +2635,18 @@ def write_window_prefs(prefs: dict) -> bool:
                 f.write(text)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_file, WINDOW_PREFS_FILE)  # 原子替换：磁盘上只有旧内容或新内容
+            # Windows 上另一个进程正在读目标文件时 os.replace 可能抛 WinError 5/32，短重试几次
+            last_exc: OSError | None = None
+            for attempt in range(6):
+                try:
+                    os.replace(tmp_file, WINDOW_PREFS_FILE)  # 原子替换：磁盘上只有旧内容或新内容
+                    last_exc = None
+                    break
+                except OSError as exc:
+                    last_exc = exc
+                    time.sleep(0.05 * (attempt + 1))
+            if last_exc is not None:
+                raise last_exc
             return True
         except OSError as exc:
             log(f"[窗口] 保存窗口偏好失败：{exc}")
@@ -2572,6 +2661,7 @@ def write_window_prefs(prefs: dict) -> bool:
 # 只支持一个动作：唤出 / 隐藏主窗口；可同时绑定多个组合键（防止某个组合被
 # 系统或其它软件吞掉）。每个组合最多 3 个键（含修饰键），且必须有修饰键。
 # 注册走 Win32 RegisterHotKey + 独立线程消息循环（WM_HOTKEY 投递到注册线程）。
+_HK_SUSPENDED = False
 _HK_MOD_ALT = 0x0001
 _HK_MOD_CONTROL = 0x0002
 _HK_MOD_SHIFT = 0x0004
@@ -2999,7 +3089,8 @@ class Api:
             bak_dir = _user_backup_dir()
             stem = path.stem
             suffix = path.suffix
-            stamp = time.strftime("%Y%m%d_%H%M")
+            # 精确到秒：同分钟内连续两次保存（如多窗口/连续操作）也能各留一份上一版
+            stamp = time.strftime("%Y%m%d_%H%M%S")
             target = bak_dir / f"{stem}.prev_{stamp}{suffix}"
             if not target.exists():
                 shutil.copy2(path, target)
@@ -3297,9 +3388,22 @@ class Api:
         skipped_non_mp3 = 0
         skipped_bad_name: list[dict] = []
         failed: list[dict] = []
+        try:
+            audio_root = audio_dir.resolve()
+        except OSError:
+            audio_root = audio_dir
         for dirpath, dirnames, filenames in os.walk(root):
-            # 跳过隐藏目录（.git 等）按名称排序保证结果稳定
-            dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+            # 跳过隐藏目录（.git 等）按名称排序保证结果稳定；同时剔除输出目录 audio/，
+            # 防止用户选程序根目录或上级目录时把已入库歌曲当新源反复复制。
+            kept_dirs: list[str] = []
+            for d in sorted(d for d in dirnames if not d.startswith(".")):
+                try:
+                    if (Path(dirpath) / d).resolve() == audio_root:
+                        continue
+                except OSError:
+                    pass
+                kept_dirs.append(d)
+            dirnames[:] = kept_dirs
             for fname in sorted(filenames):
                 fpath = Path(dirpath) / fname
                 try:
@@ -3403,6 +3507,10 @@ class Api:
         if target is None:
             return {"ok": False, "message": "文件不存在或路径不合法"}
         try:
+            try:
+                os.chmod(target, 0o666)  # 只读 MP3 先去只读位，否则 Windows 下 unlink 抛 WinError 5
+            except OSError:
+                pass
             target.unlink()
             log(f"[音频] 已删除 {target}")
             return {"ok": True, "message": ""}
@@ -3488,15 +3596,30 @@ class Api:
             # 有 ffmpeg 就转成 H.264；没有就明确报错让用户自己转，绝不静默入库。
             converted = False
             if kind == "video":
-                codec = _mp4_video_codec(src)
-                if codec in _MP4_VIDEO_CODECS_UNSUPPORTED:
+                # WebView2（Chromium）原生只支持 MP4 / WebM 容器：MKV / AVI / MOV 等即便编码是
+                # H.264 也放不出来（直接复制会报成功但背景黑屏/404）。非 MP4/WebM 统一转 H.264 MP4。
+                container_unsupported = suffix not in (".mp4", ".webm")
+                codec = _mp4_video_codec(src) if not container_unsupported else ""
+                if container_unsupported or codec in _MP4_VIDEO_CODECS_UNSUPPORTED:
+                    is_hevc = not container_unsupported and codec in _MP4_VIDEO_CODECS_UNSUPPORTED
+                    reason_label = (
+                        "HEVC（H.265）编码"
+                        if is_hevc
+                        else f"{suffix or '该'} 容器格式"
+                    )
                     if not _find_ffmpeg():
-                        msg = (
-                            "这个视频是 HEVC（H.265）编码，Windows 自带的 WebView 无法解码播放。"
-                            "请把它转成 H.264 编码的 MP4 再选（剪映 / 格式工厂 / HandBrake 都可以），"
-                            "或安装微软「HEVC 视频扩展」后再试。"
-                        )
-                        log(f"[背景] 拒绝 HEVC 视频（没有 ffmpeg 可转码）：{src}")
+                        if is_hevc:
+                            msg = (
+                                "这个视频是 HEVC（H.265）编码，Windows 自带的 WebView 无法解码播放。"
+                                "请把它转成 H.264 编码的 MP4 再选（剪映 / 格式工厂 / HandBrake 都可以），"
+                                "或安装微软「HEVC 视频扩展」后再试。"
+                            )
+                        else:
+                            msg = (
+                                f"这个视频是 {suffix} 容器格式，WebView 无法直接播放，需要 ffmpeg 自动转换（当前未检测到 ffmpeg）。"
+                                "请手动转成 H.264 编码的 MP4 再选。"
+                            )
+                        log(f"[背景] 拒绝不兼容视频（没有 ffmpeg 可转码）：{src}（{reason_label}）")
                         return {"ok": False, "path": "", "name": src.name, "size": 0, "message": msg}
                     # 转码产物固定是 .mp4（H.264 + AAC），文件名带 _h264 后缀：
                     # 和历史上直接拷进来的 HEVC 同名副本区分开，前端靠路径变化重新加载 <video>。
@@ -3504,13 +3627,13 @@ class Api:
                     ok_conv, conv_err = _transcode_to_h264_mp4(src, dst)
                     if not ok_conv:
                         msg = (
-                            f"这个视频是 HEVC（H.265）编码，自动转成兼容格式失败：{conv_err}。"
+                            f"这个视频是{reason_label}，自动转成兼容格式失败：{conv_err}。"
                             "请手动转成 H.264 编码的 MP4 再选。"
                         )
-                        log(f"[背景] HEVC 视频转码失败 {src}：{conv_err}")
+                        log(f"[背景] 视频转码失败 {src}：{conv_err}")
                         return {"ok": False, "path": "", "name": src.name, "size": 0, "message": msg}
                     converted = True
-                    log(f"[背景] HEVC 视频已自动转成 H.264：{src} -> {dst}")
+                    log(f"[背景] 视频已自动转成兼容 H.264 MP4（{reason_label}）：{src} -> {dst}")
 
             # 内容文件名里带 hash（路径+大小+mtime），所以同名必然同内容。
             # 但**不能**因为 exists 就跳过：可能是上次复制中断留下的半截文件。
@@ -3564,7 +3687,23 @@ class Api:
 
         try:
             if resolved.exists():
-                resolved.unlink()
+                # <video> 经本地 HTTP 流式播放时后端仍持有文件句柄；替换/淡出期间立即删
+                # 容易撞 PermissionError，这里做短重试（25×0.2s=5s，覆盖 1.5s 淡出与断流关闭）。
+                last_unlink_exc: OSError | None = None
+                for attempt in range(25):
+                    try:
+                        try:
+                            os.chmod(resolved, 0o666)  # 只读文件先去掉只读位再删
+                        except OSError:
+                            pass
+                        resolved.unlink()
+                        last_unlink_exc = None
+                        break
+                    except OSError as exc:
+                        last_unlink_exc = exc
+                        time.sleep(0.2)
+                if last_unlink_exc is not None:
+                    raise last_unlink_exc
                 log(f"[背景] 已删除 {resolved}")
             # 同步清理隐藏备份：否则用户删除的壁纸会永远残留在
             # backups/backgrounds_backup（界面不允许清理），且下次启动
@@ -3572,6 +3711,10 @@ class Api:
             try:
                 bak = _backgrounds_backup_dir() / resolved.name
                 if bak.is_file():
+                    try:
+                        os.chmod(bak, 0o666)
+                    except OSError:
+                        pass
                     bak.unlink()
                     log(f"[背景] 已同步删除备份副本 {bak}")
             except OSError as exc:
@@ -3645,9 +3788,12 @@ class Api:
                 continue
             try:
                 p = Path(s)
-                if p.exists():
+                if p.exists() and bg_dir is not None and p.resolve().parent == bg_dir:
+                    # 只有文件确实直接位于当前 backgrounds/ 根目录才能直接放行：
+                    # 前端只取 basename 拼 /user-backgrounds/<name>，外部目录或子目录里的
+                    # 文件即使 exists() 为 True 也会 404，必须走下面的同名自愈 / 判不存在。
                     item["exists"] = True
-                    item["path"] = str(p)
+                    item["path"] = str(p.resolve())
                     continue
             except (OSError, ValueError):
                 p = None  # 解析失败就当纯文本处理，下面用 basename 兜底
@@ -4274,8 +4420,11 @@ class Api:
     def _run_video_compress_job(self, job: dict, ffmpeg: str, src: Path, tmp: Path, fps: int) -> None:
         """后台线程：调 ffmpeg 转码，解析 -progress 更新百分比，成功原子替换原视频。"""
         duration = float(job.get("duration") or 0.0)
+        # 两维都必须取偶：-2 只保证「-2 那一维」为偶数，另一维若原样保留 min(1920,iw)
+        # 遇到奇数宽/高（如 1001x600）会配合 yuv420p 报 width/height not divisible by 2。
         vf = (
-            "scale=w='if(gte(iw,ih),min(1920,iw),-2)':h='if(gte(iw,ih),-2,min(1920,ih))',"
+            "scale=w='if(gte(iw,ih),trunc(min(1920,iw)/2)*2,-2)':"
+            "h='if(gte(iw,ih),-2,trunc(min(1920,ih)/2)*2)',"
             f"fps={fps}"
         )
         cmd = [
@@ -4336,8 +4485,18 @@ class Api:
                 log(f"[视频压缩] 已取消：{src.name}")
                 return
             if proc.returncode != 0 or not tmp.is_file() or tmp.stat().st_size <= 0:
-                err_lines = b"".join(err_chunks).decode("utf-8", "replace").strip().splitlines()
-                reason = err_lines[-1][:200] if err_lines else f"ffmpeg 退出码 {proc.returncode}"
+                err_lines = [
+                    ln.strip()
+                    for ln in b"".join(err_chunks).decode("utf-8", "replace").strip().splitlines()
+                    if ln.strip()
+                ]
+                # 末尾几行常只是通用的「Nothing was written / Conversion failed」，优先露出真实报错行
+                meaningful = [
+                    ln for ln in err_lines
+                    if not any(k in ln for k in ("Nothing was written", "Conversion failed", "Error opening output file"))
+                ]
+                tail = (meaningful or err_lines)[-2:]
+                reason = " | ".join(tail)[:200] if tail else f"ffmpeg 退出码 {proc.returncode}"
                 raise OSError(f"转码失败：{reason}")
             new_size = int(tmp.stat().st_size)
             # 原子替换：目标若还被 <video> 占用会 PermissionError，短重试（前端开始前已先释放播放）
@@ -5010,7 +5169,7 @@ class Api:
                     # 阻塞等消息：WM_HOTKEY 由系统投递到本线程消息队列，
                     # PostThreadMessageW(WM_QUIT) 会让 GetMessageW 返回 0 退出。
                     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-                        if msg.message == _HK_WM_HOTKEY:
+                        if msg.message == _HK_WM_HOTKEY and not _HK_SUSPENDED:
                             self._trigger_global_hotkey()
                         else:
                             user32.TranslateMessage(ctypes.byref(msg))
@@ -5061,6 +5220,13 @@ class Api:
             "results": list(self._hotkey_results),
             "message": "" if os.name == "nt" else "全局热键仅支持 Windows",
         }
+
+    def set_hotkey_suspended(self, suspended: bool = False) -> dict:
+        """临时挂起 / 恢复全局热键触发（录制组合键时调用，避免按下旧热键直接隐藏窗口）。"""
+        global _HK_SUSPENDED
+        _HK_SUSPENDED = bool(suspended)
+        log(f"[全局热键] 临时挂起触发：{_HK_SUSPENDED}")
+        return {"ok": True, "suspended": _HK_SUSPENDED}
 
     def set_global_hotkeys(self, combos=None) -> dict:
         """更新全局热键绑定（只能用于「唤出 / 隐藏主窗口」）。"""
@@ -5267,8 +5433,14 @@ class Api:
                     return
                 kind = entry.get("kind") or "program"
                 if kind == "file" or entry.get("isDir"):
-                    # 文件 / 目录：与卡片「系统默认方式打开」一致（资源管理器 / 默认程序）
-                    os.startfile(path)  # type: ignore[attr-defined]
+                    # 文件 / 目录：与卡片「系统默认方式打开」一致（资源管理器 / 默认程序）。
+                    # 卡片 path 可能是相对程序根目录的路径（如 library\xxx），必须先按 APP_DIR 解析，
+                    # 否则从其它工作目录启动时 os.startfile 找不到文件、静默失败只写日志。
+                    resolved = _resolve_app_path(path)
+                    if resolved is None:
+                        log(f"[托盘菜单] 路径无效：{path}")
+                        return
+                    os.startfile(str(resolved))  # type: ignore[attr-defined]
                     return
                 r = self.launch_program(
                     path,
@@ -7134,8 +7306,8 @@ class Api:
                     except OSError:
                         continue
                     total += 1
-                    if len(items) >= cap:
-                        continue
+                    # 先全量收集再排序、最后按 cap 截断（不能先截断再排序：
+                    # 否则排在 cap 之后的 .exe 永远进不了候选，搜索框也搜不到）。
                     try:
                         st = entry.stat(follow_symlinks=False)
                         size = int(st.st_size)
@@ -7167,8 +7339,10 @@ class Api:
             log(f"[入口] 扫描目录失败：{exc}")
             return {**empty, "message": f"扫描失败：{exc}"}
 
-        # 排序：能双击的在前，同类按名字排（大小写不敏感，避免大小写乱序）
+        # 排序：能双击的在前，同类按名字排（大小写不敏感，避免大小写乱序）；排序后再截断到 cap
         items.sort(key=lambda x: (x["_rank"], x["name"].lower()))
+        if cap > 0 and len(items) > cap:
+            items = items[:cap]
 
         # ⭐ 快捷方式补充真实信息（本次改动）：
         # 列表里给 lnk 补上 linkTarget（真身路径）和 targetExists，
@@ -7310,6 +7484,24 @@ class Api:
             #    内部的 _copytree_with_progress 又把 label 覆盖成目录名，
             #    前缀等于白拼。现在改成透传（label 参数一路传到进度字典）。
             progress_label = f"[{idx}/{total}] {label}"
+
+            # 用户明确选了入口文件：复制前先在源目录确认它还在（队列可能已存了几天）。
+            # 不在源里或越界就标失败留在队列，不复制目录——避免生成无主副本或静默降级成整目录卡。
+            want_entry = item["entryRel"].strip()
+            if want_entry and item["source"]:
+                try:
+                    src_root = Path(item["source"]).resolve()
+                    cand = (src_root / want_entry).resolve()
+                    entry_ok = cand.is_file() and (src_root in cand.parents)
+                except (OSError, ValueError):
+                    entry_ok = False
+                if not entry_ok:
+                    item["message"] = f"指定入口文件在源目录中已不存在：{want_entry}（本项未复制，可移除后重选）"
+                    results.append(item)
+                    failed += 1
+                    _copy_progress_finish(error=item["message"])
+                    log(f"[批量] ({idx}/{total}) 跳过（入口不存在）：{want_entry}")
+                    continue
 
             try:
                 r = self.copy_folder_to_library(
@@ -8902,6 +9094,63 @@ class Api:
             return {"ok": False, "message": f"打开链接失败：{exc}"}
 
     # ---- 前端日志通道 ---------------------------------------------------
+    def read_main_log(self, lines: int = 300) -> dict:
+        """读取 main.log 末尾 N 行，供「设置 → 高级 → 运行日志」弹窗直接查看。"""
+        try:
+            n = int(lines)
+        except (TypeError, ValueError):
+            n = 300
+        n = max(20, min(n, 2000))
+        try:
+            if not LOG_FILE.is_file():
+                return {"ok": True, "text": "（还没有日志内容）", "path": str(LOG_FILE), "size": 0}
+            size = LOG_FILE.stat().st_size
+            with open(LOG_FILE, "rb") as f:
+                if size > 512 * 1024:
+                    f.seek(-512 * 1024, os.SEEK_END)
+                raw = f.read()
+            text = raw.decode("utf-8", errors="replace")
+            tail = "\n".join(text.splitlines()[-n:])
+            return {"ok": True, "text": tail or "（暂无日志）", "path": str(LOG_FILE), "size": size}
+        except OSError as exc:
+            return {"ok": False, "text": "", "path": str(LOG_FILE), "size": 0, "message": f"读取日志失败：{exc}"}
+
+    def clear_main_log(self) -> dict:
+        """清空 main.log 并写入一条清空标记（在写锁内执行，不会与并发写日志冲突）。"""
+        try:
+            with _LOG_LOCK:
+                if LOG_FILE.exists():
+                    try:
+                        os.chmod(LOG_FILE, 0o666)
+                    except OSError:
+                        pass
+                LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+                with open(LOG_FILE, "w", encoding="utf-8", newline="\n") as f:
+                    f.write(time.strftime("[%Y-%m-%d %H:%M:%S] ") + "[日志] 日志已手动清空\n")
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            return {"ok": False, "message": f"清空日志失败：{exc}"}
+
+    def open_main_log_folder(self) -> dict:
+        """打开 main.log 所在目录（程序根目录）。"""
+        try:
+            if not LOG_FILE.exists():
+                log("[日志] 用户打开日志目录（当前尚无日志内容）")
+            os.startfile(str(LOG_FILE.parent))  # type: ignore[attr-defined]
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            return {"ok": False, "message": f"打开日志所在位置失败：{exc}"}
+
+    def open_main_log_file(self) -> dict:
+        """用系统默认关联程序（记事本）直接打开 main.log。"""
+        try:
+            if not LOG_FILE.exists():
+                log("[日志] 初始化 main.log")
+            os.startfile(str(LOG_FILE))  # type: ignore[attr-defined]
+            return {"ok": True, "message": ""}
+        except OSError as exc:
+            return {"ok": False, "message": f"打开日志文件失败：{exc}"}
+
     def log_client(self, event: str, detail: str = "") -> dict:
         """把前端的关键操作记进 main.log（前缀 `[前端]`），方便复盘。
 
@@ -8962,6 +9211,10 @@ def main() -> int:
             log("[错误] 找不到 dist/index.html")
             log("       请先构建前端：pnpm install && pnpm build")
             return 1
+        # 已有实例占用固定端口时先尝试唤醒它并退出新进程，避免双开两份全量内存快照互写丢卡
+        if _port_has_listener(FIXED_PORT) and _try_activate_running_instance(FIXED_PORT):
+            log(f"[实例] 已有 Zeray-CardDock 正在运行（端口 {FIXED_PORT}），已唤出其主窗口，本次启动退出")
+            return 0
         port = pick_free_port(FIXED_PORT)
         try:
             httpd = start_static_server(DIST_DIR, port)
@@ -9032,6 +9285,16 @@ def main() -> int:
     )
     # 回填窗口引用，供 Api 使用
     api._window = window
+
+    def _activate_existing_instance() -> None:
+        # 复用托盘「打开主界面」的窗口恢复与前台激活逻辑
+        try:
+            api._on_tray_open()
+        except Exception as exc:
+            log(f"[实例] 唤醒已有窗口异常：{exc}")
+
+    global _ON_ACTIVATE_REQUEST
+    _ON_ACTIVATE_REQUEST = _activate_existing_instance
     # 系统关闭（Alt+F4 / 任务栏关闭）统一走这里：
     # 询问模式交给前端自绘弹窗，最小化模式收进托盘，直接退出模式放行。
     window.events.closing += api.on_window_closing

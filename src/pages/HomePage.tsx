@@ -74,9 +74,10 @@ import {
   MAX_BATCH_TASKS,
   MAX_QUEUE_SIZE,
   PENDING_CARDS_READY,
-  clearPendingCards,
   loadBatchQueue,
   loadPendingCards,
+  pendingCardKey,
+  removePendingCards,
   makeBatchTask,
   saveBatchQueue,
 } from "@/lib/batch-queue";
@@ -1223,102 +1224,114 @@ export default function HomePage({
     if (consumingRef.current) return;
     consumingRef.current = true;
     try {
-      const pending = await loadPendingCards();
-      if (!pending.length) return;
+      const targetTabId = activeTab.id;
+      const targetPageId = activePage.id;
+      // 已处理过的 key：防止「移除写回失败」等场景把同一批无限重试；
+      // 消费期间新 push 进来的其它批次 key 不在其中，会在后续轮次继续消费、绝不丢批次。
+      const handledKeys = new Set<string>();
+      const builtNames: string[] = [];
+      let totalBuilt = 0;
 
-      flog("card:consume-pending", { count: pending.length });
-
-      // 用最新的 data 做去重判断（不能用闭包里那份，可能是旧的）
-      const latest = dataRef.current ?? data;
-
-      // 逐张准备（抽图标是异步的，不能放 map 里）
-      const built: LauncherItem[] = [];
-      for (const p of pending) {
-        // 去重：同一个副本路径已经有卡了就不再建（重复执行 / 用户手动加过）
-        const exists = latest.pages.some((pg) =>
-          pg.tabs.some((tb) =>
-            tb.items.some(
-              (it) =>
-                normalizeStoredPath(it.path) === normalizeStoredPath(p.path) &&
-                normalizeStoredPath(it.originalPath ?? "") ===
-                  normalizeStoredPath(p.originalPath)
-            )
-          )
+      for (let round = 0; round < 20; round++) {
+        const pending = (await loadPendingCards()).filter(
+          (p) => !handledKeys.has(pendingCardKey(p))
         );
-        if (exists) continue;
+        if (!pending.length) break;
 
-        let icon: string | undefined;
-        if (p.isDir) {
-          icon = "preset:folder";
-        } else if (p.entryAbsPath) {
-          const ic = await extractProgramIcon(p.entryAbsPath);
-          icon = ic.ok ? ic.url : undefined;
+        flog("card:consume-pending", { count: pending.length });
+
+        // 用最新的 data 做去重判断（不能用闭包里那份，可能是旧的）
+        const latest = dataRef.current ?? data;
+
+        // 逐张准备（抽图标是异步的，不能放 map 里）
+        const built: LauncherItem[] = [];
+        for (const p of pending) {
+          handledKeys.add(pendingCardKey(p));
+          // 去重：同一个副本路径已经有卡了就不再建（重复执行 / 用户手动加过）
+          const exists = latest.pages.some((pg) =>
+            pg.tabs.some((tb) =>
+              tb.items.some(
+                (it) =>
+                  normalizeStoredPath(it.path) === normalizeStoredPath(p.path) &&
+                  normalizeStoredPath(it.originalPath ?? "") ===
+                    normalizeStoredPath(p.originalPath)
+              )
+            )
+          );
+          if (exists) continue;
+
+          let icon: string | undefined;
+          if (p.isDir) {
+            icon = "preset:folder";
+          } else if (p.entryAbsPath) {
+            const ic = await extractProgramIcon(p.entryAbsPath);
+            icon = ic.ok ? ic.url : undefined;
+          }
+
+          built.push({
+            id: createId("item"),
+            name: p.name,
+            path: p.path,
+            icon,
+            kind: p.isDir ? "file" : isExecutablePath(p.path) ? "program" : "file",
+            isDir: p.isDir ? true : undefined,
+            copied: true,
+            originalPath: p.originalPath,
+            containerPath: p.containerRel,
+          });
         }
 
-        built.push({
-          id: createId("item"),
-          name: p.name,
-          path: p.path,
-          icon,
-          kind: p.isDir ? "file" : isExecutablePath(p.path) ? "program" : "file",
-          isDir: p.isDir ? true : undefined,
-          copied: true,
-          originalPath: p.originalPath,
-          containerPath: p.containerRel,
-        });
+        if (built.length) {
+          const next = patchTab(
+            targetTabId,
+            (tab) => ({
+              ...tab,
+              items: [...tab.items, ...built],
+            }),
+            targetPageId
+          );
+          if (!next) {
+            toast({
+              title: "卡片没能建出来",
+              description:
+                "批量复制期间的当前分页已经变了，找不到该往哪个分页放卡片。" +
+                "待建清单已保留，回首页后再试一次就会补上。",
+              status: "warning",
+              duration: 6000,
+              isClosable: true,
+            });
+            break; // ← 失败保留本批待建清单，不执行按批移除
+          }
+          const saved = await persist(next);
+          if (!saved.ok) {
+            // 写盘失败：**绝不能**移除待建清单，否则副本已经在 library 里、卡片却没了
+            toast({
+              title: "卡片没能存进程序列表",
+              description:
+                `批量复制的 ${built.length} 张卡没写入成功（${saved.message || "原因未知"}）。` +
+                "待建清单已保留，下次启动或再次复制时会重试。",
+              status: "error",
+              duration: 6000,
+              isClosable: true,
+            });
+            break;
+          }
+          totalBuilt += built.length;
+          builtNames.push(...built.map((b) => `「${b.name}」`));
+        }
+        // 只按 key 移除本批已消费的项（含原本已存在而跳过的项），绝不清空整库抹掉新批次
+        await removePendingCards(pending);
       }
 
-      if (built.length) {
-        // ⚠️ 这里曾经是 `patchTab(...)`，而 patchTab 的基底是**闭包里的旧 data**
-        //    （注释写着"不能用 patchTab"，代码却正是用了它 —— 那个 Bug 从来没修掉）。
-        //    批量复制几分钟，期间用户的收藏/改名/删卡会被整批回滚。
-        //    现在 patchTab 内部已改成 dataRef 基底，这里可以放心用。
-        const next = patchTab(activeTab.id, (tab) => ({
-          ...tab,
-          items: [...tab.items, ...built],
-        }));
-        // ⚠️ next === null 必须和「写盘失败」同等对待。
-        //    以前写的是 `if (next) { ... }`，null 时**直接落到下面的成功 toast
-        //    和 clearPendingCards()** —— 副本已经在 library/ 里、待建清单被清空、
-        //    卡片一张没建，界面还弹「批量添加了 N 张卡片」。
-        //    触发条件：复制跑了几分钟，期间用户切了大分页/标签，或目标分页被删，
-        //    patchTab 找不到目标 pageId 就返回 null。
-        if (!next) {
-          toast({
-            title: "卡片没能建出来",
-            description:
-              "批量复制期间的当前分页已经变了，找不到该往哪个分页放卡片。" +
-              "待建清单已保留，回首页后再试一次就会补上。",
-            status: "warning",
-            duration: 6000,
-            isClosable: true,
-          });
-          return; // ← 保留待建清单，不清空
-        }
-        const saved = await persist(next);
-        if (!saved.ok) {
-          // 写盘失败：**绝不能**清待建清单，否则副本已经在 library 里、
-          // 建卡数据却被抹掉，卡片永远不会再出现（用户只能手工翻目录）。
-          toast({
-            title: "卡片没能存进程序列表",
-            description:
-              `批量复制的 ${built.length} 张卡没写入成功（${saved.message || "原因未知"}）。` +
-              "待建清单已保留，下次启动或再次复制时会重试。",
-            status: "error",
-            duration: 6000,
-            isClosable: true,
-          });
-          return;
-        }
+      if (totalBuilt > 0) {
         toast({
-          title: `批量添加了 ${built.length} 张卡片`,
-          description: built.map((b) => `「${b.name}」`).join("、").slice(0, 80),
+          title: `批量添加了 ${totalBuilt} 张卡片`,
+          description: builtNames.join("、").slice(0, 80),
           status: "success",
           duration: 4600,
           isClosable: true,
         });
       }
-      await clearPendingCards();
     } catch (e) {
       flog("card:consume-pending-error", { error: String(e) });
     } finally {
@@ -2098,6 +2111,18 @@ export default function HomePage({
 
   const dropOnCard = (targetIndex: number) => {
     if (!data || !dragging || !activePage || !activeTab) return;
+    if (activeTab.sort && activeTab.sort.mode !== "default") {
+      // 排序模式下画面由 sortItems 决定，拖拽原数组只会改写底层顺序而画面不动
+      setDragging(null);
+      toast({
+        title: "当前排序下不能拖拽调序",
+        description: "已开启按名字 / 大小 / 类型排序；切回「默认」排序后可手动拖拽调整顺序",
+        status: "info",
+        duration: 3200,
+        isClosable: true,
+      });
+      return;
+    }
     const from = dragging.owner;
     const sameTab = from.pageId === activePage.id && from.tabId === activeTab.id;
 
@@ -2493,7 +2518,10 @@ export default function HomePage({
     try {
       const picked = await pickFolder();
       if (!picked.ok) return;
-      addProgress.start();
+      if (!addProgress.start()) {
+        toast({ title: "已有添加 / 导入任务正在进行", description: "请等当前任务完成或在灵动岛取消后再试", status: "info", duration: 3000, isClosable: true });
+        return;
+      }
       addItem(
         {
           id: createId("item"),
@@ -2566,7 +2594,10 @@ export default function HomePage({
 
   /** 给启动脚本建引用卡的公共尾部：手动选文件和列表挑入口最后都汇到这里 */
   const addGameLinkCard = async (scriptPath: string, fallbackName: string) => {
-    addProgress.start();
+    if (!addProgress.start()) {
+      toast({ title: "已有添加 / 导入任务正在进行", description: "请等当前任务完成或在灵动岛取消后再试", status: "info", duration: 3000, isClosable: true });
+      return;
+    }
     // 工作目录 = 脚本所在文件夹（不是程序根，也不是用户选的目录根 ——
     // 有些入口在子目录里，比如 bin\launch.bat，cwd 必须跟着脚本走）
     const scriptDir = scriptPath.replace(/[\\/][^\\/]+$/, "") || scriptPath;
@@ -2594,7 +2625,10 @@ export default function HomePage({
 
     if (result.kind === "folder") {
       // 「整个目录」：和「一整个文件夹 + 引用」一样，建文件夹卡
-      addProgress.start();
+      if (!addProgress.start()) {
+        toast({ title: "已有添加 / 导入任务正在进行", description: "请等当前任务完成或在灵动岛取消后再试", status: "info", duration: 3000, isClosable: true });
+        return;
+      }
       addItem(
         {
           id: createId("item"),
@@ -2638,7 +2672,10 @@ export default function HomePage({
     try {
       const picked = await pickProgramFile("program");
       if (!picked.ok) return;
-      addProgress.start();
+      if (!addProgress.start()) {
+        toast({ title: "已有添加 / 导入任务正在进行", description: "请等当前任务完成或在灵动岛取消后再试", status: "info", duration: 3000, isClosable: true });
+        return;
+      }
       const copied = await copyProgramToLibrary(picked.path);
       if (!copied.ok) {
         addProgress.finish(false, copied.message || "复制失败");
@@ -2733,11 +2770,16 @@ export default function HomePage({
     /** 复制阶段已开始：此时引擎不再响应取消，不能再伪造「已取消」 */
     let copyStageStarted = false;
     // 灵动岛立即显示进度（不再用全屏遮罩挡界面）；取消入口放在岛右侧
-    addProgress.start({
-      onCancel: () => {
-        importCancelRef.current = true;
-      },
-    });
+    if (
+      !addProgress.start({
+        onCancel: () => {
+          importCancelRef.current = true;
+        },
+      })
+    ) {
+      toast({ title: "已有添加 / 导入任务正在进行", description: "请等当前任务完成或在灵动岛取消后再试", status: "info", duration: 3000, isClosable: true });
+      return;
+    }
 
     try {
       const result = await importFolderToCards({
@@ -2841,7 +2883,23 @@ export default function HomePage({
       const replacingSource =
         !copiedMode && !!choice.remember && !!oldSource?.dir && oldSource.dir !== target.path;
 
+      let skippedDupCount = 0;
+      let freshCount = 0;
       const next = patchTab(activeTab.id, (tab) => {
+        // 按规范化 path 过滤本分页已有项（同时去本批内部重复）：
+        // 以前直接 [...tab.items, ...result.items] 追加，重复引用同一目录会让卡片成倍堆积，
+        // 且源文件仍在 diff_dir 不会报 removed，刷新同步永远清不掉。
+        const existingPaths = new Set(tab.items.map((it) => normalizeStoredPath(it.path)));
+        const freshItems: LauncherItem[] = [];
+        for (const it of result.items) {
+          const key = normalizeStoredPath(it.path);
+          if (existingPaths.has(key)) continue;
+          existingPaths.add(key);
+          freshItems.push(it);
+        }
+        skippedDupCount = result.items.length - freshItems.length;
+        freshCount = freshItems.length;
+
         // source 必须在 patchTab 回调里以**最新的 tab.source** 为基底算：
         // 导入可能持续很久，期间用户删卡/移动卡写入的 ignored 不能用导入开始时的
         // activeTab.source 旧快照覆盖（否则下次刷新被删卡片会复活 / 源绑定被回滚）。
@@ -2870,7 +2928,7 @@ export default function HomePage({
         }
         return {
           ...tab,
-          items: [...tab.items, ...result.items],
+          items: [...tab.items, ...freshItems],
           source: nextSource ?? tab.source,
         };
       });
@@ -2910,23 +2968,44 @@ export default function HomePage({
       const bits: string[] = [];
       if (result.fileCards) bits.push(`${result.fileCards} 个文件`);
       if (result.dirCards) bits.push(`${result.dirCards} 个目录`);
+      // 有截断/部分复制失败说明（result.message）时绝不提示「原目录可以删了」，并把原因亮出来
+      const msgNote = (result.message || "").trim();
+      const hasIssues = !result.cancelled && msgNote.length > 0;
       const tail = copiedMode
-        ? " · 已复制进程序目录（原目录可以删了）"
+        ? (hasIssues ? " · 部分已复制进程序目录" : " · 已复制进程序目录（原目录可以删了）")
         : replacingSource
           ? " · 已切换到这个目录（原来的同步已解除）"
           : choice.remember
             ? " · 已开启自动刷新"
             : "";
-      toast({
-        title: result.cancelled ? "已取消（已加的先留着）" : "已导入",
-        description:
-          `「${target.path.split(/[\\/]/).pop() || "目录"}」：` +
-          (bits.length ? bits.join(" + ") : `${result.items.length} 张卡片`) +
-          tail,
-        status: "success",
-        duration: 3400,
-        isClosable: true,
-      });
+      if (freshCount === 0 && skippedDupCount > 0) {
+        toast({
+          title: "没有新内容可添加",
+          description: `目录里的 ${skippedDupCount} 项在当前分页都已存在，已全部跳过重复。`,
+          status: "info",
+          duration: 3400,
+          isClosable: true,
+        });
+      } else {
+        toast({
+          title: result.cancelled
+            ? "已取消（已加的先留着）"
+            : hasIssues
+              ? copiedMode
+                ? "部分复制完成（未全部导入）"
+                : "部分导入完成（目录未全部读取）"
+              : "已导入",
+          description:
+            `「${target.path.split(/[\\/]/).pop() || "目录"}」：` +
+            (bits.length ? bits.join(" + ") : `${freshCount} 张卡片`) +
+            tail +
+            (skippedDupCount > 0 ? ` · 已跳过 ${skippedDupCount} 个重复项` : "") +
+            (hasIssues ? ` · ${msgNote}（未导入的源文件请保留）` : ""),
+          status: hasIssues ? "warning" : "success",
+          duration: hasIssues ? 6500 : 3400,
+          isClosable: true,
+        });
+      }
       if (result.cancelled) addProgress.finish(false, "", true);
       else addProgress.finish(true);
     } catch (e) {
@@ -3256,8 +3335,11 @@ export default function HomePage({
       redirect: !!pending,
     });
 
+    if (!addProgress.start()) {
+      toast({ title: "已有添加 / 导入任务正在进行", description: "请等当前任务完成或在灵动岛取消后再试", status: "info", duration: 3000, isClosable: true });
+      return;
+    }
     setCopying(true);
-    addProgress.start();
     try {
       const copied = await flogAsync("copy:folder", { dir: sourceDir, entry: entryRel }, () =>
         copyFolderToLibrary(sourceDir, entryRel)

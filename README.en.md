@@ -78,7 +78,7 @@ After the card is created:
 | --- | --- |
 | General | Greetings (multiple / rotation / sequential or random), autostart, close-button behavior, default start page, nav position, sidebar labels |
 | Appearance | Theme style / color, app icon, fonts (incl. import), liquid glass / frosted glass / off, jelly bounce, custom backgrounds (image / dynamic video: up to 4, sequential or random rotation / time-based switching; HEVC videos are auto-transcoded to H.264), local Wallpaper Engine wallpapers (scan workshop video wallpapers and rotate, powered by the author's own `local-wallpapers` library) |
-| Advanced | How non-program files open, copy-on-add, directory auto-refresh interval, import count warnings, auto-compact threshold, fill missing icons, auto-backup & backup compression (zip / 7z), backup management, icon rules, thumbnail cache, always-on-top, global hotkey manager |
+| Advanced | How non-program files open, copy-on-add, directory auto-refresh interval, import count warnings, auto-compact threshold, fill missing icons, auto-backup & backup compression (zip / 7z), backup management, icon rules, thumbnail cache, always-on-top, global hotkey manager, **Runtime log panel** (view / clear `main.log` in one click, open its folder, or open in Notepad) |
 | Batch | Queued folders to copy in one go (failures are skipped and reported; the queue is persisted) |
 | Audio | "Stop playing music" master switch (stops all sound and locks every control below), candidate music (add MP3 or batch-add a folder, copied to root `audio/`, click-to-play, drag reorder, absurd-name check) / MP4 built-in music (mutually exclusive), sequential / random playback, loop current track, 0–200% global volume; home play / previous / next controls |
 | About | App name, author Zeray, blue clickable project link, current version (click version to open GitHub; click the arrow to compare with the previous release) |
@@ -110,6 +110,17 @@ icon / name / favorite / badge are all preserved, and the original file can be d
 ---
 
 ## Getting started
+
+### Install with the installer / upgrade with the Update Wizard (recommended)
+
+Download from [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/releases) (installers are built with the author's WinInstallerPacker):
+
+- **`Zeray-CardDock-x.y.z-Setup.exe` (Standard installer)**: full fresh installation; on first run `Zeray-CardDock.exe` checks the environment and can install missing dependencies in one click.
+- **`Zeray-CardDock-x.y.z-UpdateWizard.exe` (Update Wizard)**:
+  - **Existing installed users**: upgrades in place into the original installation directory and **keeps all personal data** (cards, settings, icons, backgrounds, music, backups, etc.) without creating a duplicate installation.
+  - **Users who never used the installer before**: running it performs a full installation identical to the standard installer (directory picker, shortcuts, uninstall entry).
+
+### Run from source
 
 ```bat
 :: First time (once each)
