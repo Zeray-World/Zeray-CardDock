@@ -11,7 +11,7 @@
 declare const __APP_VERSION__: string;
 
 export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.6";
+  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.7";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,6 +28,7 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
+  { version: "2.5.7", date: "2026-12-26", sections: [{ title: "更新预览", items: ["替换了默认图标，现在的图标更加简洁、正式。"] }] },
   { version: "2.5.6", date: "2026-12-24", sections: [{ title: "更新预览", items: [
     "新增「更新向导」：老安装用户原位升级且保留全部个人数据（卡片、设置、图标、背景、音乐、备份等），没装过安装向导的新用户直接运行也会完成等同普通安装的全新安装；发布同时提供普通安装包与更新向导两种安装包。",
     "设置 → 高级新增「运行日志」面板：一键查看最近日志、一键清除日志、打开日志所在位置，支持记事本直接打开。",
