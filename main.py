@@ -62,10 +62,10 @@ APP_DIR = Path(__file__).resolve().parent
 DIST_DIR = APP_DIR / "dist"
 DEV_URL = "http://127.0.0.1:5199/"
 # 程序图标（托盘 / 任务栏）：
-#   DEFAULT 是仓库自带的默认图标（作者个人 OC，允许个人使用与二创，禁止商用）；
+#   DEFAULT 是仓库自带的默认图标（Zeray-CardDock.ico）；
 #   CUSTOM 是用户在「设置 → 外观」里选图后自动转出来的图标。
 # 自定义图标放在根目录，不进仓库（个人图片不应该跟着项目走）。
-DEFAULT_ICON_FILE = APP_DIR / "Zeray女仆装.ico"
+DEFAULT_ICON_FILE = APP_DIR / "Zeray-CardDock.ico"
 CUSTOM_ICON_FILE = APP_DIR / "程序图标.ico"
 # 生产模式固定的本地服务端口。
 # 浏览器按 origin（含端口）隔离 localStorage，而前端把主题、语言、关闭行为
