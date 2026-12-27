@@ -1,3 +1,7 @@
+import {CardWindow,boxSelect} from "../studio/grid";
+import { Studio, useStudio } from "../studio/Studio";
+import {virtual,caption,allCards,launchKey} from "../studio/model";
+import {quiet,studioCall,collectMeta,options,record,runPlan,cancelPlan,openOne} from "../studio/runtime";
 import {
   Box,
   Text,
@@ -54,7 +58,6 @@ import {
   revealInFolder,
   backupPath,
   checkPathsExist,
-  deleteIconAssets,
   getSystemUsername,
   type EntryCandidate,
 } from "@/lib/native-bridge";
@@ -320,55 +323,6 @@ function planLibraryRemoval(data: LauncherData, item: LauncherItem): string | nu
 /** 当前设置下备份该用的压缩格式（没开压缩 = none，直接移动） */
 function backupArchiveOf(prefs: LauncherPrefs): "none" | "zip" | "7z" {
   return prefs.backupCompress ? prefs.backupFormat : "none";
-}
-
-/**
- * 从「删除前」到「删除后」失去引用的 /user-icons 图标 URL。
- *
- * 为什么需要：从 exe 抽出来的图标会缓存成 `icons/exe_<hash>.png`，
- * 卡片删掉后文件不会自己消失，icons/ 里会越堆越多"孤儿图标"。
- *
- * 判定「失去引用」必须看新数据里还有谁在用：
- *   - 别的卡片（icon / badge）、分页/小分页图标；
- *   - 设置里的「图标管理」（按后缀绑定的图标可能正好引用同一张图）。
- * 任何一处还在用就保留 —— 图标是多个卡片/规则共享的缓存，不能按卡删。
- */
-function orphanIconsBetween(
-  prev: LauncherData,
-  next: LauncherData,
-  prefs: LauncherPrefs
-): string[] {
-  const used = new Set<string>();
-  const add = (v?: string) => {
-    if (v && v.startsWith("/user-icons/")) used.add(v);
-  };
-  for (const p of next.pages) {
-    add(p.icon);
-    for (const t of p.tabs) {
-      add(t.icon);
-      for (const it of t.items) {
-        add(it.icon);
-        add(it.badge);
-      }
-    }
-  }
-  for (const r of prefs.iconRules) add(r.icon);
-
-  const out = new Set<string>();
-  const consider = (v?: string) => {
-    if (v && v.startsWith("/user-icons/") && !used.has(v)) out.add(v);
-  };
-  for (const p of prev.pages) {
-    consider(p.icon);
-    for (const t of p.tabs) {
-      consider(t.icon);
-      for (const it of t.items) {
-        consider(it.icon);
-        consider(it.badge);
-      }
-    }
-  }
-  return [...out];
 }
 
 /**
@@ -1110,6 +1064,8 @@ export default function HomePage({
   const persist = useCallback(
     (next: LauncherData): Promise<{ ok: boolean; message: string }> => {
       // 内存立刻更新：界面必须马上响应，不能等磁盘
+      const previous=dataRef.current;
+      dataRef.current=next;
       setData(next);
 
       if (!dataHealthyRef.current) {
@@ -1124,6 +1080,7 @@ export default function HomePage({
         .catch(() => undefined) // 前一次失败不能阻断后面所有写盘
         .then(async () => {
           const r = await saveLaunchers(next);
+          if(r.ok && previous && previous.pages!==next.pages)window.dispatchEvent(new CustomEvent("studio-saved",{detail:{previous,next}}));
           if (!r.ok) {
             toast({
               title: "没能保存到文件",
@@ -1587,7 +1544,8 @@ export default function HomePage({
         const removalTarget = planLibraryRemoval(next, curSnapshot);
         if (removalTarget) {
           void backupPath(removalTarget, "redirect", curSnapshot.name || target.name, {
-            archive: backupArchiveOf(prefs),
+            cards:collectMeta(latestNow,removalTarget),
+          archive: backupArchiveOf(prefs),
           });
         }
       }
@@ -1621,6 +1579,27 @@ export default function HomePage({
    *   只有「内置查看器 → 用系统程序打开」这一个入口需要它，原因见下面那段说明。
    */
   const handleOpen = async (item: LauncherItem, opts: { skipDedupe?: boolean } = {}) => {
+    if(item.stack&&item.plan){studio.show("stack",item);return}
+    if(virtual(item)){
+      if(virtualBusy.current.has(item.id))return
+      virtualBusy.current.add(item.id)
+      try{
+        if(item.plan){
+          if(runningPlan.current)return
+          runningPlan.current=true
+          setProgressName(item.name)
+          try{
+            const details=await runPlan(item,()=>dataRef.current!,setProgressName)
+            if(details.some(x=>x.startsWith("失败")))studio.show("result",item,details.join("\n"))
+            else toast({title:item.name,description:details.join(" · ").slice(0,220),status:"info",duration:4200})
+            if(!details.some(x=>x.startsWith("已启动")))return
+          }finally{runningPlan.current=false;setProgressName("")}
+        }else await openOne(item)
+        if(!options.private)setRecent(pushRecent(item))
+      }catch(e){toast({title:"启动失败",description:String(e),status:"error"})}
+      finally{virtualBusy.current.delete(item.id)}
+      return
+    }
     /**
      * 双击去重（用户明确要求：「一秒内不管点击多少下只启动一遍」）。
      *
@@ -1639,7 +1618,7 @@ export default function HomePage({
      *    只在调试日志里留一条 card:open-deduped。用户会判定"外部打开坏了"。
      */
     const now = Date.now();
-    const dedupeKey = normalizeStoredPath(item.path);
+    const dedupeKey = launchKey(item);
     if (!opts.skipDedupe) {
       if (
         lastLaunchRef.current.key === dedupeKey &&
@@ -1733,7 +1712,7 @@ export default function HomePage({
           });
           return;
         }
-        setRecent(pushRecent(item));
+        record(item);if(!options.private)setRecent(pushRecent(item));
       } finally {
         setLaunchingId(null);
       }
@@ -1743,7 +1722,7 @@ export default function HomePage({
     if (item.kind === "file" && prefs.fileOpenMode === "internal") {
       // 只有 library 里的文件能被本地 HTTP 服务发出来；不在库里由查看器给出提示
       setViewerItem(item);
-      setRecent(pushRecent(item));
+      record(item);if(!options.private)setRecent(pushRecent(item));
       return;
     }
 
@@ -1775,7 +1754,7 @@ export default function HomePage({
         return;
       }
       // 启动成功才记「最近使用」：失败了记进去，下次点还是失败，没有意义
-      setRecent(pushRecent(item));
+      record(item);if(!options.private)setRecent(pushRecent(item));
     } finally {
       setLaunchingId(null);
     }
@@ -1803,6 +1782,7 @@ export default function HomePage({
    *   所以这个 Bug 只在「点路径行」和「菜单项」两个入口复现 —— 别只修一处。
    */
   const handleReveal = async (item: LauncherItem) => {
+    if(virtual(item)){studio.show("edit",item);return}
     // 双击去重：和卡片主体同一个道理 —— 双击路径行会开两个资源管理器窗口。
     // 用独立的 ref，避免「点卡片启动」和「点路径定位」互相误拦（两个不同动作）。
     const now = Date.now();
@@ -2081,6 +2061,7 @@ export default function HomePage({
   /* ------------------------------------------------------------------ */
 
   const beginDrag = (item: LauncherItem) => {
+    if(item.locked||options.locked)return;
     if (!data) return;
     const owner = findItemOwner(data, item.id);
     if (owner) setDragging({ item, owner });
@@ -2304,6 +2285,7 @@ export default function HomePage({
   };
 
   const handleDeleteSelected = () => {
+    if(selectedItems.some(i=>i.locked)){setBulkConfirm(false);toast({title:"包含锁定卡片，请先解锁",status:"warning"});return}
     // ⚠️ 早退也要关弹窗：切分页会清空 selectedIds（见上面那个 useEffect），
     //    此时用户再点确认框里的「删除选中」，以前会直接 return 而不关弹窗 ——
     //    标题变成「删除选中的 0 个？」，点确认毫无反应，看起来像程序卡死。
@@ -2363,9 +2345,6 @@ export default function HomePage({
         return;
       }
 
-      // 批量删除后同样清理失去引用的 /user-icons 图标
-      const orphanIcons = orphanIconsBetween(beforeBulkDelete, next, prefs);
-      if (orphanIcons.length) void deleteIconAssets(orphanIcons);
       // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
       setRecent(removeRecentByIds(removed.map((it) => it.id)));
 
@@ -2399,7 +2378,8 @@ export default function HomePage({
         }
         if (prefs.autoBackup) {
           const b = await backupPath(target, "delete", it.name, {
-            archive: backupArchiveOf(prefs),
+            cards:collectMeta(beforeBulkDelete,target),
+          archive: backupArchiveOf(prefs),
           });
           if (b.ok) {
             backedUp += 1;
@@ -3599,6 +3579,7 @@ export default function HomePage({
 
   /** 删除单张卡（带备份：复制型卡片先把 library 里的东西移进 backups） */
   const deleteItemWithBackup = async (item: LauncherItem, owner: ItemOwner) => {
+    if(item.locked)return;
     if (!data) return;
 
     // ── 1) 先落盘，确认列表真的改成了，再动磁盘 ──
@@ -3643,10 +3624,7 @@ export default function HomePage({
       return;
     }
 
-    // 卡片里从 exe 抽出来的图标（/user-icons/exe_*.png）不会自己消失，
-    // 删卡后按「新数据 + 图标规则」求差集，把没人再用的清掉。
-    const orphanIcons = orphanIconsBetween(beforeDelete, nextWithMemory, prefs);
-    if (orphanIcons.length) void deleteIconAssets(orphanIcons);
+    // 保留自定义图标，供回收站和备份恢复。
     // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
     setRecent(removeRecentByIds([item.id]));
 
@@ -3661,6 +3639,7 @@ export default function HomePage({
         backupNote = "，副本仍被别的卡片使用，已保留";
       } else if (prefs.autoBackup) {
         const b = await backupPath(target, "delete", item.name, {
+          cards:collectMeta(beforeDelete,target),
           archive: backupArchiveOf(prefs),
         });
         const packed = b.archive ? `压缩为 ${b.archiveFormat} 后` : "";
@@ -4062,6 +4041,7 @@ export default function HomePage({
         note = "；旧副本仍被别的卡片使用，已保留";
       } else if (prefs.autoBackup) {
         const b = await backupPath(removalTarget, "redirect", item.name, {
+          cards:collectMeta(latest,removalTarget),
           archive: backupArchiveOf(prefs),
         });
         if (b.ok) note = `；旧副本已移到备份（${b.name}）`;
@@ -4096,7 +4076,7 @@ export default function HomePage({
     const paths: string[] = [];
     for (const p of src.pages) {
       for (const t of p.tabs) {
-        for (const it of t.items) paths.push(it.path);
+        for (const it of t.items) if (!virtual(it)) paths.push(it.path);
       }
     }
     if (!paths.length) {
@@ -4400,7 +4380,7 @@ export default function HomePage({
     if (!intervalMin || intervalMin <= 0) return; // 0 = 从不自动刷新
 
     const timer = window.setInterval(
-      () => autoRefreshTickRef.current(),
+      () => {if(!document.body.classList.contains("studio-quiet"))autoRefreshTickRef.current()},
       intervalMin * 60 * 1000
     );
     return () => window.clearInterval(timer);
@@ -4408,6 +4388,31 @@ export default function HomePage({
     // 数据变化不重建，倒计时不会被用户操作清零。
   }, [prefs.refreshIntervalMin]);
 
+  const watchRef=useRef({activePage,handleRefreshTab})
+  watchRef.current={activePage,handleRefreshTab}
+  useEffect(()=>{
+    let last:Record<string,string>={},running=false,stop=false
+    const tick=async()=>{
+      if(stop || running || !options.watch || !active || document.hidden || document.querySelector("dialog[open]") || document.body.classList.contains("studio-quiet"))return
+      const page=watchRef.current.activePage
+      const tabs=page?.tabs.filter(t=>t.source?.dir&&t.source.autoRefresh!==false)||[]
+      if(!tabs.length)return
+      running=true
+      try{
+        const result=await studioCall("modified",tabs.map(t=>t.source.dir))
+        if(stop||!result?.ok||watchRef.current.activePage!==page)return
+        for(const t of tabs){
+          const k=t.source.dir,id=t.id+"|"+k
+          if(!result.items[k])continue
+          const changed=last[id]&&last[id]!==result.items[k]
+          last[id]=result.items[k]
+          if(changed){await watchRef.current.handleRefreshTab(t,{silent:true});break}
+        }
+      }finally{running=false}
+    }
+    const timer=window.setInterval(tick,6000)
+    return ()=>{stop=true;window.clearInterval(timer)}
+  },[active,activePage?.id])
   /** 全量体检：失效 + 重复 + 已没人用的 library 副本 */
   const runHealthCheck = async () => {
     if (!data) return;
@@ -4420,7 +4425,7 @@ export default function HomePage({
       for (const p of data.pages) {
         for (const t of p.tabs) {
           for (const it of t.items) {
-            all.push({ item: it, pageName: p.name, tabName: t.name });
+            if (!virtual(it)) all.push({ item: it, pageName: p.name, tabName: t.name });
           }
         }
       }
@@ -4460,10 +4465,12 @@ export default function HomePage({
         }
       }
 
-      // 2) 重复卡片（同一路径出现多张，只报第 2 张及以后的，方便用户留一张）
+      // 2) 路径和启动配置一致时，才建议移除多余记录。
       const seen = new Map<string, string>();
+      const offline=new Set((r.offline||[]).map(normalizeStoredPath))
       for (const x of all) {
-        const key = normalizeStoredPath(x.item.path);
+        if(offline.has(normalizeStoredPath(x.item.path)))continue
+        const key = launchKey(x.item);
         const first = seen.get(key);
         if (first) {
           issues.push({
@@ -4479,6 +4486,9 @@ export default function HomePage({
         }
       }
 
+      for(const path of new Set(r.offline||[]))issues.push({kind:"outside",itemId:"disk:"+path,name:"设备离线",pageName:"已跳过",tabName:"重新连接后复查",detail:path})
+      const orphan=await studioCall("orphans",all.flatMap(({item:i})=>[i.path,i.containerPath].filter(Boolean)))
+      for(const name of orphan?.items||[])issues.push({kind:"outside",itemId:"file:"+name,name,pageName:"文件库",tabName:"未引用",detail:"仅供检查，文件已保留"})
       setHealthIssues(issues);
       setMissingPaths(missingSet);
     } finally {
@@ -4494,15 +4504,8 @@ export default function HomePage({
     const live = dataRef.current ?? data;
     if (!live || !itemIds.length) return;
     const idSet = new Set(itemIds);
-    // 先记下要删的卡片，落盘之后再处理它们的 library 副本（和单张/批量删除保持一致）
-    const removedItems: LauncherItem[] = [];
-    for (const p of live.pages) {
-      for (const t of p.tabs) {
-        for (const it of t.items) {
-          if (idSet.has(it.id)) removedItems.push(it);
-        }
-      }
-    }
+    if(!window.confirm("仅移除 "+idSet.size+" 张卡片记录？文件、目录和图标都会保留，可从工作台的操作历史恢复。"))return;
+    if(allCards(live).some(i=>idSet.has(i.id)&&i.locked)){toast({title:"包含锁定卡片，请先解锁",status:"warning"});return}
     const beforeHealthCleanup = live;
     const next: LauncherData = {
       ...live,
@@ -4539,42 +4542,7 @@ export default function HomePage({
         });
         return;
       }
-      // 体检清理后同样清理失去引用的 /user-icons 图标（基线用清理前的最新快照）
-      const orphanIcons = orphanIconsBetween(beforeHealthCleanup, next, prefs);
-      if (orphanIcons.length) void deleteIconAssets(orphanIcons);
-      // 删掉的卡片也要从「最近使用」缓存里清掉，别留死链
       setRecent(removeRecentByIds(itemIds));
-
-      // 用**删除后**的数据判断引用关系（和批量删除同一个口径）
-      void (async () => {
-        const handled: string[] = [];
-        for (const it of removedItems) {
-          if (!isLibraryPath(it.path)) continue;
-          if (findItemOwner(next, it.id)) continue;
-          // 整份副本一起处理（只备份入口文件的话，还原回去等于没还原）
-          const target = planLibraryRemoval(next, it);
-          if (!target) continue;
-          const key = normalizeStoredPath(target);
-          if (
-            handled.some(
-              (h) => key === h || key.startsWith(`${h}/`) || h.startsWith(`${key}/`)
-            )
-          ) {
-            continue;
-          }
-          if (prefs.autoBackup) {
-            const b = await backupPath(target, "delete", it.name, {
-              archive: backupArchiveOf(prefs),
-            });
-            if (b.ok) handled.push(key);
-          } else {
-            // 关掉自动备份 = 用户明确要求直接删：和单卡/批量删除同一口径，
-            // 否则体检清理后 library 里的副本既不备份也不删除，永久留在磁盘上。
-            const r = await deleteLibraryPaths([target]);
-            if (r.ok) handled.push(key);
-          }
-        }
-      })();
     });
   };
 
@@ -4605,7 +4573,7 @@ export default function HomePage({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const isK = e.key === "k" || e.key === "K";
-      if ((e.ctrlKey || e.metaKey) && isK) {
+      if ((e.ctrlKey || e.metaKey) && isK && !document.querySelector("dialog[open]")) {
         const el = e.target as HTMLElement | null;
         const typing =
           !!el &&
@@ -4623,7 +4591,7 @@ export default function HomePage({
   const gotoSearchHit = (hit: SearchHit) => {
     setSearchOpen(false);
     setActiveTabId(hit.tabId);
-    if (hit.pageId !== activePage?.id) {
+    if (!active || hit.pageId !== activePage?.id) {
       navigate(hit.pageId === HOME_PAGE_ID ? "/" : `/p/${hit.pageId}`);
     }
     if (data) {
@@ -4845,6 +4813,7 @@ export default function HomePage({
       data,
       pick.kind === "big" ? { pageId: pick.pageId } : { pageId: pick.pageId, tabId: pick.tabId }
     );
+    if(removingTabs.some(t=>t.items.some(i=>i.locked))){toast({title:"分页中有锁定卡片，请先解锁",status:"warning"});return}
     const pendingPaths = libraryPathsOfTabs(removingTabs).filter(
       (p) => !usedElsewhere.has(normalizeStoredPath(p))
     );
@@ -4910,9 +4879,6 @@ export default function HomePage({
       return;
     }
 
-    // 分页/小分页连同卡片一起消失后，清理失去引用的 /user-icons 图标
-    const orphanIcons = orphanIconsBetween(data, nextData, prefs);
-    if (orphanIcons.length) void deleteIconAssets(orphanIcons);
     // 分页里的卡片没了，也要从「最近使用」缓存里清掉
     setRecent(
       removeRecentByIds(removingTabs.flatMap((t) => t.items.map((it) => it.id)))
@@ -4932,7 +4898,8 @@ export default function HomePage({
       if (prefs.autoBackup) {
         for (const one of toRemove) {
           const b = await backupPath(one, "delete-page", pick.name, {
-            archive: backupArchiveOf(prefs),
+            cards:collectMeta(beforeDelete,one),
+          archive: backupArchiveOf(prefs),
           });
           if (b.ok) backedUpCount += 1;
           else failedRemove.push(b.message || one);
@@ -5009,6 +4976,24 @@ export default function HomePage({
    *    原来按 -9 算，10 个收藏显示「8 张 + 箭头 +1」，可实际藏了 2 张，
    *    同一屏上「收藏 10」和「+1」自相矛盾，用户以为漏了。
    */
+  const commitStudio = async (next:LauncherData) => {
+    if(!dataHealthyRef.current || copying || importFolder)return {ok:false,message:"数据保护中或正在复制，请稍后再试"}
+    const previous=dataRef.current
+    const saved=await persist(next)
+    if(!saved.ok && dataRef.current===next){
+      dataRef.current=previous; setData(previous)
+    }
+    return saved
+  }
+  const virtualBusy=useRef(new Set<string>()),runningPlan=useRef(false)
+  const [progressName,setProgressName]=useState("")
+  const studio=useStudio({data,page:activePage,tab:activeTab,selected:selectedItems,save:commitStudio,launch:handleOpen,reveal:handleReveal,goto:gotoSearchHit,clear:()=>setSelectedIds(new Set()),missing:missingPaths,active,toast})
+  const rangeStart=useRef("")
+  useEffect(()=>{
+    const clear=()=>setRecent([])
+    window.addEventListener("studio-cleared",clear)
+    return ()=>window.removeEventListener("studio-cleared",clear)
+  },[])
   const FAV_GRID_MAX = 9;
   const hasFavOverflow = favorites.length > FAV_GRID_MAX;
   const favVisibleCount = hasFavOverflow ? FAV_GRID_MAX - 1 : FAV_GRID_MAX;
@@ -5017,6 +5002,7 @@ export default function HomePage({
 
   return (
     <Box
+      style={{background:studio.style.image?'center / cover url("'+studio.style.image+'")':undefined,borderRadius:18,...studio.theme.vars} as any}
       pt={8}
       pr={4}
       pb={4}
@@ -5026,6 +5012,8 @@ export default function HomePage({
       flexDirection="column"
       overflow="hidden"
     >
+      <Studio s={studio}/>
+      {progressName&&<div className="ds-play">正在启动 · {progressName}<button onClick={cancelPlan}>停止后续步骤</button></div>}
       {active && data && activeTab && activePage && (
         <DesktopOrganizer
           tab={activeTab}
@@ -5531,6 +5519,8 @@ export default function HomePage({
             >
               {prefs.minimalMode ? "退出极简" : "极简模式"}
             </Button>
+            <Button size="xs" h="30px" px={4} borderRadius="full" className="ds-action ds-primary" variant="unstyled" onClick={()=>studio.show("library")}>工作台</Button>
+            <button className="studio-resume ds-action" onClick={()=>quiet(false,"manual")}>恢复媒体</button>
           </HStack>
         </VStack>
       </Flex>
@@ -5640,6 +5630,7 @@ export default function HomePage({
             放在标签栏这一行的右端（用户要求「每一个分页的右上角也有刷新按钮」）。
             排序按钮也是同一个位置，理由一样：它是「当前这一页怎么显示」的设置。 */}
         <HStack spacing={1.5} justify="flex-end" mt={2} flexShrink={0}>
+          {items.length>0&&<Button size="xs" h="26px" borderRadius="full" className="ds-action" variant="unstyled" onClick={()=>studio.show("plan",undefined,"page")} title="选择本页成员，配置启动顺序">组合启动</Button>}
           {activeTab?.source?.dir && (
             <Text fontSize="10.5px" color={t.cardTextMuted} mr={1} noOfLines={1}>
               {lastSync?.tabId === activeTab.id
@@ -5746,6 +5737,8 @@ export default function HomePage({
             <Text fontSize="12.5px" color={t.controlText} fontWeight="medium">
               已选 {selectedItems.length} 个
             </Text>
+            <Button size="xs" variant="unstyled" className="ds-action ds-primary" onClick={()=>studio.show("plan")}>创建组合</Button>
+            <Button size="xs" variant="unstyled" className="ds-action" onClick={()=>studio.show("move")}>批量移动</Button>
             <Box flex={1} />
             <Button
               size="xs"
@@ -5830,6 +5823,9 @@ export default function HomePage({
           minW={0}
           minH={0}
           overflowY="auto"
+          data-dock-scroll="true"
+          onPointerDown={e=>{if(!minimalActive)boxSelect(e,setSelectedIds)}}
+          style={{containerType:"inline-size"}}
           pr={1.5}
           sx={{
             "&::-webkit-scrollbar": { width: "6px" },
@@ -5858,7 +5854,8 @@ export default function HomePage({
             >
               {items.length ? (
                 <Box
-                  display="grid"
+                  display="grid" className="ds-grid"
+                  style={{gridTemplateColumns:studio.style.cols?"repeat("+studio.style.cols+",minmax(0,1fr))":studio.zoom?"repeat(auto-fill,minmax(min(100%,"+Math.max(100,(minimalActive?132:density==="compact"?236:320)+studio.zoom)+"px),1fr))":undefined}}
                   gap={minimalActive ? "12px" : gridStyle.gap}
                   // 极简模式：正方形卡片，固定列宽让每张卡接近 1:1
                   // 其余情况保持原有密度列宽（主页单独收窄）
@@ -5875,7 +5872,7 @@ export default function HomePage({
                   }
                   pb={2}
                 >
-                  {items.map((item, index) => (
+                  <CardWindow key={activeTab?.id} enabled={!minimalActive} items={items} render={(item,index)=>(
                     <ProgramCard
                       key={item.id}
                       item={item}
@@ -5884,18 +5881,24 @@ export default function HomePage({
                       launching={launchingId === item.id}
                       selected={selectedIds.has(item.id)}
                       missing={missingPaths.has(normalizeStoredPath(item.path))}
-                      onToggleSelect={toggleSelect}
+                      running={!!studio.running[item.path]}
+                      onToggleSelect={(it,shift)=>{
+                        const a=items.findIndex(i=>i.id===rangeStart.current)
+                        if(shift&&a>=0)setSelectedIds(new Set([...selectedIds,...items.slice(Math.min(index,a),Math.max(index,a)+1).map(i=>i.id)]))
+                        else toggleSelect(it)
+                        rangeStart.current=it.id
+                      }}
                       onLaunch={handleOpen}
                       onReveal={handleReveal}
                       onOpenMenu={(it, anchor) => openCardMenu(it, anchor)}
-                      onDragStart={beginDrag}
+                      onDragStart={options.locked||item.locked?undefined:beginDrag}
                       onDragEnd={() => setDragging(null)}
                       onDropOnCard={() => dropOnCardById(item.id)}
                       dropHint={!!dragging && dragging.item.id !== item.id}
                       iconRules={prefs.iconRules}
                       minimal={minimalActive}
                     />
-                  ))}
+                  )}/>
                 </Box>
               ) : (
                 <Box
@@ -6215,11 +6218,11 @@ export default function HomePage({
         initial={programModal?.mode === "edit" ? programModal.item : null}
         pageName={activeTab?.name ?? ""}
         copyDefault={prefs.copyOnAdd}
-        findDuplicate={(path) => {
+        findDuplicate={(path,config) => {
           if (!data) return null;
           // 编辑时排除这张卡自己，否则一打开就报"重复"
           const exceptId = programModal?.mode === "edit" ? programModal.item.id : undefined;
-          return findDuplicateItem(data, path, exceptId)?.item.name ?? null;
+          return findDuplicateItem(data, path, exceptId, config)?.item.name ?? null;
         }}
         onClose={() => setProgramModal(null)}
         onSubmit={submitProgram}
@@ -6380,7 +6383,8 @@ export default function HomePage({
         item={menuState?.item ?? null}
         favoriteMode={menuState?.favoriteMode}
         onClose={() => setMenuState(null)}
-        onEdit={(it) => setProgramModal({ mode: "edit", item: it })}
+        onMore={it=>studio.show("edit",it)}
+        onEdit={(it) => virtual(it)?studio.show("edit",it):setProgramModal({ mode: "edit", item: it })}
         onRedirect={(it) => {
           if (!data || !menuState) return;
           setRedirectError("");
@@ -6459,8 +6463,9 @@ export default function HomePage({
         isOpen={searchOpen}
         hits={searchHits}
         onClose={() => setSearchOpen(false)}
-        onLaunch={(hit) => {
+        onLaunch={(hit,folder) => {
           setSearchOpen(false);
+          if(folder){void handleReveal(hit.item);return}
           void handleOpen(hit.item);
         }}
         onReveal={gotoSearchHit}

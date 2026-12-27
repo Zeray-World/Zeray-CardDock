@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import organizer
+import studio
 import ctypes
 import functools
 import http.server
@@ -1897,7 +1898,7 @@ def _migrate_old_backgrounds(new_dir: Path) -> None:
         # backgrounds/（用户正在用的目录）存在 → old_dir 被重定向成**用户自己的
         # backgrounds/** → 下面的迁移循环把用户刚上传的背景全部当成
         # 「旧目录的重复项」unlink 掉，再把空目录 rmdir —— 表现为：
-        #   用 exe 启动必删背景，用 启动.py 直启完全正常（无 sitecustomize）。
+        #   源码直启（studio_start.py / Start.cmd）完全正常（无 sitecustomize）。
         # （2026-12-13 实测抓包确认：patch 后 Path(LOCALAPPDATA)/'ZerayUI'/'backgrounds'
         #   直接解析为项目根 backgrounds，文件全灭 + 目录被删。）
         # os.path.join 不走 pathlib，不受该补丁影响。
@@ -1969,13 +1970,13 @@ def _autostart_command(minimized_start: bool = False) -> str:
     """开机自启要执行的命令行。
 
     打包成 exe 时 sys.executable 就是程序自己；源码运行时优先用 pythonw.exe
-    （登录后拉起不弹黑框），没有就退回当前解释器，并带上 启动.py。
+    （登录后拉起不弹黑框），没有就退回当前解释器，并带上 studio_start.py。
     minimized_start=True 时追加 --autostart，启动后直接收进托盘。
     """
     if getattr(sys, "frozen", False):
         base = f'"{sys.executable}"'
     else:
-        launcher = APP_DIR / "启动.py"
+        launcher = APP_DIR / "studio_start.py"
         exe = Path(sys.executable)
         pythonw = exe.with_name("pythonw.exe")
         if pythonw.is_file():
@@ -2768,6 +2769,12 @@ class Api:
     并同时参考窗口尺寸是否等于屏幕尺寸做兜底。
     """
 
+    def studio_action(self, action, arg=None):
+        try:
+            return {"ok":True, **studio.dispatch(self, action, arg)}
+        except Exception as exc:
+            return {"ok":False, "message":str(exc)}
+
     def scan_organizer(self, paths=None):
         return self._organizer.scan(paths)
 
@@ -2801,6 +2808,7 @@ class Api:
         # 开机自启带 --autostart 时，原生初始化完成后直接收进托盘
         self._start_minimized = False
         # 全局热键（设置 → 高级）：当前绑定、每个组合的注册结果、监听线程
+        self._studio_bindings=[]
         self._hotkey_lock = threading.Lock()
         self._hotkey_thread: threading.Thread | None = None
         self._hotkey_thread_id: int | None = None
@@ -3043,6 +3051,12 @@ class Api:
                     os.fsync(f.fileno())
                 # 替换前留一份上一版。备份失败不阻止保存（宁可没备份也要存住新数据）
                 self._snapshot_prev_data(path)
+                removed = []
+                if kind == "launchers" and path.is_file():
+                    try:
+                        removed = studio.removed_cards(json.loads(path.read_text("utf-8-sig")),json.loads(payload))
+                    except Exception as exc:
+                        log(f"[回收站] 无法计算本次删除记录：{exc}")
                 # os.replace 在 Windows 上对「目标正被另一个进程读取」也可能抛
                 # WinError 5/32。重试几次：另一个实例的读取窗口只有几毫秒，
                 # 而这里放弃一次就等于用户这次改动没存住。
@@ -3057,6 +3071,12 @@ class Api:
                         time.sleep(0.05 * (attempt + 1))
                 if last_exc is not None:
                     raise last_exc
+                if removed:
+                    try:
+                        out = _user_backup_dir() / f"card-records-{time.time_ns()}.json"
+                        out.write_text(json.dumps(removed, ensure_ascii=False),encoding="utf-8")
+                    except OSError as exc:
+                        log(f"[回收站] 未能写入删除记录：{exc}")
             size = path.stat().st_size
             return {"ok": True, "path": str(path), "bytes": size, "message": ""}
         except OSError as exc:
@@ -3074,8 +3094,8 @@ class Api:
                 pass
             return {"ok": False, "path": str(path), "bytes": 0, "message": f"保存失败：{exc}"}
 
-    # 上一版数据最多留几份（按分钟去重，正常用不到 5 份）
-    _PREV_DATA_KEEP = 5
+    # 程序列表与设置各保留 30 份滚动快照。
+    _PREV_DATA_KEEP = 30
 
     def _snapshot_prev_data(self, path: Path) -> None:
         """把现有的数据文件复制一份到 backups/，防止写坏后彻底没救。
@@ -3091,7 +3111,7 @@ class Api:
             suffix = path.suffix
             # 精确到秒：同分钟内连续两次保存（如多窗口/连续操作）也能各留一份上一版
             stamp = time.strftime("%Y%m%d_%H%M%S")
-            target = bak_dir / f"{stem}.prev_{stamp}{suffix}"
+            target = bak_dir / f"{stem}.prev_{stamp}_{time.time_ns()}{suffix}"
             if not target.exists():
                 shutil.copy2(path, target)
             self._trim_prev_data(bak_dir, stem, suffix)
@@ -3732,7 +3752,7 @@ class Api:
         路径会悬空 —— 前端只拿文件名走 /user-backgrounds/* 路由，文件不在当前项目
         的 backgrounds/ 里就 404，表现为「背景无声消失」。
         （2026-12-13 实测：设置.json 里留着已删除的
-         Zeray-CardDock\\backgrounds\\Win11Pro_*.mp4，不管 exe 还是 启动.py
+         Zeray-CardDock\\backgrounds\\Win11Pro_*.mp4，不管 exe 还是源码直启
          启动背景都是黑的，用户只能删掉重新上传。）
 
         返回 {"ok", "results": [{stored, exists, path, healed}]}：
@@ -5092,6 +5112,9 @@ class Api:
             cleaned = cleaned[:32]
         with self._hotkey_lock:
             self._stop_global_hotkeys()
+            regular_count=len(cleaned)
+            bindings=list(self._studio_bindings)
+            cleaned.extend(pair[0] for pair in bindings)
             if not cleaned:
                 self._hotkey_combos = []
                 self._hotkey_results = []
@@ -5170,7 +5193,11 @@ class Api:
                     # PostThreadMessageW(WM_QUIT) 会让 GetMessageW 返回 0 退出。
                     while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
                         if msg.message == _HK_WM_HOTKEY and not _HK_SUSPENDED:
-                            self._trigger_global_hotkey()
+                            index=int(msg.wParam)-1
+                            if regular_count<=index<len(cleaned):
+                                studio.trigger(self,bindings[index-regular_count][1])
+                            else:
+                                self._trigger_global_hotkey()
                         else:
                             user32.TranslateMessage(ctypes.byref(msg))
                             user32.DispatchMessageW(ctypes.byref(msg))
@@ -5201,13 +5228,14 @@ class Api:
             if not ready.is_set():
                 results = [{"combo": c, "ok": False, "message": "注册超时"} for c in cleaned]
             normalized = [r.get("combo", c) for r, c in zip(results, cleaned)]
-            self._hotkey_combos = normalized
-            self._hotkey_results = results
+            self._hotkey_combos = normalized[:regular_count]
+            self._hotkey_results = results[:regular_count]
             return {
                 "ok": True,
                 "supported": True,
-                "combos": normalized,
-                "results": results,
+                "combos": self._hotkey_combos,
+                "results": self._hotkey_results,
+                "studio": results[regular_count:],
                 "message": "",
             }
 
@@ -5430,6 +5458,9 @@ class Api:
             try:
                 path = str(entry.get("path") or "")
                 if not path:
+                    return
+                if path.startswith('carddock://'):
+                    studio.trigger(self,path.split('/')[-1])
                     return
                 kind = entry.get("kind") or "program"
                 if kind == "file" or entry.get("isDir"):
@@ -6200,6 +6231,9 @@ class Api:
             return {"ok": True, "supported": False, "enabled": False,
                     "minimizedStart": False, "message": "当前系统不支持开机自启"}
         command = read_autostart_command()
+        if command and "启动.py" in command and "studio_start.py" not in command:
+            if write_autostart(True, _autostart_command("--autostart" in command)):
+                command = read_autostart_command()
         return {
             "ok": True,
             "supported": True,
@@ -7709,7 +7743,7 @@ class Api:
         except OSError as exc:
             log(f"[备份] 写 meta 失败：{exc}")
 
-    def backup_path(self, source: str, reason: str, label: str = "", archive: str = "none") -> dict:
+    def backup_path(self, source: str, reason: str, label: str = "", archive: str = "none", cards=None) -> dict:
         """把 library 里的一个文件 / 目录备份走（删除、重定向之前调用）。
 
         返回 {"ok","id","dir","name","bytes","message","archive","archiveFormat","archiveBytes"}
@@ -7855,6 +7889,7 @@ class Api:
                         "createdAt": int(time.time() * 1000),
                         "bytes": size,
                         "kind": src_kind,
+                        "cards":cards or [],
                         "restoreRel": restore_rel,
                         "archive": True,
                         "archiveFormat": fmt,
@@ -7924,6 +7959,7 @@ class Api:
                     "createdAt": int(time.time() * 1000),
                     "bytes": size,
                     "kind": "dir" if inner.is_dir() else "file",
+                    "cards":cards or [],
                     # 还原时回到 library 下原来那一层
                     "restoreRel": restore_rel,
                 },
@@ -7978,6 +8014,7 @@ class Api:
                         or int(child.stat().st_mtime * 1000),
                         "bytes": int(meta.get("bytes") or size),
                         "kind": str(meta.get("kind") or ("dir" if child.is_dir() else "file")),
+                        "cards":meta.get("cards",[]),
                         "restoreRel": str(meta.get("restoreRel") or ""),
                         # 压缩备份：界面上显示「zip · 3.2 MB」，还原时后端会自动解压
                         "archive": bool(meta.get("archive")),
@@ -8448,11 +8485,17 @@ class Api:
         if not isinstance(paths, list):
             return {"ok": False, "missing": [], "checked": 0, "message": "参数必须是路径数组"}
         missing: list[str] = []
+        offline = []
         checked = 0
         for raw in paths:
             if not isinstance(raw, str) or not raw.strip():
                 continue
             checked += 1
+            if raw.startswith("carddock://"):
+                continue
+            if studio.offline(raw):
+                offline.append(raw)
+                continue
             p = _resolve_app_path(raw)
             if p is None:
                 missing.append(raw)
@@ -8465,6 +8508,9 @@ class Api:
                     missing.append(raw)
                     continue
                 try:
+                    if studio.offline(info["target"]):
+                        offline.append(raw)
+                        continue
                     if not Path(info["target"]).exists():
                         missing.append(raw)
                         continue
@@ -8474,7 +8520,7 @@ class Api:
                 continue
             if not p.exists():
                 missing.append(raw)
-        return {"ok": True, "missing": missing, "checked": checked, "message": ""}
+        return {"ok": True, "missing": missing, "offline": offline, "checked": checked, "message": ""}
 
     def library_url(self, path: str) -> dict:
         """把 library 内的绝对路径换成能直接给 <img src> 用的 URL。
@@ -9285,6 +9331,11 @@ def main() -> int:
     )
     # 回填窗口引用，供 Api 使用
     api._window = window
+    def close_quick():
+        studio.pause_compression(api,False)
+        if getattr(api,"_quick",None):
+            api._quick.destroy()
+    window.events.closed += close_quick
 
     def _activate_existing_instance() -> None:
         # 复用托盘「打开主界面」的窗口恢复与前台激活逻辑

@@ -189,9 +189,10 @@ export function useThemeSurface() {
     isFrost ? "rgba(255,255,255,0.10)" : glassOn ? "rgba(255,255,255,0.12)" : "rgba(255,255,255,0.10)"
   );
   /** 弹窗面板：比卡片稍实一点（长表单要看清），但仍然是透出壁纸的玻璃 */
+  const modalSolidBg = useColorModeValue("#FFFFFF", "#191C22");
   const modalBg = useColorModeValue(
-    isFrost ? "rgba(246,247,250,0.88)" : glassOn ? "rgba(255,255,255,0.66)" : "#FFFFFF",
-    isFrost ? "rgba(22,23,26,0.74)" : glassOn ? "rgba(14,17,25,0.58)" : "#191C22"
+    isFrost ? "rgba(246,247,250,0.88)" : glassOn ? "rgba(255,255,255,0.66)" : modalSolidBg,
+    isFrost ? "rgba(22,23,26,0.74)" : glassOn ? "rgba(14,17,25,0.58)" : modalSolidBg
   );
   /** 弹窗要更「磨砂」一点：模糊半径至少 18px，否则透出来的壁纸会糊住字 */
   const modalBackdropFilter = !glassOn
@@ -212,6 +213,8 @@ export function useThemeSurface() {
 
   return {
     // 状态
+    colorMode: darkInkOnLight ? "light" : "dark",
+    modalSolidBg,
     glassStyle,
     glassOn,
     isLiquid,

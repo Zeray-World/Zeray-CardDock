@@ -18,7 +18,7 @@ import { useThemeSurface } from "@/hooks/use-theme-surface";
 import {
   FolderInput,
   FolderOpen,
-  Heart,
+  Layers, Heart,
   HeartOff,
   Link2,
   MoveRight,
@@ -46,6 +46,7 @@ interface CardContextMenuProps {
   /** 收藏区里点的：只保留「取消收藏 + 打开」几个最基本项 */
   favoriteMode?: boolean;
   onClose: () => void;
+  onMore: (item:LauncherItem)=>void;
   onEdit: (item: LauncherItem) => void;
   onRedirect: (item: LauncherItem) => void;
   onToggleFavorite: (item: LauncherItem) => void;
@@ -62,7 +63,7 @@ export function CardContextMenu({
   item,
   favoriteMode,
   onClose,
-  onEdit,
+  onEdit,onMore,
   onRedirect,
   onToggleFavorite,
   onMove,
@@ -82,8 +83,8 @@ export function CardContextMenu({
       setPos(null);
       return;
     }
-    const w = 196;
-    const h = favoriteMode ? 128 : 268;
+    const w = 216;
+    const h = favoriteMode ? 128 : 334;
     const margin = 8;
     const maxLeft = window.innerWidth - w - margin;
     const maxTop = window.innerHeight - h - margin;
@@ -201,6 +202,10 @@ export function CardContextMenu({
         },
       ];
 
+  if(!favoriteMode){
+    actions.splice(1,0,{key:"studio",label:"卡片工具 · 标签与热键",icon:Layers,onSelect:()=>onMore(item)})
+    for(let j=actions.length-1;j>=0;j--)if(((item.plan||item.url)&&["copyInto","redirect","reveal"].includes(actions[j].key))||(item.locked&&["delete","move","edit","redirect","copyInto"].includes(actions[j].key)))actions.splice(j,1)
+  }
   return (
     <Box
       ref={ref}
@@ -208,7 +213,7 @@ export function CardContextMenu({
       left={pos ? `${pos.left}px` : "-9999px"}
       top={pos ? `${pos.top}px` : "-9999px"}
       zIndex={1600}
-      w="196px"
+      w="216px" maxH="85vh" overflowY="auto"
       py={1.5}
       borderRadius="14px"
       bg={t.cardBg}

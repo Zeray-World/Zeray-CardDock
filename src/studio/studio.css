@@ -1,0 +1,556 @@
+.dock-studio {
+  color-scheme: var(--ds-mode);
+  backdrop-filter: var(--ds-backdrop);
+  color: var(--ds-text);
+  background: var(--ds-bg);
+  border: 1px solid var(--ds-border);
+  border-radius: 22px;
+  box-shadow: var(--ds-shadow);
+  width: min(1040px, 95vw);
+  height: min(765px, 92vh);
+  padding: 0;
+  margin: auto;
+  overflow: hidden;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+.dock-studio[open] {
+  display: flex;
+}
+.dock-studio::backdrop {
+  background: var(--ds-overlay);
+  backdrop-filter: var(--ds-filter);
+}
+.dock-studio aside {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: var(--ds-panel);
+  padding: 25px 14px;
+  width: 186px;
+  flex-shrink: 0;
+  overflow: auto;
+}
+.dock-studio aside strong,
+.dock-studio aside button,
+.dock-studio header,
+.dock-studio .ds-line,
+.dock-studio .ds-row,
+.dock-studio footer,
+.dock-studio .ds-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dock-studio aside strong {
+  font-size: 21px;
+  letter-spacing: -0.7px;
+  padding-left: 11px;
+  color: var(--ds-text);
+}
+.dock-studio aside small {
+  padding-left: 12px;
+  letter-spacing: 2px;
+  font: 11px/1.6 monospace;
+  margin: 0 0 16px;
+  color: var(--ds-sub);
+}
+.dock-studio article {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.dock-studio header {
+  padding: 20px 26px 18px;
+  border-bottom: 1px solid var(--ds-border);
+}
+.dock-studio h2 {
+  font-size: 23px;
+  font-weight: 650;
+}
+.dock-studio h4 {
+  font-size: 14px;
+  font-weight: 600;
+  padding: 13px 0 7px;
+  color: var(--ds-text);
+}
+.dock-studio main {
+  padding: 16px 26px 22px;
+  overflow: auto;
+  scrollbar-color: var(--ds-border-hover) transparent;
+  flex: 1;
+}
+.dock-studio small,
+.dock-studio p,
+.dock-studio pre {
+  display: block;
+  font-size: 12px;
+  color: var(--ds-sub);
+  line-height: 1.66;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dock-studio p {
+  padding: 5px 0 10px;
+  font-size: 13px;
+}
+.dock-studio .ds-grow {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.dock-studio .ds-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ds-border);
+}
+.dock-studio .ds-row small {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.dock-studio .ds-line {
+  padding: 6px 0;
+}
+.dock-studio .wrap {
+  flex-wrap: wrap;
+}
+.dock-studio .ds-letter {
+  background: var(--ds-soft);
+  border-radius: 12px;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  color: var(--ds-text);
+  font-weight: 700;
+}
+.dock-studio button,
+.dock-studio input,
+.dock-studio select {
+  font: inherit;
+  line-height: 1.45;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: var(--ds-control);
+  padding: 8px 12px;
+  color: var(--ds-ink);
+  transition: background 0.15s;
+}
+.dock-studio button {
+  border-color: var(--ds-line);
+  cursor: pointer;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.dock-studio aside button {
+  border-color: transparent;
+  background: none;
+  color: var(--ds-sub);
+  padding: 10px 14px;
+  font-size: 14px;
+  gap: 12px;
+}
+.dock-studio button:hover:not(:disabled) {
+  background: var(--ds-hover);
+  color: var(--ds-hover-ink);
+  border-color: var(--ds-ring);
+}
+.dock-studio button.main {
+  background: var(--ds-accent);
+  color: var(--ds-on);
+  font-weight: 650;
+}
+.dock-studio button.main:hover:not(:disabled) {
+  background: var(--ds-accent);
+  color: var(--ds-on);
+  box-shadow: inset 0 0 0 2px var(--ds-on);
+}
+.dock-studio button.chosen,
+.dock-studio button.chosen:hover:not(:disabled) {
+  background: var(--ds-active);
+  color: var(--ds-active-ink);
+  border-color: var(--ds-ring);
+}
+.dock-studio button:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+.dock-studio label,
+.dock-studio input:not([type="checkbox"]),
+.dock-studio select {
+  min-width: 0;
+  flex: 1;
+}
+.dock-studio label {
+  color: var(--ds-sub);
+  font-size: 13px;
+}
+.dock-studio label:not(.ds-check) {
+  display: block;
+}
+.dock-studio input:not([type="checkbox"]),
+.dock-studio select {
+  border-color: var(--ds-line);
+  background: var(--ds-control);
+  width: 100%;
+  height: 39px;
+  outline: none;
+}
+.dock-studio input:focus,
+.dock-studio select:focus {
+  border-color: var(--ds-accent);
+}
+.dock-studio input[type="checkbox"] {
+  accent-color: var(--ds-accent);
+  height: 15px;
+  width: 15px;
+  flex: none;
+}
+.dock-studio label.ds-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  flex: auto;
+  font-size: 13px;
+}
+.dock-studio label:not(.ds-check) > * {
+  margin-top: 5px;
+}
+.dock-studio .ds-cols {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+  gap: 16px;
+}
+.dock-studio .ds-scroll {
+  overflow: auto;
+  height: 174px;
+  background: var(--ds-control);
+  border-radius: 10px;
+  padding: 5px;
+}
+.dock-studio .tall {
+  height: 225px;
+}
+.dock-studio .ds-member {
+  width: 100%;
+  border-color: transparent;
+  background: none;
+  padding: 7px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.dock-studio .step {
+  gap: 4px;
+  padding: 6px;
+}
+.dock-studio .step button {
+  padding: 6px;
+}
+.dock-studio .step input[type="number"] {
+  flex: none;
+  width: 58px;
+  padding: 5px;
+  height: 31px;
+}
+.dock-studio footer {
+  justify-content: flex-end;
+  position: sticky;
+  bottom: -22px;
+  background: var(--ds-bg);
+  backdrop-filter: var(--ds-backdrop);
+  padding: 14px 0 8px;
+  margin-top: 8px;
+  border-top: 1px solid var(--ds-border);
+}
+.dock-studio .ds-stat {
+  flex: 1;
+  padding: 15px;
+  border-radius: 14px;
+  background: var(--ds-soft);
+}
+.dock-studio .ds-stat strong {
+  font-size: 27px;
+  color: var(--ds-text);
+}
+.ds-msg {
+  padding: 10px 26px;
+  background: var(--ds-soft);
+  color: var(--ds-active-ink);
+  overflow-wrap: anywhere;
+  max-height: 95px;
+  overflow: auto;
+}
+.studio-quiet .program-card {
+  backdrop-filter: none !important;
+  box-shadow: none !important;
+}
+.studio-auto #main-sidebar:not(:hover):not(:focus-within) {
+  opacity: 0.13;
+}
+.studio-resume {
+  display: none;
+}
+.studio-manual .studio-resume {
+  display: inline-block;
+}
+.ds-play {
+  position: fixed;
+  z-index: 1550;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--ds-bg);
+  color: var(--ds-text);
+  padding: 10px 18px;
+  border-radius: 24px;
+  box-shadow: var(--ds-shadow);
+}
+.ds-play button {
+  color: var(--ds-active-ink);
+  margin-left: 12px;
+}
+.program-card[data-running="true"]:after {
+  content: "";
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--ds-accent);
+  box-shadow: 0 0 0 2px var(--ds-solid);
+  bottom: 9px;
+  right: 10px;
+}
+.ds-grid > .ds-large {
+  grid-column: span 2;
+}
+.ds-grid > .ds-tall {
+  grid-row: span 2;
+}
+.ds-tall .program-card {
+  height: 100%;
+}
+@container (max-width:540px) {
+  .ds-grid > .ds-large {
+    grid-column: span 1;
+  }
+}
+
+.dock-studio aside strong svg {
+  color: var(--ds-accent);
+  filter: drop-shadow(0 0 1px var(--ds-muted));
+}
+.dock-studio aside {
+  border-right: 1px solid var(--ds-border);
+}
+.dock-studio .ds-letter,
+.dock-studio .ds-stat {
+  border: 1px solid var(--ds-ring);
+}
+.dock-studio input::placeholder {
+  color: var(--ds-muted);
+}
+.dock-studio option {
+  background: var(--ds-solid);
+  color: var(--ds-text);
+}
+.dock-studio input:focus,
+.dock-studio select:focus {
+  box-shadow: 0 0 0 2px var(--ds-soft);
+}
+.dock-studio button:focus-visible,
+button.ds-action:focus-visible {
+  outline: 2px solid var(--ds-accent);
+  outline-offset: 1px;
+}
+.dock-studio aside .chosen {
+  box-shadow: inset 3px 0 var(--ds-accent);
+}
+.ds-play {
+  backdrop-filter: var(--ds-backdrop);
+  border: 1px solid var(--ds-ring);
+}
+.ds-play button {
+  background: var(--ds-active);
+  border-radius: 10px;
+  padding: 3px 9px;
+}
+button.ds-action {
+  border: 1px solid var(--ds-line);
+  background: var(--ds-control);
+  color: var(--ds-ink);
+  backdrop-filter: var(--ds-filter);
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  min-height: 28px;
+}
+button.ds-action:hover,
+button.ds-action:active {
+  background: var(--ds-hover);
+  border-color: var(--ds-ring);
+  color: var(--ds-hover-ink);
+}
+button.ds-action.ds-primary {
+  background: var(--ds-active);
+  color: var(--ds-active-ink);
+  border-color: var(--ds-ring);
+}
+button.ds-action.ds-primary:hover,
+button.ds-action.ds-primary:active {
+  color: var(--ds-on);
+  background: var(--ds-accent);
+}
+button.ds-filter-add {
+  background: var(--z-accent-soft);
+  color: var(--z-text);
+  border: 1px solid var(--z-accent-border);
+  padding: 6px 10px;
+  border-radius: 8px;
+}
+button.ds-filter-add:hover:not(:disabled) {
+  background: var(--z-accent);
+  color: var(--z-on-accent);
+}
+
+/* The guide stays in the workbench surface, including glass and page overrides. */
+.dock-studio header.ds-tour {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  background: var(--ds-panel);
+  border-bottom: 1px solid var(--ds-ring);
+  max-height: 78%;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.dock-studio .ds-tour-top,
+.dock-studio .ds-tour-actions,
+.dock-studio .ds-tour-actions button {
+  display: flex;
+  gap: 9px;
+  align-items: center;
+}
+.dock-studio .ds-tour-top strong {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  color: var(--ds-sub);
+}
+.dock-studio .ds-tour-progress {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  max-width: 215px;
+  margin-right: auto;
+}
+.dock-studio .ds-tour-progress span {
+  flex: 1;
+  background: var(--ds-field);
+  border-radius: 4px;
+  height: 5px;
+}
+.dock-studio .ds-tour-progress [data-filled="true"] {
+  background: var(--ds-accent);
+  box-shadow: inset 0 0 0 1px var(--ds-line);
+}
+.dock-studio .ds-skip {
+  color: var(--ds-sub);
+  margin-left: auto;
+  background: transparent;
+  border-color: transparent;
+}
+.dock-studio .ds-tour p {
+  max-width: 59em;
+  color: var(--ds-text);
+  font-size: 14px;
+  padding: 4px 0 0;
+  min-height: 3.65em;
+}
+.dock-studio .ds-tour-actions .main {
+  justify-content: center;
+  min-width: 100px;
+}
+.dock-studio main.ds-tour-preview {
+  opacity: 0.82;
+}
+@media (max-width: 760px) {
+  .dock-studio:has(.ds-tour) aside {
+    width: 56px;
+    padding: 12px 5px;
+  }
+  .dock-studio:has(.ds-tour) aside :is(strong, small) {
+    display: none;
+  }
+  .dock-studio:has(.ds-tour) aside button {
+    font-size: 0;
+    gap: 0;
+    justify-content: center;
+    padding: 10px 0;
+  }
+  .dock-studio header.ds-tour {
+    padding: 12px 14px;
+    gap: 8px;
+  }
+  .dock-studio .ds-tour-actions {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+  }
+  .dock-studio .ds-tour-actions .ds-grow {
+    flex: 1 0 100%;
+  }
+  .dock-studio .ds-tour-progress {
+    display: none;
+  }
+}
+
+
+/* 工作台整体开启动画由 Chakra Modal 的 motionPreset="scale"（与「添加分页」一致）驱动；
+   内部分页切换不做任何过渡动画。 */
+.dock-studio.dock-studio {
+  display: flex;
+  flex-direction: row;
+  margin: auto;
+  max-height: 92vh;
+}
+.dock-studio article {
+  min-height: 0;
+  overflow: hidden;
+}
+.dock-studio main {
+  min-height: 0;
+}
+.dock-studio .ds-brand-input {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+  margin: 8px 0 2px;
+  padding: 6px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--ds-line);
+  background: var(--ds-control);
+  color: var(--ds-text);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: 0.4px;
+  text-align: center;
+  outline: none;
+  box-shadow: none;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.dock-studio aside .ds-brand-input:hover {
+  border-color: var(--ds-border-hover);
+  background: var(--ds-hover);
+}
+.dock-studio aside .ds-brand-input:focus {
+  width: 100%;
+  border-color: var(--ds-accent);
+  box-shadow: 0 0 0 2px var(--ds-soft);
+}

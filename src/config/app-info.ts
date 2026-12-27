@@ -10,8 +10,7 @@
 
 declare const __APP_VERSION__: string;
 
-export const APP_VERSION: string =
-  typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "2.5.7";
+export const APP_VERSION: string = "Zeray新功能预览";
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -28,7 +27,21 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
-  { version: "2.5.7", date: "2026-12-26", sections: [{ title: "更新预览", items: ["替换了默认图标，现在的图标更加简洁、正式。"] }] },
+    {
+    version: "Zeray新功能预览",
+    date: "预览版",
+    sections: [
+      {
+        title: "更新预览",
+        items: [
+          "新增 Zeray 工作台：组合卡片、悬浮搜索、跨分页标签、路径修复、迁移及操作历史。",
+          "体检清理保留全部文件；备份可恢复卡片配置。",
+          "每次从「工作台」入口打开可查看功能引导，逐页预览，点完成回到收藏库。",
+          "工作台弹窗、主页工作台按钮、框选及悬浮搜索统一跟随应用主题色、明暗模式和玻璃效果。",
+        ],
+      },
+    ],
+  },  { version: "2.5.7", date: "2026-12-26", sections: [{ title: "更新预览", items: ["替换了默认图标，现在的图标更加简洁、正式。"] }] },
   { version: "2.5.6", date: "2026-12-24", sections: [{ title: "更新预览", items: [
     "新增「更新向导」：老安装用户原位升级且保留全部个人数据（卡片、设置、图标、背景、音乐、备份等），没装过安装向导的新用户直接运行也会完成等同普通安装的全新安装；发布同时提供普通安装包与更新向导两种安装包。",
     "设置 → 高级新增「运行日志」面板：一键查看最近日志、一键清除日志、打开日志所在位置，支持记事本直接打开。",

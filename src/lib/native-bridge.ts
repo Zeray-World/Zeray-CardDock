@@ -949,6 +949,7 @@ export async function openFolder(path: string): Promise<OpenFolderResult> {
 /* ---- 删除 / 重定向的备份（可一键回滚）---- */
 
 export interface BackupItem {
+  cards?:any[];
   id: string;
   dir: string;
   name: string;
@@ -997,10 +998,10 @@ export async function backupPath(
   source: string,
   reason: "delete" | "delete-page" | "redirect",
   label = "",
-  opts?: { archive?: BackupArchiveFormat }
+  opts?: { archive?: BackupArchiveFormat;cards?:any[] }
 ): Promise<BackupResult> {
   const archive = opts?.archive ?? "none";
-  const r = await native.call<BackupResult>("backup_path", source, reason, label, archive);
+  const r = await native.call<BackupResult>("backup_path", source, reason, label, archive,opts?.cards||[]);
   return r ?? { ok: false, id: "", dir: "", name: "", bytes: 0, message: "当前不在桌面环境" };
 }
 
@@ -1139,7 +1140,7 @@ export async function getPathInfo(path: string): Promise<PathInfoResult> {
 /** 批量检查卡片路径还在不在（失效卡片描红 + 全量体检） */
 export async function checkPathsExist(
   paths: string[]
-): Promise<{ ok: boolean; missing: string[]; checked: number; message: string }> {
+): Promise<{ ok: boolean; missing: string[]; offline?:string[]; checked: number; message: string }> {
   const r = await native.call<{ ok: boolean; missing: string[]; checked: number; message: string }>(
     "paths_exist",
     paths

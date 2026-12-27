@@ -13,6 +13,7 @@
  * 名字区域用 role="button" + tabIndex，键盘也能用。
  */
 
+import {caption,virtual} from "../../studio/model";
 import { Box, Flex, HStack, Text, Tooltip } from "@chakra-ui/react";
 import { motion } from "framer-motion";
 import { AlertTriangle, Check, FolderOpen, MoreVertical } from "lucide-react";
@@ -92,7 +93,8 @@ interface ProgramCardProps {
   missing?: boolean;
   /** 来自收藏区（显示「来自 X 分页」小标签） */
   sourceLabel?: string;
-  onToggleSelect?: (item: LauncherItem) => void;
+  running?:boolean;
+  onToggleSelect?: (item: LauncherItem,shift?:boolean) => void;
   onLaunch: (item: LauncherItem) => void;
   onReveal: (item: LauncherItem) => void;
   /** 打开更多菜单（位置由卡片给出，菜单本身在 HomePage 里渲染） */
@@ -155,7 +157,7 @@ export function ProgramCard({
   density = "cozy",
   missing,
   sourceLabel,
-  onToggleSelect,
+  running,onToggleSelect,
   onLaunch,
   onReveal,
   onOpenMenu,
@@ -186,7 +188,7 @@ export function ProgramCard({
    */
   const thumb = useThumbnail({
     icon: item.icon,
-    path: item.path,
+    path: virtual(item)?"":item.path,
     isDir: item.isDir,
     iconLocked: item.iconLocked,
     iconRules: iconRules,
@@ -222,10 +224,10 @@ export function ProgramCard({
           ref={thumb.ref}
           className="program-card program-card-minimal"
           data-item-id={item.id}
-          data-minimal="1"
+          data-running={!!running} data-minimal="1"
           as="button"
           type="button"
-          title={`启动 ${item.name}`}
+          title={item.note||`启动 ${item.name}`}
           aria-label={`启动 ${item.name}`}
           onClick={() => onLaunch(item)}
           onContextMenu={(e) => {
@@ -315,8 +317,9 @@ export function ProgramCard({
         delay: Math.min(index, 12) * 0.03,
         ease: [0.22, 1, 0.36, 1],
       }}
-      style={{ willChange: "transform, opacity" }}
-      draggable
+      className={item.span>1?"ds-large "+(item.span===3?"ds-tall":""):""}
+      style={{contentVisibility:"auto",containIntrinsicSize:compact?"60px":"84px"}}
+      draggable={!!onDragStart}
       data-drag-allowed="1"
       onDragStart={() => {
         dragArmed.current = true;
@@ -333,7 +336,7 @@ export function ProgramCard({
         className="program-card"
         // 卡片 id：自动化测试 / 调试时按 id 精确定位（按名字找会被"改名后"坑到）
         data-item-id={item.id}
-        data-density={density}
+        data-density={density} data-running={!!running} title={item.note||item.tags}
         position="relative"
         overflow="hidden"
         borderRadius="20px"
@@ -450,7 +453,7 @@ export function ProgramCard({
               e.stopPropagation();
               onLaunch(item);
             }}
-            title={`启动 ${item.name}`}
+            title={item.note||`启动 ${item.name}`}
             aria-label={`启动 ${item.name}`}
             flexShrink={0}
             borderRadius={`${s.iconRadius}px`}
@@ -554,7 +557,7 @@ export function ProgramCard({
               w="100%"
               textAlign="left"
               cursor="pointer"
-              title={`启动 ${item.name}`}
+              title={item.note||`启动 ${item.name}`}
               _focusVisible={{ outline: `2px solid ${hexToRgba(t.accent, 0.9)}`, outlineOffset: "2px" }}
             >
               <HStack spacing={1.5} align="center">
@@ -583,7 +586,7 @@ export function ProgramCard({
             </Box>
 
             {compact ? null : (
-              <Tooltip label={item.path} hasArrow openDelay={500} placement="bottom-start">
+              <Tooltip label={caption(item)} hasArrow openDelay={500} placement="bottom-start">
                 <Box
                   as="button"
                   // 不能冒泡到卡片：点路径是「定位文件」，不是「打开卡片」
@@ -603,7 +606,7 @@ export function ProgramCard({
                   _focusVisible={{ outline: "2px solid rgba(191,219,254,0.9)", outlineOffset: "2px" }}
                   // ⚠️ 文案按类型区分：目录卡说"打开"，文件卡说"在文件夹中显示"，
                   // 否则用户点目录卡的路径会以为要进去，实际停在父目录 → 以为 Bug
-                  title={item.isDir === true ? "打开这个目录" : "在文件夹中显示"}
+                  title={virtual(item)?"编辑卡片":item.isDir === true ? "打开这个目录" : "在文件夹中显示"}
                 >
                   <FolderOpen size={12} style={{ flexShrink: 0 }} />
                   <Text
@@ -612,7 +615,7 @@ export function ProgramCard({
                     sx={{ direction: "ltr", unicodeBidi: "plaintext" }}
                     letterSpacing="0.01em"
                   >
-                    {item.path}
+                    {caption(item)}
                   </Text>
                 </Box>
               </Tooltip>
@@ -665,7 +668,7 @@ export function ProgramCard({
             onClick={(e) => {
               // 不能冒泡到卡片上，否则勾选会顺手启动程序
               e.stopPropagation();
-              onToggleSelect?.(item);
+              onToggleSelect?.(item,e.shiftKey);
             }}
           >
             {selected && (

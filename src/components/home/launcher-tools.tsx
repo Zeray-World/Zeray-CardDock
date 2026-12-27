@@ -10,6 +10,8 @@
  * 全部深玻璃，理由同 launcher-modals：首页壁纸可能是纯白也可能纯黑。
  */
 
+import { indexHits, rankHits,caption } from "../../studio/model";
+import { invoke,options,activity } from "../../studio/runtime";
 import {
   Box,
   Button,
@@ -265,7 +267,7 @@ export function HealthCheckModal({
               border="1px solid"
               borderColor={active ? "rgba(var(--z-accent-rgb), 0.50)" : "var(--z-field-border)"}
               _hover={{ bg: "var(--z-field-bg-hover)" }}
-              onClick={() => toggle(key)}
+              disabled={it.kind==="outside"} onClick={() => toggle(key)}
               textAlign="left"
             >
               <Flex
@@ -355,13 +357,13 @@ export function HealthCheckModal({
                 title="重复卡片"
                 items={grouped.duplicate}
                 color="#FFD9A0"
-                hint="多个卡片指向同一个文件"
+                hint="路径、参数、工作目录和权限相同"
               />
               <Section
-                title="越界副本"
+                title="只读提示"
                 items={grouped.outside}
                 color="#A8D8FF"
-                hint="library 里的旧副本，已没有卡片使用（可手动删）"
+                hint="离线设备和未引用副本不会被清理"
               />
             </VStack>
           )}
@@ -373,7 +375,7 @@ export function HealthCheckModal({
             mr="auto"
             color={TEXT_SUB}
             _hover={{ bg: "var(--z-field-bg-hover)", color: TEXT_MAIN }}
-            onClick={() => setSelected(new Set(issues.map((i) => i.itemId)))}
+            onClick={() => setSelected(new Set(issues.filter(i=>i.kind!=="outside").map((i) => i.itemId)))}
             isDisabled={running || !issues.length}
           >
             全选
@@ -399,7 +401,7 @@ export function HealthCheckModal({
             isDisabled={running || selected.size === 0}
             onClick={() => onCleanup([...selected])}
           >
-            删除选中（{selected.size}）
+            仅移除记录（{selected.size}）
           </Button>
         </ModalFooter>
       </ModalContent>
@@ -423,7 +425,7 @@ interface SearchPaletteProps {
   isOpen: boolean;
   hits: SearchHit[];
   onClose: () => void;
-  onLaunch: (hit: SearchHit) => void;
+  onLaunch: (hit: SearchHit,revealFile?:boolean) => void;
   /** 滚到原分页（用户想管理而不是启动时） */
   onReveal: (hit: SearchHit) => void;
 }
@@ -441,17 +443,12 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
     requestAnimationFrame(() => inputRef.current?.focus());
   }, [isOpen]);
 
-  const filtered = useMemo(() => {
-    const key = q.trim().toLowerCase();
-    if (!key) return hits.slice(0, 40);
-    return hits
-      .filter((h) => {
-        const hay = `${h.item.name} ${h.item.path} ${h.pageName} ${h.tabName}`.toLowerCase();
-        return hay.includes(key);
-      })
-      .slice(0, 40);
-  }, [hits, q]);
-
+  const index=useMemo(()=>isOpen?indexHits(hits):[],[hits,isOpen])
+  const filtered=useMemo(()=>rankHits(index,q,activity),[index,q])
+  const [limit,setLimit]=useState(60)
+  useEffect(()=>{if(cursor>=limit)setLimit(cursor+60)
+    else document.querySelector('[data-search-index="'+cursor+'"]')?.scrollIntoView({block:"nearest"})
+  },[cursor,limit])
   useEffect(() => {
     // 结果变了就把光标收回第一行，否则回车会启动一个已经不在列表里的项
     setCursor(0);
@@ -473,9 +470,10 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
               value={q}
               onChange={(e) => setQ(e.target.value)}
               onKeyDown={(e) => {
+                if(e.nativeEvent.isComposing||e.keyCode===229)return;
                 if (e.key === "ArrowDown") {
                   e.preventDefault();
-                  setCursor((c) => Math.min(c + 1, filtered.length - 1));
+                  setCursor((c) => Math.max(0, Math.min(c + 1, filtered.length - 1)));
                 } else if (e.key === "ArrowUp") {
                   e.preventDefault();
                   setCursor((c) => Math.max(c - 1, 0));
@@ -491,14 +489,14 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
                   if (e.ctrlKey) {
                     onReveal(active);
                   } else {
-                    onLaunch(active);
+                    onLaunch({...active,item:e.shiftKey?{...active.item,admin:true}:active.item}, e.altKey);
                   }
                 } else if (e.key === "Escape") {
                   onClose();
                 }
               }}
               variant="unstyled"
-              placeholder="搜索程序名 / 路径 / 分页名…（↑↓ 选择，回车启动，Ctrl+回车去原分页）"
+              placeholder="搜索名称、拼音、标签或路径 · Ctrl ↵ 定位 · Shift ↵ 提权 · Alt ↵ 目录"
               fontSize="13.5px"
               color={TEXT_MAIN}
               _placeholder={{ color: "var(--z-text-muted)" }}
@@ -511,16 +509,17 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
           <Box h="1px" bg="var(--z-field-border)" my={3} />
 
           <VStack align="stretch" spacing={0.5} maxH="360px" overflowY="auto" pr={1}>
+            {q.trim()&&options.plugins.map(p=><Button size="sm" bg="var(--z-accent-soft)" color={TEXT_MAIN} _hover={{bg:"var(--z-field-bg-hover)"}} key={p.name} onClick={()=>{void invoke("link",p.url.replace("{q}",encodeURIComponent(q))).then(onClose).catch(e=>alert(String(e)))}}>{p.name} · 搜索「{q}」</Button>)}
             {filtered.length === 0 ? (
               <Text fontSize="12px" color={TEXT_SUB} py={6} textAlign="center">
                 没有匹配的卡片
               </Text>
             ) : (
-              filtered.map((h, i) => {
+              filtered.slice(0,limit).map((h, i) => {
                 const isActive = active?.item.id === h.item.id && active?.tabId === h.tabId;
                 return (
                   <HStack
-                    key={`${h.item.id}-${h.tabId}`}
+                    data-search-index={i} key={`${h.item.id}-${h.tabId}`}
                     spacing={2.5}
                     px={2.5}
                     py={2}
@@ -558,7 +557,7 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
                         {h.item.name}
                       </Text>
                       <Text fontSize="10.5px" color={TEXT_SUB} noOfLines={1}>
-                        {h.pageName} / {h.tabName} · {h.item.path}
+                        {h.pageName} / {h.tabName} · {caption(h.item)}
                       </Text>
                     </Box>
                     {h.item.favorite && (
@@ -570,6 +569,7 @@ export function SearchPalette({ isOpen, hits, onClose, onLaunch, onReveal }: Sea
                 );
               })
             )}
+            {filtered.length>limit&&<Button bg="var(--z-field-bg)" color={TEXT_MAIN} _hover={{bg:"var(--z-accent-soft)"}} onClick={()=>setLimit(n=>n+60)}>继续显示 · 共 {filtered.length} 项</Button>}
           </VStack>
         </ModalBody>
       </ModalContent>

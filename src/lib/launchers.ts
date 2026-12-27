@@ -19,7 +19,8 @@
 import { loadAppData, saveAppData, dataStatus, isDesktopShell } from "@/lib/native-bridge";
 import { store } from "@/lib/store";
 
-export interface LauncherItem {
+import { extras, launchKey, type Extra } from "../studio/model";
+export interface LauncherItem extends Extra {
   id: string;
   /** 显示名（用户可自定义，默认取文件名去掉扩展名） */
   name: string;
@@ -309,7 +310,7 @@ function looksLikePresetIcon(v: string): boolean {
  * 所以这里的语义是：**只有"确定是角标型"的 key 才搬**，其余保留为大图标。
  * 新增"作为大图标使用"的 preset 时，记得往这个集合里加。
  */
-const PRESET_KEYS_USED_AS_BIG_ICON = new Set(["folder"]);
+const PRESET_KEYS_USED_AS_BIG_ICON = new Set(["folder", "layers", "browser", "grid","work","code","game","music"]);
 
 /** 这个大图标是不是「本来就该放在大图标位置的内置图标」 */
 function isPresetKeyUsedAsBigIcon(icon: string): boolean {
@@ -372,6 +373,7 @@ function normalizeItem(raw: unknown): LauncherItem | null {
   }
 
   return {
+    ...extras(o),
     id: asString(o.id) || createId("item"),
     name,
     path,
@@ -1413,7 +1415,7 @@ export function removeRecentByIds(ids: Iterable<string>): RecentEntry[] {
 export function findDuplicateItem(
   data: LauncherData,
   path: string,
-  exceptId?: string
+  exceptId?: string, config?: Partial<LauncherItem>
 ): { item: LauncherItem; pageName: string; tabName: string } | null {
   const key = normalizeStoredPath(path);
   if (!key) return null;
@@ -1421,7 +1423,7 @@ export function findDuplicateItem(
     for (const t of p.tabs) {
       for (const it of t.items) {
         if (it.id === exceptId) continue;
-        if (normalizeStoredPath(it.path) === key) {
+        if (normalizeStoredPath(it.path) === key && (!config || launchKey(it)===launchKey({...config,path}))) {
           return { item: it, pageName: p.name, tabName: t.name };
         }
       }

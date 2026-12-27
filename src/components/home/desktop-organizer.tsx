@@ -275,7 +275,7 @@ export function DesktopOrganizer({
   }
 
   function openOrganizer(paths: string[] | null) {
-    if (open || busyRef.current || document.querySelector('[role="dialog"]')) return;
+    if (open || busyRef.current || document.querySelector('[role="dialog"],dialog[open]')) return;
     if (blocked) {
       toast({
         title: "暂时无法整理",
@@ -348,7 +348,9 @@ export function DesktopOrganizer({
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
     };
+    let dropId=""
     const onDrop = (e: DragEvent) => {
+      dropId=(e.target as HTMLElement)?.closest<HTMLElement>(".program-card")?.dataset.itemId||""
       if (!isFileDrag(e)) return;
       e.preventDefault();
       dragDepth = 0;
@@ -371,7 +373,9 @@ export function DesktopOrganizer({
       if (paths != null && paths.length) {
         dropTimestampRef.current = 0;
         window.clearTimeout(warningTimer);
-        openRef.current(paths);
+        const request=new CustomEvent("studio-drop",{detail:{id:dropId,paths},cancelable:true})
+        dropId=""
+        if(window.dispatchEvent(request))openRef.current(paths);
       }
     };
 
@@ -401,13 +405,13 @@ export function DesktopOrganizer({
     setRows((prev) => prev.map((row) => ({ ...row, copy, error: undefined })));
   }
 
-  function addAll(forceCopy?: boolean) {
+  function addAll(forceCopy?: boolean, visibleOnly=false) {
     const target = targetRef.current;
-    const selected = list.map((row) => ({ ...row, copy: forceCopy ?? !!row.copy }));
+    const selected = (visibleOnly?filteredRows:list).map((row) => ({ ...row, copy: forceCopy ?? !!row.copy }));
 
     void runTask("正在添加到分页", async () => {
       setErrorNote("");
-      let items: LauncherItem[] = pendingSave;
+      let items: LauncherItem[] = visibleOnly ? [] : pendingSave;
       let errors: OrgRow[] = pendingErrorsRef.current;
       let skipped = 0;
 
@@ -462,6 +466,10 @@ export function DesktopOrganizer({
         " 项" +
         (skipped ? " · 跳过已有路径 " + skipped + " 项" : "");
 
+      if(visibleOnly && filteredRows.length<rows.length){
+        const remaining=rows.filter(r=>!selected.some(x=>x.path===r.path))
+        setRows([...remaining,...errors]);setQuery("");setUndoStack([]);setErrorNote(summary+(errors.length?" · 部分失败":""));return
+      }
       if (errors.length) {
         setErrorNote(summary + " · " + errors.length + " 项未添加 · " + errors[0].error);
         setRows(errors);
@@ -772,13 +780,13 @@ export function DesktopOrganizer({
             )}
 
             <div className="org-foot">
-              <small title="移除只影响本次清单。复制 .lnk 只保存链接本身。">
+              <small title="移除只影响本次清单。单独复制 .lnk 会复制其目标文件。">
                 {busyText
                   ? "请保持窗口打开"
                   : query && !isChoice
                     ? "搜索仅筛选显示"
                     : copyCount && rows.some((row) => row.copy && /[.]lnk$/i.test(row.name))
-                      ? "快捷方式仅复制链接"
+                      ? "快捷方式将复制目标文件"
                       : "不移动或删除原件"}
               </small>
               <button
@@ -788,7 +796,8 @@ export function DesktopOrganizer({
               >
                 取消
               </button>
-              {!busyText && (!isChoice || !!pendingSave.length) && (
+              {!busyText && !isChoice && query.trim() && !pendingSave.length && <button className="ds-filter-add" type="button" disabled={!filteredRows.length} onClick={()=>addAll(undefined,true)}>仅添加筛选结果 ({filteredRows.length})</button>}
+          {!busyText && (!isChoice || !!pendingSave.length) && (
                 <button
                   type="button"
                   className="org-primary"

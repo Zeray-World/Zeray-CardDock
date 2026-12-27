@@ -424,6 +424,7 @@ export default function AdvancedPage() {
   const handleRestoreBackup = async (item: BackupItem) => {
     setBackupBusyId(item.id);
     try {
+      const reconnect=!!item.cards?.length && window.confirm("同步恢复 "+item.cards.length+" 张关联卡片？已有的新配置会保留。选择取消则只还原文件。");
       const r = await restoreBackup(item.id);
       if (!r.ok) {
         toast({
@@ -438,15 +439,11 @@ export default function AdvancedPage() {
       await reloadBackups();
       // 路径可能已经重新可用：通知常驻首页重算失效卡片集合，避免还原后仍被描红/拦截
       window.dispatchEvent(new CustomEvent(LAUNCHER_PATHS_CHANGED));
-      // 提示要分清两种来源，说反了会误导：
-      //   delete   → 卡片已经删了，得重新添加
-      //   redirect → 卡片还在，只是指向别的内容，还原出来要自己去改指向
-      const hint =
-        item.reason === "delete" || item.reason === "delete-page"
-          ? item.reason === "delete-page"
-            ? "原来的分页和卡片已经删掉了，需要在首页重新添加一次。"
-            : "原来的卡片已经删掉了，需要在首页重新添加一次。"
-          : "这张卡片还在（只是已指向别的内容），如果要用回这份旧副本，去卡片的 ⋮ → 重定向到它。";
+      let hint="已保留文件。旧备份可从工作台 → 收藏库 → 关联库内文件重新建卡。";
+      if(reconnect&&r.rel){
+        const result=await (window as any).studioRestore?.(item.cards,item.restoreRel,r.rel)
+        hint=result?.ok?"已恢复关联卡片。":"文件已恢复，卡片未写入，请使用工作台重新关联。"
+      }
       toast({
         title: "已还原到 library",
         description: `${item.name} → ${r.path}\n${hint}`,

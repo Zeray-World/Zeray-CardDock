@@ -77,7 +77,7 @@ export function isShortcutItem(item: LauncherItem): boolean {
  *      见下方 addCandidates 与 removedSet 两处的 isShortcutItem 判断。
  */
 export function shouldRefreshItem(_item: LauncherItem): boolean {
-  return true;
+  return !_item.plan && !_item.url;
 }
 
 /** 一次刷新的结果统计 */
@@ -365,7 +365,7 @@ export async function syncTabWithSource(
     const key = normalizeStoredPath(it.path);
     const isAuto = it.origin === "import" || it.origin === "refresh";
     if (
-      canRemove &&
+      canRemove && !it.locked &&
       isAuto &&
       removedSet.has(key) &&
       !isShortcutItem(it) &&

@@ -5033,6 +5033,8 @@ function AboutSettings() {
 
 export default function SettingsPage() {
   const [activeItem, setActiveItem] = useState("general");
+  const [settingSearch,setSettingSearch]=useState("")
+  const terms={general:"通用 问候 开机 自启 默认 启动 导航 关闭 托盘",appearance:"外观 字体 颜色 背景 壁纸 主题 图标 灵动岛 全屏",advanced:"高级 备份 日志 缓存 热键 刷新 目录 置顶 导入",audio:"音乐 音频 声音 音量",batch:"批量 复制 队列",optimization:"优化 性能 压缩 视频",about:"关于 更新 版本 作者"}
   const [searchParams] = useSearchParams();
   const { t } = useTranslation();
   const { jellyBounceEnabled } = useBackground();
@@ -5078,7 +5080,8 @@ export default function SettingsPage() {
     <Flex gap={6} pt={8}>
       <Box w="180px" flexShrink={0} position="sticky" top={8} alignSelf="flex-start">
         <VStack spacing={0.5} align="stretch">
-          {settingItems.map((item) => {
+          <Input placeholder="搜索设置分类…" size="sm" bg="var(--z-field-bg)" color="var(--z-text)" borderColor="var(--z-field-border)" focusBorderColor="var(--z-accent)" _placeholder={{color:"var(--z-text-muted)"}} value={settingSearch} onChange={e=>setSettingSearch(e.target.value)}/>
+          {settingItems.filter(item=>(terms[item.id]||item.id).includes(settingSearch.trim())).map((item) => {
             const isActive = activeItem === item.id;
 
             return (

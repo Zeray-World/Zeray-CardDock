@@ -104,6 +104,7 @@ export function setVideoCompressFps(fps: number): void {
 }
 
 function runNextInQueue(): void {
+  if(queue.length&&document.body.classList.contains('studio-quiet')){window.setTimeout(runNextInQueue,1800);return}
   if (activeJob || starting) return;
   const nextId = queue.shift();
   if (!nextId) return;

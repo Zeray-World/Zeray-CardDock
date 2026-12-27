@@ -52,6 +52,7 @@
 
 import {
   Box,
+  Button,
   HStack,
   Modal,
   ModalBody,
@@ -191,6 +192,21 @@ export function AddMenu({ isOpen, onClose, onPick, busy = null }: AddMenuProps) 
 
           <ModalBody p={0} pt={2}>
             <VStack spacing={2.5} align="stretch">
+              <HStack spacing={3}>
+                {["组合卡片", "网址卡片"].map((label, i) => (
+                  <Button key={label} isDisabled={!!busy} flex={1} size="sm"
+                    borderRadius="12px" bg="var(--z-accent-soft)" color={textMain}
+                    border="1px solid" borderColor="var(--z-accent-border)"
+                    _hover={{ bg: accent, color: getContrastTextColor() }}
+                    _active={{ bg: accent, color: getContrastTextColor() }}
+                    onClick={() => {
+                      onClose();
+                      setTimeout(() => window.dispatchEvent(new CustomEvent("studio-open", {
+                        detail: i ? "link" : "plan",
+                      })), 120);
+                    }}>＋ {label}</Button>
+                ))}
+              </HStack>
               {CHOICES.map((c) => {
                 const Icon = c.icon;
                 const isBusy = busy === c.key;

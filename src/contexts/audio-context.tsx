@@ -335,6 +335,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       "error",
     ];
     for (const ev of progressEvents) el.addEventListener(ev, onProgress);
+    el.hidden=true;document.body.append(el);
     audioElRef.current = el;
     return () => {
       for (const ev of progressEvents) el.removeEventListener(ev, onProgress);
@@ -345,7 +346,7 @@ export function AudioProvider({ children }: { children: ReactNode }) {
       } catch {
         /* 忽略 */
       }
-      audioElRef.current = null;
+      el.remove();audioElRef.current = null;
     };
   }, []);
 

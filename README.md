@@ -114,27 +114,28 @@
 ### 从源码运行
 
 ```bat
-:: 第一次（各一次）
+:: 第一次（安装依赖 + 构建前端）
 pnpm install
-pip install pywebview
+python 安装依赖.py
+pnpm build
 
-:: 以后
-python 启动.py
+:: 启动（二选一）
+Start.cmd
+python studio_start.py
 ```
 
-`启动.py` 会检查依赖、源码比产物新就自动重建（约 20 秒），再打开原生窗口。
-也可以直接双击根目录的 **`启动（无黑窗口）.exe`**：功能完全一致，但不弹出黑色控制台窗口，图标用根目录的 `Zeray-CardDock.ico`。安装包生成的快捷方式指向 **`Zeray-CardDock.exe`**（环境检测与安装入口）：首次启动会显示一次检测界面（可点「启动程序」或「以后不再提醒」），之后环境齐全直接启动不弹窗；缺失时弹出极简检测/安装界面（支持「以后不再提醒」，可在 设置 → 通用 → 启动时检测运行环境 恢复并重置首次引导）。
-它需要本机已安装 Python 与 pywebview（和 `启动.py` 相同），启动时自动寻找 `pythonw` / `pyw` 运行同目录的 `启动.py`；`main.py`、`dist/` 等仍需保留在根目录。
+- ``Start.cmd``：双击即用，使用系统已装的 Python 启动 ``studio_start.py``（首次缺 ``dist/`` 时会自动执行 ``pnpm install`` 与 ``pnpm build``），全程无黑色控制台窗口。
+- ``python studio_start.py``：命令行直启入口，带 ``--check-studio`` 可只检查运行环境（Python、pywebview、.NET、Pillow、psutil）是否正常。
+- 改过前端源码后需先执行 ``pnpm build`` 重新生成 ``dist/``，界面才会更新。
 
 | 参数 | 作用 |
 | --- | --- |
-| （无） | 智能启动，需要时自动重建 |
-| `--rebuild` | 强制重建 |
-| `--dev` | 开发模式，连 Vite 热更新（需先 `pnpm dev`） |
-| `--debug` | 打开 F12 调试面板 |
+| （无） | 直接加载 ``dist/`` 打开原生窗口 |
+| ``--check-studio`` | 只检测 Python 依赖与运行环境是否齐全并退出 |
+| ``--dev`` | 开发模式，连 Vite 热更新服务器（需先 ``pnpm dev``） |
+| ``--debug`` | 开启 WebView 调试面板 |
 
-> 本机装了多个 Python 时注意：`pip install pywebview` 装进的解释器必须是真正运行 `启动.py` 的那个，
-> 否则会报 `ModuleNotFoundError: No module named 'webview'`。
+> 本机装了多个 Python 时注意：``安装依赖.py`` 与 ``python studio_start.py`` 必须使用同一个解释器（依赖包含 ``pywebview``、``Pillow``、``psutil``、``pythonnet``），否则会报缺包。
 
 ---
 
@@ -143,9 +144,10 @@ python 启动.py
 ```
 Zeray-CardDock/
 ├─ main.py                    ← pywebview 窗口 + js_api + 本地静态服务（含 SPA 回退、四个用户文件路由）
-├─ 启动.py                    ← 智能启动器（依赖检查 / 按需构建 / 开窗口）
-├─ 启动（无黑窗口）.exe        ← 启动.py 的无控制台打包版（图标 Zeray-CardDock.ico，需要本机 Python + pywebview）
-├─ 安装依赖.py                ← 一键安装 pywebview / Pillow（自动选镜像源）
+├─ studio_start.py            ← 源码启动入口（环境自检 / 打开原生窗口）
+├─ Start.cmd                  ← 双击启动脚本（无黑窗口，缺 dist 时自动构建）
+├─ studio.py / src/studio/    ← Zeray 工作台后端与前端模块
+├─ 安装依赖.py                ← 一键安装 pywebview / Pillow / psutil / pythonnet（自动选镜像源）
 ├─ shortcuts.py               ← .lnk 快捷方式解析（MS-SHLLINK）
 ├─ reflect.py                 ← 目录扫描 / 对比 / 刷新
 ├─ thumbnails.py              ← 缩略图 / 视频首帧 / 系统图标提取
@@ -193,7 +195,7 @@ Zeray-CardDock/
 .\node_modules\.bin\tsc -p tsconfig.json --noEmit
 
 :: Python 语法检查
-python -m py_compile main.py 启动.py
+python -m py_compile main.py studio_start.py studio.py 安装依赖.py
 
 :: 生产构建（改完源码必须重建，否则界面不变）
 .\node_modules\.bin\vite build

@@ -123,26 +123,28 @@ Download from [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/re
 ### Run from source
 
 ```bat
-:: First time (once each)
+:: First time (install deps + build frontend)
 pnpm install
-pip install pywebview
+python 安装依赖.py
+pnpm build
 
-:: Afterwards
-python 启动.py
+:: Launch (either one)
+Start.cmd
+python studio_start.py
 ```
 
-`启动.py` checks dependencies, rebuilds automatically when sources are newer than `dist/` (~20 s), then opens the native window.
-You can also double-click **`启动（无黑窗口）.exe`** in the project root: same behavior without a black console window, using the root `Zeray-CardDock.ico` icon. It requires Python + pywebview installed (same as `启动.py`); it finds `pythonw` / `pyw` and runs `启动.py` in the same folder. Keep `main.py`, `dist/` etc. in the root.
+- ``Start.cmd``: double-click launcher; runs ``studio_start.py`` with your system Python without a console window, and automatically runs ``pnpm install`` / ``pnpm build`` when ``dist/`` is missing.
+- ``python studio_start.py``: direct CLI entry; pass ``--check-studio`` to verify Python, pywebview, .NET, Pillow and psutil.
+- After editing frontend sources, run ``pnpm build`` to regenerate ``dist/``.
 
 | Argument | Effect |
 | --- | --- |
-| (none) | Smart start; auto-rebuilds when needed |
-| `--rebuild` | Force a rebuild |
-| `--dev` | Dev mode, connects to Vite HMR (run `pnpm dev` first) |
-| `--debug` | Open the F12 devtools |
+| (none) | Load ``dist/`` and open the native window |
+| ``--check-studio`` | Check Python runtime dependencies and exit |
+| ``--dev`` | Dev mode via Vite HMR (run ``pnpm dev`` first) |
+| ``--debug`` | Enable WebView devtools |
 
-> If you have multiple Python installations: the interpreter that runs `启动.py` must be the one
-> `pip install pywebview` installed into, otherwise you get `ModuleNotFoundError: No module named 'webview'`.
+> If you have multiple Python installations: run ``安装依赖.py`` and ``python studio_start.py`` with the same interpreter (requires ``pywebview``, ``Pillow``, ``psutil``, ``pythonnet``).
 
 ---
 
@@ -151,9 +153,10 @@ You can also double-click **`启动（无黑窗口）.exe`** in the project root
 ```
 Zeray-CardDock/
 ├─ main.py                    ← pywebview window + js_api + local static server (SPA fallback, file routes)
-├─ 启动.py                    ← smart launcher (dependency check / on-demand build / open window)
-├─ 启动（无黑窗口）.exe        ← no-console packaged launcher (Zeray-CardDock.ico icon; needs system Python + pywebview)
-├─ 安装依赖.py                ← one-click install of pywebview / Pillow (auto-picks a mirror)
+├─ studio_start.py            ← source launcher entry (env check / open native window)
+├─ Start.cmd                  ← double-click launcher (no console, builds dist if missing)
+├─ studio.py / src/studio/    ← Zeray Studio backend and frontend modules
+├─ 安装依赖.py                ← one-click install of pywebview / Pillow / psutil / pythonnet (auto-picks a mirror)
 ├─ shortcuts.py               ← .lnk shortcut parsing (MS-SHLLINK)
 ├─ reflect.py                 ← directory scanning / diff / refresh
 ├─ thumbnails.py              ← thumbnails (image / video first frame / shell icons)
@@ -205,7 +208,7 @@ To customize it, go to **Settings → Appearance → App icon** and pick your ow
 .\node_modules\.bin\tsc -p tsconfig.json --noEmit
 
 :: Python syntax check
-python -m py_compile main.py 启动.py
+python -m py_compile main.py studio_start.py studio.py 安装依赖.py
 
 :: Production build (required after editing sources, or the UI won't change)
 .\node_modules\.bin\vite build

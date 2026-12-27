@@ -582,7 +582,7 @@ interface ProgramModalProps {
    * 以前上层只拿 `initial.path`（编辑时的旧路径）去查，用户在弹窗里
    * 新选/新填的路径**根本没参与查重**，导致「同路径提醒」永远不出现（实测确认的 Bug）。
    */
-  findDuplicate?: (path: string) => string | null;
+  findDuplicate?: (path: string, config: ProgramForm) => string | null;
   onClose: () => void;
   onSubmit: (value: ProgramFormValue) => void;
 }
@@ -954,7 +954,7 @@ export function ProgramModal({
               {(() => {
                 const p = form.path.trim();
                 if (!p || !findDuplicate) return null;
-                const dup = findDuplicate(p);
+                const dup = findDuplicate(p,form);
                 if (!dup) return null;
                 return (
                   <HStack

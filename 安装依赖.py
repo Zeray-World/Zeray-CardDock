@@ -86,6 +86,8 @@ MIRRORS: list[dict[str, str]] = [
 PYTHON_DEPS: list[tuple[str, str, str]] = [
     ("webview", "pywebview", "打开原生窗口（必需）"),
     ("PIL", "Pillow", "生成图片/视频/系统文件缩略图（必需）"),
+    ("psutil", "psutil", "工作台进程状态与资源占用检测（必需）"),
+    ("clr", "pythonnet", "pywebview WinForms 窗口后端 / 无边框窗口（Windows 必需）"),
     (
         "local_wallpapers",
         "local-wallpapers",
@@ -474,7 +476,7 @@ def final_check() -> bool:
     # pywebview 在这台机器上能不能真的起窗口，只有真跑才知道；
     # 这里只检查它的后端可用性，不弹窗口（避免安装脚本把窗口弹出来吓人）
     say("")
-    say("[提示] 建议双击 `启动.py` 做最终验证（它会自动检查并按需构建）。")
+    say("[提示] 建议双击 `Start.cmd` 做最终验证（它会自动检查并按需构建）。")
     return True
 
 
@@ -520,7 +522,7 @@ def main() -> int:
         say("[结论] Python 依赖齐全。")
         if not check_frontend(args.skip_frontend, check_only=True):
             return 1
-        say("[结论] 全部就绪，可以直接双击 `启动.py`。")
+        say("[结论] 全部就绪，可以直接双击 `Start.cmd`。")
         return 0
 
     # 3) 选镜像 + 安装
@@ -545,7 +547,7 @@ def main() -> int:
         return 1
 
     title("全部完成")
-    say("  下一步：双击 `启动.py` 打开 Zeray-CardDock。")
+    say("  下一步：双击 `Start.cmd` 打开 Zeray-CardDock。")
     say("")
     say("  如果启动时报错，日志在（便携版：就在程序根目录）：")
     say(f"      {Path(__file__).resolve().parent / 'main.log'}")
