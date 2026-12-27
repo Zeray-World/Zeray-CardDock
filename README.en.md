@@ -115,7 +115,7 @@ icon / name / favorite / badge are all preserved, and the original file can be d
 
 Download from [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/releases) (installers are built with the author's WinInstallerPacker):
 
-- **`Zeray-CardDock-x.y.z-Setup.exe` (Standard installer)**: full fresh installation; on first run `Zeray-CardDock.exe` checks the environment and can install missing dependencies in one click.
+- **`Zeray-CardDock-x.y.z-Setup.exe` (Standard installer)**: full fresh installation; run `Zeray-CardDock.exe` directly after installation (bundled Python runtime and dependencies, no system Python required).
 - **`Zeray-CardDock-x.y.z-UpdateWizard.exe` (Update Wizard)**:
   - **Existing installed users**: upgrades in place into the original installation directory and **keeps all personal data** (cards, settings, icons, backgrounds, music, backups, etc.) without creating a duplicate installation.
   - **Users who never used the installer before**: running it performs a full installation identical to the standard installer (directory picker, shortcuts, uninstall entry).

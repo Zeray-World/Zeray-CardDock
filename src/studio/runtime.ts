@@ -37,10 +37,16 @@ export async function hydrate() {
   const stats = await store.get<any>("studio.stats");
   if (stats && typeof stats === "object") Object.assign(activity, stats);
 }
-export async function saveOptions() {
-  await store.set("studio.v1", { ...options });
-  await store.save();
-  window.dispatchEvent(new Event("studio-changed"));
+let saveChain: Promise<void> = Promise.resolve();
+export function saveOptions() {
+  const snapshot = { ...options };
+  const task = saveChain.catch(() => {}).then(async () => {
+    await store.set("studio.v1", snapshot);
+    await store.save();
+    window.dispatchEvent(new Event("studio-changed"));
+  });
+  saveChain = task;
+  return task;
 }
 export function today(now = new Date()) {
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()].join("-");

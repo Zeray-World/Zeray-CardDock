@@ -29,7 +29,7 @@ export interface AppRelease {
 export const APP_RELEASES: AppRelease[] = [
     {
     version: "Zeray新功能预览",
-    date: "预览版",
+    date: "2026-12-27",
     sections: [
       {
         title: "更新预览",

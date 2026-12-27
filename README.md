@@ -106,7 +106,7 @@
 
 到 [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/releases) 下载安装包（安装包由作者另一个项目 WinInstallerPacker（一键打包器）制作）：
 
-- **`Zeray-CardDock-x.y.z-Setup.exe`（普通安装包）**：全新安装，首次运行 `Zeray-CardDock.exe` 会检测运行环境并支持一键安装缺失环境。
+- **`Zeray-CardDock-x.y.z-Setup.exe`（普通安装包）**：全新安装，安装后双击 `Zeray-CardDock.exe` 即可直接运行（已内置 Python 运行时与依赖，无需本机预装 Python）。
 - **`Zeray-CardDock-x.y.z-UpdateWizard.exe`（更新向导）**：
   - **用过安装向导的老用户**：双击自动沿用原安装目录原位更新，**保留全部个人数据**（程序列表、设置、图标、背景、音乐、备份等）不丢失，也不会装出第二份。
   - **没用过安装向导的新用户**：直接运行它即可，效果与普通安装向导**完全等同**（可选安装目录、建桌面/开始菜单快捷方式、写入卸载入口）。
