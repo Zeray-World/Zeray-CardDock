@@ -1,6 +1,6 @@
 # Zeray新功能预览 · CardDock Studio
 
-基于 [Zeray-World/Zeray-CardDock](https://github.com/Zeray-World/Zeray-CardDock) 的功能预览版，沿用 GPL-3.0。`package.json` 当前版本为 `2.6.0`，应用内版本标识为「Zeray新功能预览」（2026-12-27）。完整变更见 `CHANGELOG.md`。
+基于 [Zeray-World/Zeray-CardDock](https://github.com/Zeray-World/Zeray-CardDock) 的功能预览版，沿用 GPL-3.0。当前版本为 `2.6.0`（本次预览代号「Zeray新功能预览」，2026-12-27；应用内“当前版本”由 Vite 从 `package.json` 注入，显示为 `2.6.0`）。完整变更见 `CHANGELOG.md`。
 
 ## 两条运行路线：打包版 vs 源码运行
 

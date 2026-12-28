@@ -8,7 +8,7 @@ A Windows desktop **app launcher**: organize your frequently used programs, imag
 
 - **UI & animations**: taken directly from the open-source project [NexBox](https://github.com/MuLiuSaMa/NexBox) (GPL-3.0). Pages unrelated to "launcher" were removed; the skeleton now centers on **Home + Settings** (7 settings tabs), plus custom big pages (`/p/<id>`) and the **Zeray Studio workbench** opened from a Home button.
 - **Program logic**: the page/card data model, file copy & backup, directory scanning & refresh, exit behavior, autostart, Studio workbench, audio background playback, etc. are **all implemented in this project**. The backend was rewritten from Rust/Tauri to **Python + pywebview**.
-- Current `package.json` version: `2.6.0` (in-app `APP_VERSION` label is currently `"Zeray新功能预览"`, dated 2026-12-27).
+- Current version: `package.json` is `2.6.0`; in-app `APP_VERSION` is injected from `package.json` by Vite so the About page shows `当前版本: 2.6.0` ("Zeray新功能预览" is the preview codename).
 - Since the UI originates from a GPL-3.0 project, **this project is also released under GPL-3.0** (see [LICENSE](./LICENSE)). If you redistribute or publish a modified version, keep the same license and attribution.
 
 - Full user guide → [`使用说明.en.md`](./使用说明.en.md) (English) / [`使用说明.md`](./使用说明.md) (Chinese)

@@ -10,7 +10,7 @@
 
 declare const __APP_VERSION__: string;
 
-export const APP_VERSION: string = "Zeray新功能预览";
+export const APP_VERSION: string = __APP_VERSION__;
 
 export const APP_AUTHOR = "Zeray";
 export const APP_REPO_URL = "https://github.com/Zeray-World/Zeray-CardDock";
@@ -27,21 +27,27 @@ export interface AppRelease {
 }
 
 export const APP_RELEASES: AppRelease[] = [
-    {
-    version: "Zeray新功能预览",
+  {
+    version: "2.6.0",
     date: "2026-12-27",
     sections: [
       {
-        title: "更新预览",
+        title: "Zeray新功能预览",
         items: [
-          "新增 Zeray 工作台：组合卡片、悬浮搜索、跨分页标签、路径修复、迁移及操作历史。",
-          "体检清理保留全部文件；备份可恢复卡片配置。",
-          "每次从「工作台」入口打开可查看功能引导，逐页预览，点完成回到收藏库。",
-          "工作台弹窗、主页工作台按钮、框选及悬浮搜索统一跟随应用主题色、明暗模式和玻璃效果。",
+          "新增 Zeray 工作台：跨页组合、卡片夹、网址与 Steam、拼音搜索、悬浮搜索、布局与统计。",
+          "改进卡片体检、目录修复、去重和备份还原；体检清理保留全部文件，增加历史、回收站及迁移预览。",
+          "每次从「工作台」入口打开可查看九步功能引导，支持上一步、下一步和跳过，最后一步返回收藏库；左侧名称输入支持防抖与保存串行化。",
+          "工作台弹窗、主页工作台按钮、框选及悬浮搜索统一跟随应用主题色、明暗模式和玻璃效果，移除颜色硬编码。",
+          "新增 PyInstaller 打包主程序 Zeray-CardDock.exe：内置 Python 3.12 运行时与依赖（pywebview、Pillow、psutil、pythonnet、local_wallpapers 等），安装后无需系统 Python；需保留同目录 main.py 与 dist/，取代旧环境检测入口。",
+          "安装包与更新向导由 WinInstallerPacker 生成：老用户原位升级保留全部个人数据，新用户运行更新向导等同全新安装；桌面与开始菜单快捷方式均指向 Zeray-CardDock.exe。",
+          "修复拖放确认取消后仍弹出桌面整理、备份还原误报未写入卡片、引导中点击左侧菜单无法操作、组合恢复引用错位等 12 项稳定性问题。",
+          "源码启动入口统一为 studio_start.py（配 Start.cmd），移除旧启动脚本，增加前端与 Python 单元测试。",
+          "修正关于页当前版本号显示：APP_VERSION 恢复为从 package.json 注入；普通安装包与更新向导同步排除 tests 自测目录。",
         ],
       },
     ],
-  },  { version: "2.5.7", date: "2026-12-26", sections: [{ title: "更新预览", items: ["替换了默认图标，现在的图标更加简洁、正式。"] }] },
+  },
+  { version: "2.5.7", date: "2026-12-26", sections: [{ title: "更新预览", items: ["替换了默认图标，现在的图标更加简洁、正式。"] }] },
   { version: "2.5.6", date: "2026-12-24", sections: [{ title: "更新预览", items: [
     "新增「更新向导」：老安装用户原位升级且保留全部个人数据（卡片、设置、图标、背景、音乐、备份等），没装过安装向导的新用户直接运行也会完成等同普通安装的全新安装；发布同时提供普通安装包与更新向导两种安装包。",
     "设置 → 高级新增「运行日志」面板：一键查看最近日志、一键清除日志、打开日志所在位置，支持记事本直接打开。",

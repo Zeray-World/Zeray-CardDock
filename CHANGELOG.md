@@ -4,7 +4,7 @@
 
 ## [2.6.0] - 2026-12-27（Zeray新功能预览）
 
-> 对应 `package.json` 的 `2.6.0`；应用内 `src/config/app-info.ts` 的 `APP_VERSION` 当前写死显示为「Zeray新功能预览」。
+> 对应 `package.json` 的 `2.6.0`（应用内 `APP_VERSION` 由 Vite 从 `package.json` 注入，关于页“当前版本”显示 `2.6.0`；「Zeray新功能预览」为本版预览代号 / 更新分组标题）。
 
 - 新增 Zeray 工作台：跨页组合、卡片夹、网址与 Steam、拼音搜索、悬浮搜索、布局与统计。
 - 改进卡片体检、目录修复、去重和备份还原；体检清理保留全部文件，增加历史、回收站及迁移预览。
@@ -15,6 +15,7 @@
 - 打包与更新向导（由 WinInstallerPacker / Inno Setup 7 生成）：2.6.0 本地发行产物名为普通安装包 `Zeray-CardDock-2.6.0.exe`、更新向导 `Zeray-CardDock-2.6.0-更新向导.exe`（旧文档/旧发布中 `-Setup.exe`、`-UpdateWizard.exe` 为旧命名写法，以实际 Release 附件为准）。桌面与开始菜单快捷方式均指向安装目录的 `Zeray-CardDock.exe`；更新向导排除配置 JSON 与用户数据目录，老用户原位升级保留个人数据，新用户运行等同全新安装。
 - 修复拖放确认取消后仍弹出桌面整理、备份还原误报未写入卡片、引导中点击左侧菜单无法操作、组合恢复引用错位等 12 项稳定性问题。
 - 源码启动入口统一为 `studio_start.py`（配 `Start.cmd` 双击启动），旧的 `启动.py`、`启动（无黑窗口）.exe` 已删除；增加前端与 Python 测试（`tests/`），详见 `STUDIO.md`。
+- 后续修正：关于页 `APP_VERSION` 恢复由 Vite 从 `package.json` 注入（显示 `2.6.0` 而非写死的预览名），`APP_RELEASES[0]` 同步完整条目；打包脚本 `一键生成更新向导.py` 的暂存忽略与 `.iss` `Excludes` 同步排除 `tests\` 自测目录（已生成的旧安装器需重跑打包脚本才生效）。
 
 ## [2.5.7] - 2026-12-26
 
