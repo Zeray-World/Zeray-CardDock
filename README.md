@@ -5,7 +5,7 @@
 一个 Windows 桌面「程序启动器」：把常用的程序、图片、视频收进自己的分页卡片里，点一下就打开。
 
 界面与动画移植自开源项目 [NexBox](https://github.com/MuLiuSaMa/NexBox)（GPL-3.0），
-后端从 Rust/Tauri 换成了 **Python + pywebview**，并裁剪成 **主页 + 设置** 两个分页。
+后端从 Rust/Tauri 换成了 **Python + pywebview**。结构以 **主页 + 设置** 为核心，支持自定义大分页（`/p/<id>`）与主页按钮打开的 **Zeray 工作台**；设置内部有 **7 个子页签**（通用 / 外观 / 高级 / 优化 / 批量 / 音频 / 关于）。
 
 - 完整使用方式 → [`使用说明.md`](./使用说明.md)
 - 改代码前必读的坑 → [`维护文档.md`](./维护文档.md)
@@ -52,6 +52,15 @@
 - 失败时该项保留并显示原因；已在当前分页中的路径不会重复添加
 - 拖入单个文件可选「存成快捷方式 / 直接复制到程序内」；拖入文件夹可点「整个文件夹」当一张文件夹卡加入
 
+### Zeray 工作台
+
+主页右上角「工作台」按钮打开（每次从该入口打开可看九步引导，支持上一步 / 下一步 / 跳过，最后一步回到收藏库）：
+
+- 左侧九个功能页：收藏库、组合、网址、扫描、修复、历史、统计、迁移、偏好设置。
+- 跨分页组合启动（顺序与延迟、按名/拼音/标签搜索、全局热键）、标签/备注/快捷键编辑、尺寸调整、网址与 Steam 添加、跨分页移动、路径批量修复、去重、卡片体检、回收站与历史恢复、迁移导入导出。
+- 「统计」记录启动次数与最近使用（开启隐私模式后不记录；「清空记录」同时清 `studio.stats` 与最近使用）。
+- 左侧栏底部可修改品牌名称（默认 `Zeray-World`，防抖并串行保存到 `studio.v1` 的 `brandName`）；工作台界面、弹窗、主页相关按钮、框选与悬浮搜索统一跟随全局主题色、明暗模式与玻璃效果。
+
 ### 复制一个目录进来：先选入口，再决定何时拷
 
 点 `添加 → 一整个文件夹 → 复制` 选好目录后，会**先扫源目录列出所有文件**让你挑入口
@@ -74,7 +83,8 @@
 | --- | --- |
 | 通用 | 问候语（多条 / 轮播 / 顺序或随机 / 文字颜色黑·白·青）、开机自启、关闭窗口行为、默认启动页、导航栏位置、侧栏文字 |
 | 外观 | 灵动岛常驻（播放音乐时常驻显示滚动歌名 / 进度 / 三条杠）、主题样式 / 主题色、程序图标、程序名（任务栏 / 托盘显示名）、全屏（铺满整屏含任务栏 / 最大化最多提醒 3 次）、自定义程序右键菜单（收藏前 3 / 最近前 3 / 自定义入口最多 3 个）、字体（含导入）、液态玻璃 / 毛玻璃 / 关闭、果冻弹跳、自定义背景（图片 / 动态视频：最多 4 个、顺序或随机轮换 / 时间变换；HEVC 视频自动转码为 H.264）、本机 Wallpaper Engine 壁纸（扫描工坊视频壁纸并轮换，基于作者自发布库 `local-wallpapers`）、已下载的工坊壁纸（卡片悬停下载进程序 `wallpapers/`，删除 / 轮换 / 持久化） |
-| 高级 | 打开非程序文件的方式、添加时复制、目录自动刷新间隔、导入数量提醒、自动紧凑阈值、补全图标、自动备份与备份压缩（zip / 7z）、备份管理、图标规则、缩略图缓存、主窗口置顶、全局热键管理、**运行日志面板**（一键查看 / 清除 `main.log`、打开所在位置、记事本打开） |
+| 高级 | 打开非程序文件的方式、添加时复制、目录自动刷新间隔、导入数量提醒、自动紧凑阈值、补全图标、自动备份与备份压缩（zip / 7z）、备份管理、图标规则、缩略图缓存、主窗口置顶、全局热键管理、GPU 硬件加速（实验）、**运行日志面板**（一键查看 / 清除 `main.log`、打开所在位置、记事本打开） |
+| 优化 | 滚动流畅模式、壁纸缩略图懒加载、分页按需加载（均可选、默认关闭）、背景视频压缩（15/30/45/60 帧、1080P 上限、原地替换 H.264） |
 | 批量 | 攒好的待复制目录，一次性拷完（失败跳过继续，队列存盘不丢） |
 | 音频 | 顶部「停止播放音乐」总开关（开启后停止全部声音并锁定下方全部设置）；候选音乐（支持单个 MP3 或「添加文件夹」批量导入到根目录 `audio/`，自动播放、可拖拽排序、离谱文件名会提示改名）/ 壁纸 MP4 自带音乐二选一、顺序 / 随机播放、无限循环当前一首、0–200% 全局音乐音量；首页左上角提供播放 / 上一首 / 下一首 |
 | 关于 | 软件名、项目作者 Zeray、蓝色可点击的项目链接、当前版本（点版本号打开 GitHub，点旁边箭头对比上一版本更新） |
@@ -104,12 +114,13 @@
 
 ### 用安装包安装 / 更新向导升级（推荐）
 
-到 [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/releases) 下载安装包（安装包由作者另一个项目 WinInstallerPacker（一键打包器）制作）：
+到 [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/releases) 下载安装包（安装包与更新向导均由作者另一个项目 WinInstallerPacker（一键打包器，Inno Setup 7）制作）：
 
-- **`Zeray-CardDock-x.y.z-Setup.exe`（普通安装包）**：全新安装，安装后双击 `Zeray-CardDock.exe` 即可直接运行（已内置 Python 运行时与依赖，无需本机预装 Python）。
-- **`Zeray-CardDock-x.y.z-UpdateWizard.exe`（更新向导）**：
-  - **用过安装向导的老用户**：双击自动沿用原安装目录原位更新，**保留全部个人数据**（程序列表、设置、图标、背景、音乐、备份等）不丢失，也不会装出第二份。
-  - **没用过安装向导的新用户**：直接运行它即可，效果与普通安装向导**完全等同**（可选安装目录、建桌面/开始菜单快捷方式、写入卸载入口）。
+- **普通安装包**：2.6.0 本地打包器产物名为 `Zeray-CardDock-2.6.0.exe`（旧文档或部分发布写作 `Zeray-CardDock-x.y.z-Setup.exe`，以 Release 实际附件名为准）。全新安装，默认装到 `%LOCALAPPDATA%\Programs\Zeray-CardDock`（免管理员权限）。
+- **更新向导**：当前产物名为 `Zeray-CardDock-x.y.z-更新向导.exe`（旧发布中可能叫 `Zeray-CardDock-x.y.z-UpdateWizard.exe`）。
+  - **用过安装向导的老用户**（同 AppId `Zeray-CardDock`）：双击自动沿用原安装目录原位更新，**保留全部个人数据**（`程序列表.json`、`设置.json`、窗口设置、图标、背景、壁纸、音乐、备份等）不丢失，也不会装出第二份。
+  - **没用过安装向导的新用户**：直接运行它即可，效果与普通安装包**完全等同**（可选安装目录、建桌面/开始菜单快捷方式、写入卸载入口）。
+- **安装后的运行环境**：快捷方式指向安装目录的 **`Zeray-CardDock.exe`**（PyInstaller 打包，内置 Python 3.12 运行时与 `pywebview` / `Pillow` / `psutil` / `pythonnet` / `local_wallpapers` 等依赖），**无需预装 Python**，也不弹旧版环境检测界面。注意它**依赖同目录的 `main.py` 与 `dist/`**，不能只单独复制一个 exe 运行；仍需系统具备 Edge WebView2 运行时。用户数据保存在安装目录。
 
 ### 从源码运行
 
@@ -124,7 +135,8 @@ Start.cmd
 python studio_start.py
 ```
 
-- ``Start.cmd``：双击即用，使用系统已装的 Python 启动 ``studio_start.py``（首次缺 ``dist/`` 时会自动执行 ``pnpm install`` 与 ``pnpm build``），全程无黑色控制台窗口。
+- 源码运行环境：Python **3.9+**（推荐 3.11+）、Node.js 18+（建议 20+）、pnpm、WebView2 与 .NET Framework 4.8。Python 必需依赖为 `pywebview`、`Pillow`、`psutil`、`pythonnet`（`studio_start.py` 自检缺一即报错），`安装依赖.py` 还会安装 `local-wallpapers`。
+- ``Start.cmd``：双击即用，优先用项目 ``.venv`` / ``venv`` 里的 ``pythonw.exe``，否则用系统 Python 启动 ``studio_start.py``（首次缺 ``dist/`` 时会自动执行 ``pnpm install`` 与 ``pnpm build``），全程无黑色控制台窗口。
 - ``python studio_start.py``：命令行直启入口，带 ``--check-studio`` 可只检查运行环境（Python、pywebview、.NET、Pillow、psutil）是否正常。
 - 改过前端源码后需先执行 ``pnpm build`` 重新生成 ``dist/``，界面才会更新。
 
@@ -143,18 +155,21 @@ python studio_start.py
 
 ```
 Zeray-CardDock/
-├─ main.py                    ← pywebview 窗口 + js_api + 本地静态服务（含 SPA 回退、四个用户文件路由）
-├─ studio_start.py            ← 源码启动入口（环境自检 / 打开原生窗口）
-├─ Start.cmd                  ← 双击启动脚本（无黑窗口，缺 dist 时自动构建）
-├─ studio.py / src/studio/    ← Zeray 工作台后端与前端模块
-├─ 安装依赖.py                ← 一键安装 pywebview / Pillow / psutil / pythonnet（自动选镜像源）
+├─ Zeray-CardDock.exe         ← PyInstaller 打包主程序（内置 Python 3.12；需同目录 main.py 与 dist/）
+├─ main.py                    ← pywebview 窗口 + js_api + 本地静态服务（SPA 回退、6 个 /user-* 文件路由 + /workshop-wallpapers）
+├─ studio_start.py            ← 源码启动入口（环境自检 / 打开原生窗口；打包版不经过它）
+├─ Start.cmd                  ← 双击启动脚本（无黑窗口，优先 .venv/venv，缺 dist 时自动构建）
+├─ studio.py / src/studio/    ← Zeray 工作台后端与前端模块（前端已构建进 dist/）
+├─ organizer.py               ← 桌面整理 / 拖入清单扫描与收集后端
+├─ 安装依赖.py                ← 一键安装 pywebview / Pillow / psutil / pythonnet / local-wallpapers（自动选镜像源）
 ├─ shortcuts.py               ← .lnk 快捷方式解析（MS-SHLLINK）
 ├─ reflect.py                 ← 目录扫描 / 对比 / 刷新
 ├─ thumbnails.py              ← 缩略图 / 视频首帧 / 系统图标提取
+├─ quick.html / requirements-studio.txt ← 独立悬浮搜索页面 / 工作台 Python 依赖清单
 ├─ src/
-│  ├─ App.tsx                 ← 路由：首页常驻 + /settings
-│  ├─ pages/HomePage.tsx      ← 签名 + 提权 + 分页标签 + 卡片网格 + 四个按钮
-│  ├─ pages/SettingsPage.tsx  ← 设置外壳（通用 / 外观 / 高级 / 关于）
+│  ├─ App.tsx                 ← 路由：主页与大分页（/ 与 /p/<id>）常驻挂载，/settings 单独渲染
+│  ├─ pages/HomePage.tsx      ← 签名 + 提权 + 分页标签 + 卡片网格 + 工作台入口等按钮
+│  ├─ pages/SettingsPage.tsx  ← 设置外壳（通用 / 外观 / 高级 / 优化 / 批量 / 音频 / 关于 7 个页签）
 │  ├─ pages/AdvancedPage.tsx  ← 高级分页（启动器选项 / 置顶 / 备份管理）
 │  ├─ components/home/        ← 卡片、图标库、各种弹窗、内置查看器
 │  ├─ lib/launchers.ts        ← 分页与卡片的数据模型 + 读写（落盘到 程序列表.json）
@@ -176,7 +191,9 @@ Zeray-CardDock/
 | 网络测速页 | 同上 |
 | PawnIO 驱动安装 | 没有需要读温度/风扇的页面了 |
 | 清除缓存 / 重置数据 | 已无会话与缓存目录可清 |
-| 音乐播放器、游戏工具、多语言 | 与启动器无关 |
+| 原版独立音乐播放器后端（`music-store.ts` 等） | 旧模块调用不存在的后端命令，已删；**现有的「设置 → 音频」候选音乐/壁纸音乐播放是后来新做的功能，仍保留** |
+| 原版系统优化页、游戏工具页 | 原版同名页面已删；**现有的「设置 → 优化」性能分页是本项目新加的，仍保留** |
+| 多语言切换 | 界面固定中文（`src/lib/i18n.ts`），`i18next` 仅保留用于读取中文文案 key |
 
 ---
 
@@ -198,7 +215,11 @@ Zeray-CardDock/
 python -m py_compile main.py studio_start.py studio.py 安装依赖.py
 
 :: 生产构建（改完源码必须重建，否则界面不变）
-.\node_modules\.bin\vite build
+pnpm build
+
+:: 工作台单元测试（node --experimental-strip-types 需 Node 22.6+）
+python -m unittest discover -s tests -p "test_studio.py"
+node --experimental-strip-types --test tests/studio.test.mjs
 ```
 
 ---
