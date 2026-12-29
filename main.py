@@ -7734,14 +7734,16 @@ class Api:
         }
 
     # ---- 删除 / 重定向的备份（可一键回滚）-------------------------------
-    def _backup_write_meta(self, dir_path: Path, meta: dict) -> None:
-        """把一份备份的说明写进它的目录（还原时前端要读这些信息）。"""
+    def _backup_write_meta(self, dir_path: Path, meta: dict) -> bool:
+        """把备份说明写进 backup.json。成功返回 True；失败返回 False，调用方绝不能再删源文件。"""
         try:
             (dir_path / "backup.json").write_text(
                 json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8"
             )
-        except OSError as exc:
+            return True
+        except (OSError, TypeError, ValueError) as exc:
             log(f"[备份] 写 meta 失败：{exc}")
+            return False
 
     def backup_path(self, source: str, reason: str, label: str = "", archive: str = "none", cards=None) -> dict:
         """把 library 里的一个文件 / 目录备份走（删除、重定向之前调用）。
@@ -7866,7 +7868,40 @@ class Api:
                         "message": f"压缩备份失败：{exc}（原文件没有动）",
                     }
 
-                # 压缩包已经落盘，这时才删源。删失败只记日志并提示用户手动清理，
+                # ⚠️ 必须先把 backup.json 写好并确认成功，才能删源文件！
+                #    以前先删源再写 meta，而 meta 写失败只记日志仍返回 ok=True，
+                #    之后还原时找不到 backup.json，会把 .zip 压缩包原样当内容搬进 library。
+                arc_bytes = inner.stat().st_size
+                meta = {
+                    "id": dest_dir.name,
+                    "name": label or src.name,
+                    "originalName": src.name,
+                    "reason": reason,
+                    "createdAt": int(time.time() * 1000),
+                    "bytes": size,
+                    "kind": src_kind,
+                    "cards": cards or [],
+                    "restoreRel": restore_rel,
+                    "archive": True,
+                    "archiveFormat": fmt,
+                    "archiveName": inner_name,
+                    "archiveBytes": arc_bytes,
+                    "archiveTool": tool.get("label") or fmt,
+                }
+                try:
+                    meta_ok = bool(self._backup_write_meta(dest_dir, meta))
+                except Exception as exc:  # noqa: BLE001
+                    log(f"[备份] 写 meta 异常：{exc}")
+                    meta_ok = False
+                if not meta_ok:
+                    if claimed:
+                        shutil.rmtree(dest_dir, ignore_errors=True)
+                    return {
+                        "ok": False, "id": "", "dir": "", "name": "", "bytes": 0,
+                        "message": "备份说明文件（backup.json）写入失败，已中止备份并清理压缩包，原文件未动",
+                    }
+
+                # 压缩包与元数据都落盘后才删源。删失败只记日志并提示用户手动清理，
                 # 备份本身是完整的，不能因为源被占用就把整份备份判成失败。
                 src_removed = True
                 try:
@@ -7877,27 +7912,6 @@ class Api:
                 except OSError as exc:
                     src_removed = False
                     log(f"[备份] 已压缩但清理源失败（备份完整，可手动删）：{exc}")
-
-                arc_bytes = inner.stat().st_size
-                self._backup_write_meta(
-                    dest_dir,
-                    {
-                        "id": dest_dir.name,
-                        "name": label or src.name,
-                        "originalName": src.name,
-                        "reason": reason,
-                        "createdAt": int(time.time() * 1000),
-                        "bytes": size,
-                        "kind": src_kind,
-                        "cards":cards or [],
-                        "restoreRel": restore_rel,
-                        "archive": True,
-                        "archiveFormat": fmt,
-                        "archiveName": inner_name,
-                        "archiveBytes": arc_bytes,
-                        "archiveTool": tool.get("label") or fmt,
-                    },
-                )
                 log(
                     f"[备份] 已压缩备份 {src} -> {inner}（原 {_human_bytes(size)} → "
                     f"{_human_bytes(arc_bytes)}，{tool.get('label') or fmt}，原因：{reason}）"
@@ -7939,6 +7953,30 @@ class Api:
                 # ⚠️ 用 _move_with_progress 而不是 shutil.move：
                 #    library 被用户做成 junction 指向别的盘时（项目自己推荐的做法），
                 #    move 会退化成真实的 copytree，几十 GB 且无任何进度反馈。
+                # 普通移动备份同样先写好 backup.json 再搬源文件，避免源已搬走却无元数据可还原
+                meta = {
+                    "id": dest_dir.name,
+                    "name": label or src.name,
+                    "originalName": src.name,
+                    "reason": reason,
+                    "createdAt": int(time.time() * 1000),
+                    "bytes": size,
+                    "kind": src_kind,
+                    "cards": cards or [],
+                    "restoreRel": restore_rel,
+                }
+                try:
+                    meta_ok = bool(self._backup_write_meta(dest_dir, meta))
+                except Exception as exc:  # noqa: BLE001
+                    log(f"[备份] 写 meta 异常：{exc}")
+                    meta_ok = False
+                if not meta_ok:
+                    if claimed:
+                        shutil.rmtree(dest_dir, ignore_errors=True)
+                    return {
+                        "ok": False, "id": "", "dir": "", "name": "", "bytes": 0,
+                        "message": "备份说明文件（backup.json）写入失败，已中止备份，原文件未动",
+                    }
                 _move_with_progress(src, inner, label=f"备份 {src.name}")
             except (OSError, shutil.Error) as exc:
                 log(f"[备份] 备份失败 {src} -> {dest_dir}：{exc}")
@@ -7948,22 +7986,6 @@ class Api:
                 if claimed:
                     shutil.rmtree(dest_dir, ignore_errors=True)
                 return {"ok": False, "id": "", "dir": "", "name": "", "bytes": 0, "message": f"备份失败：{exc}"}
-
-            self._backup_write_meta(
-                dest_dir,
-                {
-                    "id": dest_dir.name,
-                    "name": label or src.name,
-                    "originalName": src.name,
-                    "reason": reason,
-                    "createdAt": int(time.time() * 1000),
-                    "bytes": size,
-                    "kind": "dir" if inner.is_dir() else "file",
-                    "cards":cards or [],
-                    # 还原时回到 library 下原来那一层
-                    "restoreRel": restore_rel,
-                },
-            )
             log(f"[备份] 已备份 {src} -> {dest_dir}（{_human_bytes(size)}，原因：{reason}）")
             return {
                 "ok": True,
@@ -8076,9 +8098,25 @@ class Api:
             # 内容要先解到临时目录，再按普通备份的方式放回 library。
             extract_dir: Path | None = None
             archive_file: Path | None = None
-            if meta.get("archive"):
-                arc_fmt = str(meta.get("archiveFormat") or "")
-                arc_name = str(meta.get("archiveName") or "")
+            arc_fmt = str(meta.get("archiveFormat") or "")
+            arc_name = str(meta.get("archiveName") or "")
+            is_archive_backup = bool(meta.get("archive"))
+            if not is_archive_backup:
+                # 兼容旧版在元数据写失败后留下的坏备份（目录里没有有效 archive 记录、只剩一个
+                # <原名>.zip/.7z）：自动识别为压缩备份解压还原，绝不把 .zip 当原程序搬进 library。
+                try:
+                    others = [p for p in src_dir.iterdir()
+                              if p.name != "backup.json" and p.name != "__restore_tmp"]
+                except OSError:
+                    others = []
+                if len(others) == 1 and others[0].is_file() and others[0].suffix.lower() in (".zip", ".7z"):
+                    cand = others[0]
+                    is_archive_backup = True
+                    arc_fmt = cand.suffix.lstrip(".").lower()
+                    arc_name = cand.name
+                    if not original_name:
+                        original_name = cand.name[: -len(cand.suffix)]
+            if is_archive_backup:
                 if not arc_fmt or not arc_name:
                     return {"ok": False, "path": "", "message": "备份信息不完整（缺少压缩格式）"}
                 archive_file = src_dir / arc_name
