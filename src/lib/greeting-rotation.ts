@@ -11,6 +11,7 @@
  *   否则随机抽到同一条会看起来像卡住了。
  */
 
+import { settingsFromFile } from "./browser-mock";
 import { store } from "@/lib/store";
 
 /** 存储键：问候语列表（string[]） */
@@ -136,6 +137,14 @@ export async function loadGreetingSettings(): Promise<GreetingSettings> {
       store.get<unknown>(GREETING_MODE_STORE_KEY),
       store.get<unknown>(GREETING_COLOR_STORE_KEY),
     ]);
+    if (settingsFromFile) {
+      return {
+        list: normalizeGreetingList(rawList),
+        interval: normalizeInterval(rawInterval),
+        mode: normalizeMode(rawMode),
+        color: normalizeGreetingColor(rawColor),
+      };
+    }
     return {
       list: rawList != null ? normalizeGreetingList(rawList) : sync.list,
       interval: rawInterval != null ? normalizeInterval(rawInterval) : sync.interval,

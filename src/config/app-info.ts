@@ -34,11 +34,14 @@ export const APP_RELEASES: AppRelease[] = [
       {
         title: "Zeray新功能预览",
         items: [
+          "本机与便携壁纸可分别调整列表顺序、设置轮播秒数或选择播完切换，支持顺序与随机播放。",
+          "启动检测默认每次显示，点「以后不再提醒」可跳过，在设置 → 通用可恢复。设置分类直接列出，分页、工作台与极简开关沿用搜索按钮主题。",
+          "修复备份与还原、配置读取、问候语编辑、重复启动和迁移分享等问题，自动化测试使用独立临时目录。",
           "新增 Zeray 工作台：跨页组合、卡片夹、网址与 Steam、拼音搜索、悬浮搜索、布局与统计。",
           "改进卡片体检、目录修复、去重和备份还原；体检清理保留全部文件，增加历史、回收站及迁移预览。",
           "每次从「工作台」入口打开可查看九步功能引导，支持上一步、下一步和跳过，最后一步返回收藏库；左侧名称输入支持防抖与保存串行化。",
           "工作台弹窗、主页工作台按钮、框选及悬浮搜索统一跟随应用主题色、明暗模式和玻璃效果，移除颜色硬编码。",
-          "新增 PyInstaller 打包主程序 Zeray-CardDock.exe：内置 Python 3.12 运行时与依赖（pywebview、Pillow、psutil、pythonnet、local_wallpapers 等），安装后无需系统 Python；需保留同目录 main.py 与 dist/，取代旧环境检测入口。",
+          "新增 PyInstaller 打包主程序 Zeray-CardDock.exe：内置 Python 3.12 运行时与依赖（pywebview、Pillow、psutil、pythonnet、local_wallpapers 等），安装后无需系统 Python；需保留同目录 main.py 与 dist/，启动检测由 main.py 负责。",
           "安装包与更新向导由 WinInstallerPacker 生成：老用户原位升级保留全部个人数据，新用户运行更新向导等同全新安装；桌面与开始菜单快捷方式均指向 Zeray-CardDock.exe。",
           "修复拖放确认取消后仍弹出桌面整理、备份还原误报未写入卡片、引导中点击左侧菜单无法操作、组合恢复引用错位等 12 项稳定性问题。",
           "源码启动入口统一为 studio_start.py（配 Start.cmd），移除旧启动脚本，增加前端与 Python 单元测试。",

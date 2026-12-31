@@ -4,6 +4,23 @@ A Windows desktop **app launcher**: organize your frequently used programs, imag
 
 **语言 / Language**: [简体中文](README.md) | **English**
 
+
+## Startup and wallpapers
+
+The check uses a native Windows dialog. If startup fails from source, check the exception in the message and the traceback in `studio-start.log`.
+
+If the startup check cannot find WebView2, follow the blue link to Microsoft’s download page. If the page does not open, click **进不去链接点我** below it. CardDock downloads the online installer, verifies Microsoft’s digital signature and opens the wizard. Follow the prompts, then start CardDock when the check shows WebView2 is installed.
+
+Windows shows the runtime check at every launch, including the first, even when all checks pass. **Start** continues once. **Do not remind me again** starts the app and disables the prompt. Re-enable it under **Settings → General → Check runtime on startup** to see it at every launch until disabled.
+
+Under **Settings → Appearance → Custom background → Dynamic background**, you can set rotation before adding a second clip. With auto carousel on and at least two distinct videos, choose sequential or random playback. Hover over a card to reorder it with the arrows. Switch after a chosen interval (10 seconds by default) or at the end of each clip.
+
+Local Workshop and portable wallpapers remember separate carousel, order and timing choices. Hover over a card to move it left or right. With at least two videos, choose sequential or random order and switch at the end of each video or after a chosen number of playback seconds. A 10-second clip plays ten times at a 100-second interval.
+
+Settings lists all seven categories without a filter box. The default tab, Workbench and minimal mode toggle use the Search button theme. Ctrl+K still searches cards.
+
+The Update Wizard also supports a clean install. A matching AppId registered for the current Windows user lets it reuse the install folder and preserve local data. For an unregistered portable copy, back up your data and confirm the destination folder.
+
 ## Origin & Licensing (Important)
 
 - **UI & animations**: taken directly from the open-source project [NexBox](https://github.com/MuLiuSaMa/NexBox) (GPL-3.0). Pages unrelated to "launcher" were removed; the skeleton now centers on **Home + Settings** (7 settings tabs), plus custom big pages (`/p/<id>`) and the **Zeray Studio workbench** opened from a Home button.
@@ -132,7 +149,7 @@ Download from [GitHub Releases](https://github.com/Zeray-World/Zeray-CardDock/re
 - **Update Wizard**: current build output is `Zeray-CardDock-x.y.z-更新向导.exe` (older releases may use `Zeray-CardDock-x.y.z-UpdateWizard.exe`).
   - **Existing installed users** (same AppId `Zeray-CardDock`): upgrades in place into the original installation directory and **keeps all personal data** (`程序列表.json`, `设置.json`, window prefs, icons, backgrounds, wallpapers, audio, backups, etc.) without creating a duplicate installation.
   - **Users who never used the installer before**: running it performs a full fresh installation identical to the standard installer (directory picker, shortcuts, uninstall entry).
-- **Bundled Python runtime after installation**: shortcuts point to **`Zeray-CardDock.exe`** in the install folder — a PyInstaller build bundling **Python 3.12 and dependencies** (`pywebview`, `Pillow`, `psutil`, `pythonnet`/`clr`, `local_wallpapers`, etc.), so **no system Python** is required and the old environment-check installer window is gone. Note that it **still requires `main.py` and `dist/` beside the exe** (its embedded launcher loads external `main.py` from the exe folder and calls `main.main()`; copying the exe alone fails with a "missing main.py" dialog). **Edge WebView2 runtime** is still required on the system. Settings and data stay in the install folder.
+- **Bundled Python runtime after installation**: shortcuts point to **`Zeray-CardDock.exe`** in the install folder — a PyInstaller build bundling **Python 3.12 and dependencies** (`pywebview`, `Pillow`, `psutil`, `pythonnet`/`clr`, `local_wallpapers`, etc.), so **no system Python** is required. The runtime check is built into the app. Note that it **still requires `main.py` and `dist/` beside the exe** (its embedded launcher loads external `main.py` from the exe folder and calls `main.main()`; copying the exe alone fails with a "missing main.py" dialog). **Edge WebView2 runtime** is still required on the system. Settings and data stay in the install folder.
 
 ### Run from source
 

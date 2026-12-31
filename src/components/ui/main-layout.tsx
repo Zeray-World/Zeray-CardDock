@@ -60,7 +60,7 @@ export function MainLayout({ children }: MainLayoutProps) {
   const toast = useDynamicIsland("settings");
   const { registerBackgroundVideo } = useAudio();
   const bgColor = useColorModeValue("#fafafa", "#0a0a0a");
-  const { backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, wallpaperEngineVideo, wallpaperEngineItems, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, backgroundBlur, jellyBounceEnabled } = useBackground();
+  const { activeRotation, advanceWallpaper, backgroundMode, customBgImages, activeBgIndex, dynamicBgVideo, wallpaperEngineVideo, wallpaperEngineItems, timeBgGroups, timeBgActiveGroupId, timeBgBoundaries, backgroundBlur, jellyBounceEnabled } = useBackground();
   const { config } = useThemeColor();
   const navPosition = useNavPosition();
   useEscBack();
@@ -414,6 +414,33 @@ export function MainLayout({ children }: MainLayoutProps) {
     return isWorkshopVideo ? workshopWallpaperUrl(retainedVideo) : backgroundAssetUrl(retainedVideo);
   }, [retainedVideo, wallpaperEngineItems]);
 
+  // 用媒体时间累计完整播放和本轮进度，缓冲、暂停不消耗用户的播放秒数。
+  const rotationVideo = backgroundMode === "dynamic" ? dynamicBgVideo : wallpaperEngineVideo;
+  const rotating = showVideoBg && retainedVideo === rotationVideo ? activeRotation : null;
+  const elapsed = useRef(0);
+  const switching = useRef(false);
+  useEffect(() => {
+    elapsed.current = -(videoRef.current?.currentTime || 0);
+    switching.current = false;
+  }, [videoSrc, videoAttempt, rotating]);
+  const handleRotation = (video: HTMLVideoElement, ended: boolean) => {
+    if (!rotating || video !== videoRef.current || switching.current) return;
+    // 最后一帧的 timeupdate 紧接着会收到 ended，交给后者统一处理。
+    if (!ended && video.ended) return;
+    const progress = elapsed.current + video.currentTime;
+    if (rotating.trigger === "ended" ? ended : progress + 0.001 >= rotating.seconds) {
+      if (advanceWallpaper()) {
+        switching.current = true;
+        return;
+      }
+    }
+    if (ended) {
+      elapsed.current = progress;
+      video.currentTime = 0;
+      if (!document.hidden) void video.play().catch(() => {});
+    }
+  };
+
   // 把当前真正显示中的背景 <video> 交给全局音频上下文：
   // 控制静音 / 0-200% 增益 / MP4 自带音乐播放。切到静态背景时显存元素仍常驻 DOM 但已隐藏，
   // 必须传 null，否则「MP4 自带音乐」会误以为有视频可播（点播放毫无反应且不弹提示）。
@@ -503,6 +530,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       if (!video.paused && !video.ended) return;
 
       // 播到末尾（loop 生效前的一瞬间）也拉一下
+      if (video.ended && !video.loop) return;
       if (video.ended && video.loop) {
         video.currentTime = 0;
       }
@@ -821,7 +849,9 @@ export function MainLayout({ children }: MainLayoutProps) {
             src={videoSrc!}
             autoPlay
             muted
-            loop
+            loop={!rotating}
+            onTimeUpdate={(event) => handleRotation(event.currentTarget, false)}
+            onEnded={(event) => handleRotation(event.currentTarget, true)}
             playsInline
             preload="auto"
             // 多个事件都标记「可显示」：只靠 onLoadedData 一个事件太脆，

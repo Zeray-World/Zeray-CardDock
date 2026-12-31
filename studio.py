@@ -35,7 +35,7 @@ def offline(path):
     )
 
 
-def files_under(root):
+def files_under(root, include_empty=False):
     if (
         not root.is_dir()
         or root.is_symlink()
@@ -48,6 +48,8 @@ def files_under(root):
             return not (p.is_symlink() or getattr(p, "is_junction", lambda: False)())
 
         dirs[:] = [n for n in dirs if safe(Path(d) / n)]
+        if include_empty and not dirs and not any(n != ".gitkeep" for n in files):
+            yield Path(d)
         for n in files:
             p = Path(d) / n
             if safe(p) and p.is_file() and n != ".gitkeep":
@@ -61,11 +63,13 @@ def collect(root, folders):
             yield p
     for name in MEDIA:
         if name in folders:
-            yield from files_under(root / name)
+            yield from files_under(root / name, include_empty=True)
 
 
 def export_data(root, target, folders, page=None):
     files = list(collect(root, folders))
+    if not page and root / CONFIG[0] not in files:
+        raise ValueError("未找到程序列表.json，请先保存卡片或分页后再导出")
     if target.exists() or any(
         (root / f).resolve() in target.resolve().parents for f in MEDIA
     ):
@@ -112,7 +116,9 @@ def inspect_pack(path, destination=None):
             or z.getinfo(CONFIG[0]).file_size > 64 * 1024**2
         ):
             raise ValueError("缺少有效程序列表")
-        data = json.loads(z.read(CONFIG[0]).decode("utf-8-sig"))
+        from main import _read_text_tolerant_impl
+
+        data = json.loads(_read_text_tolerant_impl(zipfile.Path(z, CONFIG[0]))[0])
         if not isinstance(data, dict) or not isinstance(data.get("pages"), list):
             raise ValueError("无法识别分页数据")
         if destination:
@@ -121,9 +127,10 @@ def inspect_pack(path, destination=None):
             destination.mkdir(exist_ok=False)
             try:
                 for i in z.infolist():
-                    if i.is_dir():
-                        continue
                     out = destination / i.filename
+                    if i.is_dir():
+                        out.mkdir(exist_ok=True, parents=True)
+                        continue
                     out.parent.mkdir(exist_ok=True, parents=True)
                     with z.open(i) as source, out.open("xb") as dest:
                         shutil.copyfileobj(source, dest)
@@ -522,7 +529,7 @@ def dispatch(api, action, arg):
     elif action == "read_history":
         if not re.fullmatch(r"(程序列表|设置)\.prev_[0-9_]+\.json", arg):
             raise ValueError("无效快照")
-        return dict(data=json.loads((root / "backups" / arg).read_text("utf-8-sig")))
+        return dict(data=json.loads(api._read_text_tolerant(root / "backups" / arg)[0]))
     elif action == "update":
         import urllib.request
 

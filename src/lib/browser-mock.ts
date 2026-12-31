@@ -9,6 +9,9 @@ import { mockIPC } from "@tauri-apps/api/mocks";
 import { MAGIC_EMPTY, shouldReturnMagic } from "./magic-empty";
 import { hasNative, loadAppData, saveAppData, dataStatus, isDesktopShell } from "./native-bridge";
 
+// 成功读到设置文件后，缺失的键应使用默认值，不能恢复旧镜像。
+export let settingsFromFile = false;
+
 if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
   const memStore = new Map<string, unknown>();
 
@@ -271,6 +274,14 @@ if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
         //    另外合法的空对象 {} 也算"读到了权威配置"，不能再落到下面的只读保护分支。
         memStore.clear();
         for (const [k, v] of Object.entries(fromFile)) memStore.set(k, v);
+        settingsFromFile = true;
+        if (!memStore.has("nexbox_startup_page")) {
+          try {
+            localStorage.removeItem("nexbox_startup_page");
+          } catch {
+            /* 浏览器禁用本地存储 */
+          }
+        }
         settingsHydrated = true;
         // 本地缓存可能落后于文件，顺手刷一遍，下次启动首帧就准了
         try {

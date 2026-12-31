@@ -2,13 +2,32 @@
 
 基于 [Zeray-World/Zeray-CardDock](https://github.com/Zeray-World/Zeray-CardDock) 的功能预览版，沿用 GPL-3.0。当前版本为 `2.6.0`（本次预览代号「Zeray新功能预览」，2026-12-27；应用内“当前版本”由 Vite 从 `package.json` 注入，显示为 `2.6.0`）。完整变更见 `CHANGELOG.md`。
 
+
+## 本轮预览行为
+
+设置侧栏直接列出七个分类，已移除分类搜索框。默认分页、工作台和极简模式开关共用搜索按钮的主题样式。全局卡片搜索（Ctrl+K）仍可用。
+
+动态背景的轮换设置始终可见。调序不改变当前播放文件，手动点选视频会关闭自动轮播。搬动程序目录后，启动校验会合并指向同一副本的路径并保留仍可用的选中视频。
+
+本机工坊和「使用离线版 Wallpaper 壁纸（便携）」各自保存自动轮播、顺序或随机、列表顺序和切换时机。悬停卡片可用左右箭头排序。至少两段视频时，「播完切换」每播完一次就换片，「自定义秒数」按播放时间累计，10 秒视频设为 100 秒会播放 10 遍。
+
+检测窗口使用 Windows 原生控件。源码启动失败时，弹窗会显示具体错误，完整记录见程序目录下的 `studio-start.log`。
+
+启动检测未找到 WebView2 时，点蓝色链接即可打开微软官方下载页。网页打不开时，点下方的「进不去链接点我」。程序会联网下载在线安装器，验证微软数字签名后打开向导。请按向导提示完成安装。检测窗口显示「已安装」后，点「启动程序」。
+
+在 Windows 上首次运行和以后每次启动都会显示运行环境检测窗口，即使所有项目都已就绪。点「启动程序」只放行本次。点「以后不再提醒」会启动并关闭提醒。在「设置 → 通用 → 启动时检测运行环境」重新开启后，每次启动都会再次显示，直到手动关闭。 命令行自检 `python studio_start.py --check-studio` 不显示窗口。
+
+更新向导兼容全新安装。当前 Windows 用户已用相同 AppId 安装时，向导沿用原目录并保留本地数据。便携副本没有安装记录，更新前请确认所选目录并备份个人资料。
+
+工作台导出会保留空目录，支持读取 GBK 和 UTF-16 程序列表。单独分享非主页分页时，合并预览只显示被分享的分页。
+
 ## 两条运行路线：打包版 vs 源码运行
 
 ### 1. 打包版（普通安装包 / 更新向导安装后，推荐普通用户）
 
 - 桌面 / 开始菜单快捷方式指向安装目录的 **`Zeray-CardDock.exe`**。
-- 它是 PyInstaller 打包的单文件程序（**内置 Python 3.12 运行时与依赖**：`pywebview`、`Pillow`、`psutil`、`pythonnet`/`clr`、`local_wallpapers` 等均已打进 exe），用户电脑**无需预装 Python**，也不弹旧版的「环境检测与安装 Python」界面。
-- **它不是单文件独立运行**：exe 内部启动器 `zcd_launcher_entry` 会从 **exe 所在目录**导入外部 `main.py` 并调用 `main.main()`，前端页面读取同目录 `dist/`。因此 `Zeray-CardDock.exe`、`main.py`、`dist/` 必须放在一起（完整安装或完整拷贝目录即可）；单独拷走 exe 会弹「缺少主程序文件」并退出。
+- 它是 PyInstaller 打包的单文件程序（**内置 Python 3.12 运行时与依赖**：`pywebview`、`Pillow`、`psutil`、`pythonnet`/`clr`、`local_wallpapers` 等均已打进 exe），用户电脑**无需预装 Python**。运行环境检测由外部 main.py 显示。
+- **它不是单文件独立运行**：exe 内部启动器 `zcd_launcher_entry` 会从 **exe 所在目录**导入外部 `main.py` 并调用 `main.main()`，前端页面读取同目录 `dist/`。因此 `Zeray-CardDock.exe`、`main.py` 及其同目录拆出的 5 个 `api_*.py` Mixin 模块（`api_window.py`、`api_backup.py`、`api_media.py`、`api_files.py`、`api_cards.py`）、`dist/` 必须放在一起（完整安装或完整拷贝目录即可）；单独拷走 exe 会弹「缺少主程序文件」并退出，只拷 `main.py` 而漏掉 `api_*.py` 也会因找不到模块而启动失败。
 - 仍需要系统具备 **Microsoft Edge WebView2 运行时**（Windows 10/11 一般已预装；Python 运行时不能替代 WebView2）。涉及视频转码 / 压缩的功能仍需外部 `ffmpeg`（可选）。
 - 配置与用户数据（`程序列表.json`、`设置.json`、`library/`、`icons/` 等）保存在 exe 所在目录，打包版入口不会运行 `studio_start.py` 的源码自检。
 
@@ -48,7 +67,7 @@ python studio_start.py
 
 ```sh
 pnpm typecheck
-python -m py_compile main.py studio.py studio_start.py organizer.py reflect.py shortcuts.py thumbnails.py 安装依赖.py
+python -m py_compile main.py api_window.py api_backup.py api_media.py api_files.py api_cards.py studio.py studio_start.py organizer.py reflect.py shortcuts.py thumbnails.py 安装依赖.py
 python -m unittest discover -s tests -p "test_studio.py"
 node --experimental-strip-types --test tests/studio.test.mjs
 ```

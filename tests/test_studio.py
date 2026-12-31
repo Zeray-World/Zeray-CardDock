@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 import zipfile
 import main
+import api_backup
 import studio
 
 
@@ -13,8 +14,13 @@ class DockTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for obj, k in [(main, "APP_DIR"), (studio, "ROOT")]:
-            ctx = patch.object(obj, k, self.root)
+        for obj, k, value in [
+            (main, "APP_DIR", self.root),
+            (api_backup, "APP_DIR", self.root),
+            (studio, "ROOT", self.root),
+            (main, "LOG_FILE", self.root / "main.log"),
+        ]:
+            ctx = patch.object(obj, k, value)
             ctx.start()
             self.addCleanup(ctx.stop)
         self.api = main.Api()

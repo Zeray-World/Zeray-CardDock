@@ -83,6 +83,13 @@ import {
 } from "@/lib/launchers";
 import { clearThumbnailMemo } from "@/hooks/use-thumbnail";
 import { RefreshCw, RotateCcw, Plus, X } from "lucide-react";
+import { BackupManageSection } from "./advanced/backup-manage-section";
+import { RunLogSection } from "./advanced/run-log-section";
+import { WindowHotkeySection } from "./advanced/window-hotkey-section";
+import { IconRulesSection } from "./advanced/icon-rules-section";
+import { BackupCompressSection } from "./advanced/backup-compress-section";
+import { LauncherPrefsSection } from "./advanced/launcher-prefs-section";
+import { GpuAccelSection } from "./advanced/gpu-accel-section";
 
 /**
  * 把一次 keydown 的主键（非修饰键）转成后端认的键名。
@@ -950,1124 +957,125 @@ export default function AdvancedPage() {
       </Text>
 
       {/* ── GPU 硬件加速（实验）── */}
-      <Box mb={4}>
-        <Text
-          fontSize="xs"
-          fontWeight="semibold"
-          color={subLabelColor}
-          mb={3}
-          textTransform="uppercase"
-          letterSpacing="0.05em"
-        >
-          性能（实验）
-        </Text>
-        <LiquidGlassCard px={4} py={4} boxShadow="sm">
-          <VStack align="stretch" spacing={2.5}>
-            <HStack justify="space-between" align="flex-start" spacing={4}>
-              <Box flex={1}>
-                <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                  GPU 硬件加速（实验）
-                </Text>
-                <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                  默认关闭（软件渲染最稳定）。开启后让界面使用显卡渲染，滚动、视频和模糊效果会更流畅；
-                  但部分显卡驱动可能导致闪屏、黑屏甚至打不开程序，因此标为实验功能，修改后需重启程序生效。
-                </Text>
-              </Box>
-              <ThemeSwitch size="md" isChecked={gpuAccel} onChange={() => void handleToggleGpuAccel()} />
-            </HStack>
-            <Box
-              px={3}
-              py={2}
-              borderRadius="lg"
-              bg="rgba(255,184,77,0.12)"
-              border="1px solid rgba(255,184,77,0.38)"
-            >
-              <Text fontSize="xs" color={amberText} lineHeight="tall">
-                如果开启后程序打不开或一直黑屏：用记事本打开程序目录的 <b>设置.json</b>，找到{" "}
-                <b>"gpu-acceleration-enabled": true</b>，把 true 改成 false 保存，再重新启动即可恢复。
-              </Text>
-            </Box>
-          </VStack>
-        </LiquidGlassCard>
-      </Box>
+      <GpuAccelSection
+  amberText={amberText}
+  gpuAccel={gpuAccel}
+  handleToggleGpuAccel={handleToggleGpuAccel}
+  labelColor={labelColor}
+  subLabelColor={subLabelColor}
+/>
 
       {/* 程序启动器 */}
-      <LiquidGlassCard mb={4} px={4} py={5} boxShadow="sm">
-        <VStack align="stretch" spacing={5}>
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                打开非程序文件的方式
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                首页里勾了「这不是可启动程序」的图片 / 视频 / 文档，点开时走这里选的方式。
-                「程序内置查看器」只对已经复制进程序目录（library/）的文件有效。
-              </Text>
-            </Box>
-            <CustomSelect
-              value={prefs.fileOpenMode}
-              onChange={(v) =>
-                patchPrefs({
-                  fileOpenMode: (v === "internal" ? "internal" : "system") as FileOpenMode,
-                })
-              }
-              options={[
-                { value: "system", label: "系统默认程序" },
-                { value: "internal", label: "程序内置查看器" },
-              ]}
-              width="168px"
-            />
-          </HStack>
-
-          <Divider borderColor={dividerColor} />
-
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                添加时复制到程序目录
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                开启后，新添加的程序 / 文件会复制一份到 程序根\library\，卡片指向副本：
-                原文件可以删，整个文件夹拷到别的电脑也能用。快捷方式（.lnk）会先展开成
-                它真正指向的程序，再复制那个程序。
-              </Text>
-            </Box>
-            <ThemeSwitch
-              size="md"
-              isChecked={prefs.copyOnAdd}
-              onChange={() => patchPrefs({ copyOnAdd: !prefs.copyOnAdd })}
-            />
-          </HStack>
-
-          <Divider borderColor={dividerColor} />
-
-          {/* ── 自动刷新 ──
-              用户要求：默认 5 分钟刷新一次，可以改成「从不刷新」（纯手动）。 */}
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                目录自动刷新间隔
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                绑定了源目录的分页，会按这个间隔去对比目录现状：目录里多了图片就补一张图片卡片，
-                多了子目录就补一张文件夹卡片。选「从不刷新」就只在点分页右上角「刷新」按钮时同步。
-              </Text>
-              {prefs.refreshIntervalMin === 0 && (
-                <Text fontSize="xs" color="rgba(255,184,77,0.9)" mt={1}>
-                  当前为手动模式：不会自动刷新，需要你自己点分页右上角的刷新按钮。
-                </Text>
-              )}
-            </Box>
-            <CustomSelect
-              value={String(prefs.refreshIntervalMin)}
-              onChange={(v) =>
-                patchPrefs({ refreshIntervalMin: normalizeRefreshInterval(Number(v)) })
-              }
-              options={REFRESH_INTERVAL_OPTIONS.map((o) => ({
-                value: String(o.value),
-                label: o.label,
-              }))}
-              width="176px"
-            />
-          </HStack>
-
-          <Divider borderColor={dividerColor} />
-
-          {/* ── 导入数量保护阈值 ──
-              目录套目录（10 个 × 每个几百个）是真实场景，必须能提醒用户。 */}
-          <VStack align="stretch" spacing={3}>
-            <Box>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                导入目录时的卡片数量提醒
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                导入目录前会先扫描并告诉你「会生成多少张卡片」。超过下面的数量会给出警告，
-                避免一下子加进上万个卡片把界面拖慢。
-              </Text>
-            </Box>
-            <HStack spacing={6} pl={0}>
-              <HStack spacing={2}>
-                <Text fontSize="xs" color={subLabelColor} minW="76px">
-                  黄色警告
-                </Text>
-                <Input
-                  size="xs"
-                  w="82px"
-                  type="number"
-                  min={10}
-                  max={5000}
-                  value={bigWarnDraft}
-                  onChange={(e) => setBigWarnDraft(e.target.value)}
-                  onBlur={() => {
-                    // ⚠️ 空输入不能当成 0 处理：Number("") === 0，
-                    // 而 0 经 Math.max(10, 0) 会变成 10 —— 用户只是清空准备重输，
-                    // 结果阈值被悄悄写成 10（之后导 11 张就弹黄警告，很莫名其妙）。
-                    // 空值 / 非数字 → 回退到当前保存值，不写入。
-                    const raw = bigWarnDraft.trim();
-                    const n = Number(raw);
-                    if (!raw || !Number.isFinite(n)) {
-                      setBigWarnDraft(String(prefs.bigDirWarnThreshold));
-                      return;
-                    }
-                    const safe = Math.min(5000, Math.max(10, Math.round(n)));
-                    setBigWarnDraft(String(safe));
-                    patchPrefs({ bigDirWarnThreshold: safe });
-                  }}
-                  bg={inputBg}
-                  borderColor={cardBorder}
-                  color={labelColor}
-                  borderRadius="lg"
-                />
-                <Text fontSize="xs" color={subLabelColor}>
-                  张
-                </Text>
-              </HStack>
-              <HStack spacing={2}>
-                <Text fontSize="xs" color={subLabelColor} minW="76px">
-                  红色警告
-                </Text>
-                <Input
-                  size="xs"
-                  w="82px"
-                  type="number"
-                  min={50}
-                  max={20000}
-                  value={bigHardDraft}
-                  onChange={(e) => setBigHardDraft(e.target.value)}
-                  onBlur={() => {
-                    // 同黄色阈值：空输入不能落成 0 再被夹到最小值
-                    const raw = bigHardDraft.trim();
-                    const n = Number(raw);
-                    if (!raw || !Number.isFinite(n)) {
-                      setBigHardDraft(String(prefs.bigDirHardThreshold));
-                      return;
-                    }
-                    const safe = Math.min(20000, Math.max(50, Math.round(n)));
-                    setBigHardDraft(String(safe));
-                    patchPrefs({ bigDirHardThreshold: safe });
-                  }}
-                  bg={inputBg}
-                  borderColor={cardBorder}
-                  color={labelColor}
-                  borderRadius="lg"
-                />
-                <Text fontSize="xs" color={subLabelColor}>
-                  张（超过需二次确认）
-                </Text>
-              </HStack>
-            </HStack>
-          </VStack>
-
-          <Divider borderColor={dividerColor} />
-
-          {/* 卡片密度：按大分页各自判断（A 页 300 张变紧凑，B 页 3 张不变） */}
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                卡片超过多少张时自动变紧凑
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                每个大分页
-                <Text as="span" fontWeight="semibold" color={labelColor}>
-                  各自判断
-                </Text>
-                ：A 分页里总共超过这个数就切成紧凑，B 分页没超过就不变。
-                现在是 {prefs.compactThreshold} 张。
-              </Text>
-            </Box>
-            <HStack spacing={2} flexShrink={0}>
-              <Input
-                type="number"
-                size="sm"
-                w="86px"
-                h="30px"
-                value={prefs.compactThreshold}
-                min={10}
-                max={2000}
-                borderRadius="10px"
-                textAlign="center"
-                data-compact-threshold-input="1"
-                onChange={(e) => {
-                  const n = Number(e.target.value);
-                  if (Number.isFinite(n) && n > 0) {
-                    // 输入过程中不夹紧（否则打 "1" 就被顶成 10，很难打）。
-                    // ⚠️ 同时**自动打开自动紧凑开关**：用户特意来改这个数字，
-                    // 说明他就是想用这个功能；只改数字而开关还关着，等于白改（实测踩过）。
-                    patchPrefs({ compactThreshold: n, autoCompact: true });
-                  }
-                }}
-                onBlur={(e) => {
-                  // 失焦时收敛到合法区间。
-                  // ⚠️ 空值/非数字**不能**写成默认值：用户清空输入框是准备重输，
-                  // 这时把 350 悄悄改成 100（并写盘）属于静默篡改用户设置。
-                  // 同页面的「黄色/红色警告」两个输入框就是这么处理的，这里必须一致。
-                  const raw = e.target.value.trim();
-                  const n = Number(raw);
-                  if (!raw || !Number.isFinite(n) || n <= 0) {
-                    // 回退到当前已保存的值，不写入
-                    return;
-                  }
-                  patchPrefs({ compactThreshold: Math.min(2000, Math.max(10, Math.round(n))) });
-                }}
-              />
-              <ThemeSwitch
-                size="md"
-                isChecked={prefs.autoCompact}
-                onChange={() => patchPrefs({ autoCompact: !prefs.autoCompact })}
-                // 自动化测试用：页面上开关很多，按文字祖先找会点错（踩过）
-                data-auto-compact-switch="1"
-              />
-            </HStack>
-          </HStack>
-
-          <Divider borderColor={dividerColor} />
-
-          {/* 一键补图标 */}
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                一键补全所有图标
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                给所有「指向 exe 但没有图标」的卡片补抽程序图标。
-                每张约 1~3 秒（要起 PowerShell），卡片多时请耐心等。
-                {iconNeedCount > 0 ? ` 当前有 ${iconNeedCount} 张需要补。` : " 目前都齐了。"}
-              </Text>
-            </Box>
-            <Button
-              size="sm"
-              h="30px"
-              px={3.5}
-              borderRadius="full"
-              flexShrink={0}
-              leftIcon={
-                iconFilling ? <Spinner size="xs" /> : <RefreshCw size={13} />
-              }
-              bg="rgba(var(--z-accent-rgb), 0.20)"
-              color="var(--z-text)"
-              border="1px solid var(--z-accent-border)"
-              fontSize="12px"
-              fontWeight="normal"
-              _hover={{ bg: "rgba(var(--z-accent-rgb), 0.34)" }}
-              isDisabled={iconFilling}
-              onClick={() => void handleFillIcons()}
-            >
-              {iconFilling
-                ? `补图中 ${iconProgress.done}/${iconProgress.total}`
-                : "开始补"}
-            </Button>
-          </HStack>
-        </VStack>
-      </LiquidGlassCard>
+      <LauncherPrefsSection
+  bigHardDraft={bigHardDraft}
+  bigWarnDraft={bigWarnDraft}
+  cardBorder={cardBorder}
+  dividerColor={dividerColor}
+  handleFillIcons={handleFillIcons}
+  iconFilling={iconFilling}
+  iconNeedCount={iconNeedCount}
+  iconProgress={iconProgress}
+  inputBg={inputBg}
+  labelColor={labelColor}
+  patchPrefs={patchPrefs}
+  prefs={prefs}
+  setBigHardDraft={setBigHardDraft}
+  setBigWarnDraft={setBigWarnDraft}
+  subLabelColor={subLabelColor}
+/>
 
       {/* 删除 / 重定向备份 */}
-      <LiquidGlassCard mb={4} px={4} py={5} boxShadow="sm">
-        <VStack align="stretch" spacing={5}>
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                删除 / 重定向时自动备份
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                开启后，删掉或重定向「复制进程序目录」的卡片时，程序内部的原文件会先移到
-                程序根\backups\（不是真删），之后可以在这里还原。
-                「复制目录」进来的卡片会连整个项目目录一起备份，不会只剩一个入口 exe。
-                关掉的话就是直接删除，删了就找不回来了。
-              </Text>
-            </Box>
-            <ThemeSwitch
-              size="md"
-              isChecked={prefs.autoBackup}
-              onChange={() => patchPrefs({ autoBackup: !prefs.autoBackup })}
-            />
-          </HStack>
-
-          <Divider borderColor={dividerColor} />
-
-          {/* ── 备份压缩 ──
-              用户要求：开启后每次备份都按指定格式（zip / 7z）压缩，
-              程序先在系统里找 7-Zip / Bandizip，找不到就明确提示并给出安装按钮。 */}
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                备份压缩
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                开启后，每次备份会先按下面选的格式打包，压缩成功才删除 library 里的原副本。
-                适合硬盘空间紧张的时候；关掉就是原来的「直接移动到 backups/」，同盘瞬间完成。
-                大目录（几 GB 的游戏）压缩要等一会儿，期间界面可能看起来没反应。
-              </Text>
-            </Box>
-            <ThemeSwitch
-              size="md"
-              isChecked={prefs.backupCompress}
-              onChange={() => patchPrefs({ backupCompress: !prefs.backupCompress })}
-            />
-          </HStack>
-
-          {prefs.backupCompress && (
-            <>
-              <HStack justify="space-between" align="flex-start" spacing={4}>
-                <Box flex={1}>
-                  <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                    压缩格式
-                  </Text>
-                  <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                    7z 压缩率更高；zip 用程序内置能力，不需要装任何东西。
-                  </Text>
-                </Box>
-                <CustomSelect
-                  value={prefs.backupFormat}
-                  onChange={(v) =>
-                    patchPrefs({ backupFormat: normalizeBackupFormat(v) })
-                  }
-                  options={[
-                    { value: "zip", label: "zip（内置，免安装）" },
-                    {
-                      value: "7z",
-                      label: seven7zAvailable
-                        ? `7z（${seven7zStatus?.label || "已找到工具"}）`
-                        : "7z（需要压缩工具）",
-                    },
-                  ]}
-                  width="210px"
-                />
-              </HStack>
-
-              <Box
-                px={3}
-                py={2.5}
-                borderRadius="10px"
-                bg={
-                  currentFormatAvailable
-                    ? "rgba(56,161,105,0.14)"
-                    : "rgba(255,184,77,0.12)"
-                }
-                border="1px solid"
-                borderColor={
-                  currentFormatAvailable
-                    ? "rgba(56,161,105,0.32)"
-                    : "rgba(255,184,77,0.35)"
-                }
-              >
-                <HStack spacing={2} align="flex-start">
-                  <Box flex={1} minW={0}>
-                    <Text fontSize="xs" color={labelColor} lineHeight="tall">
-                      {archiveStatusLoading
-                        ? "正在检测系统里的压缩工具…"
-                        : currentFormatAvailable
-                          ? currentFormatDetail
-                          : "没有找到可用的压缩工具：系统里没有 7-Zip / Bandizip，也没有安装第三方库 py7zr。可以点右边的按钮自动安装。"
-                      }
-                    </Text>
-                    {!archiveStatusLoading && !currentFormatAvailable && (
-                      <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                        安装完如果还是提示不可用，可以手动装 7-Zip 或 Bandizip，程序会自动识别它们。
-                      </Text>
-                    )}
-                  </Box>
-                  {!archiveStatusLoading && !currentFormatAvailable && (
-                    <Button
-                      size="sm"
-                      h="30px"
-                      px={3}
-                      flexShrink={0}
-                      borderRadius="full"
-                      leftIcon={
-                        installingArchive ? <Spinner size="xs" /> : <Plus size={13} />
-                      }
-                      bg="rgba(255,184,77,0.20)"
-                      color={amberText}
-                      border="1px solid rgba(255,184,77,0.45)"
-                      fontSize="12px"
-                      fontWeight="normal"
-                      _hover={{ bg: "rgba(255,184,77,0.32)" }}
-                      isDisabled={installingArchive}
-                      onClick={() => void handleInstallArchive()}
-                    >
-                      {installingArchive ? "安装中…" : "安装第三方库"}
-                    </Button>
-                  )}
-                </HStack>
-              </Box>
-            </>
-          )}
-
-          <Divider borderColor={dividerColor} />
-
-          <HStack justify="space-between" align="center" spacing={4}>
-            <Box flex={1}>
-              <HStack spacing={2}>
-                <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                  备份
-                </Text>
-                <Badge
-                  fontSize="0.6rem"
-                  bg="rgba(var(--z-accent-rgb), 0.18)"
-                  color="var(--z-accent)"
-                  variant="subtle"
-                  px={2}
-                  py={0.5}
-                  borderRadius="full"
-                >
-                  {backups.length} 份
-                </Badge>
-              </HStack>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-                每份备份的名字就是时间。可以点右边的文件夹图标直接打开看里面是什么，再决定删不删。
-              </Text>
-            </Box>
-            <HStack spacing={2} flexShrink={0}>
-              <Button
-                size="sm"
-                h="30px"
-                px={3.5}
-                borderRadius="full"
-                leftIcon={<RotateCcw size={13} />}
-                bg="var(--z-field-bg)"
-                color={labelColor}
-                border="1px solid var(--z-field-border)"
-                fontSize="12px"
-                fontWeight="normal"
-                _hover={{ bg: "var(--z-field-bg-hover)" }}
-                onClick={() => {
-                  void reloadBackups();
-                  setBackupsOpen(true);
-                }}
-              >
-                管理备份
-              </Button>
-            </HStack>
-          </HStack>
-        </VStack>
-      </LiquidGlassCard>
+      <BackupCompressSection
+  amberText={amberText}
+  archiveStatusLoading={archiveStatusLoading}
+  backups={backups}
+  currentFormatAvailable={currentFormatAvailable}
+  currentFormatDetail={currentFormatDetail}
+  dividerColor={dividerColor}
+  handleInstallArchive={handleInstallArchive}
+  installingArchive={installingArchive}
+  labelColor={labelColor}
+  patchPrefs={patchPrefs}
+  prefs={prefs}
+  reloadBackups={reloadBackups}
+  setBackupsOpen={setBackupsOpen}
+  seven7zAvailable={seven7zAvailable}
+  seven7zStatus={seven7zStatus}
+  subLabelColor={subLabelColor}
+/>
 
       {/* ── 图标管理：按后缀名绑定自定义图标 ──
           用户要求：「在设置里面增加一个设置叫做图标管理，在里面可以添加后缀名，
           比如说.dll 最后呢选一个图片，这样以后添加 dll 文件的时候直接用用户的，
           如果用户没有添加，就用系统默认的。」 */}
-      <LiquidGlassCard mb={4} px={4} py={5} boxShadow="sm">
-        <VStack align="stretch" spacing={4}>
-          <Box>
-            <Text fontSize="sm" color={labelColor} fontWeight="medium">
-              图标管理（按后缀名）
-            </Text>
-            <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-              给某一类文件指定统一的图标。比如给 <b>dll</b> 配一张图，以后新加的 dll 卡片
-              用的就是你的图；没配的后缀仍然用系统默认图标（dll 是齿轮、txt 是文档图标，
-              和资源管理器里一致）。
-            </Text>
-            <Text fontSize="xs" color="var(--z-accent)" mt={1} lineHeight="tall">
-              注意：如果你在卡片上单独改过某一 张卡的图标，那张卡不会受影响，刷新也不会覆盖。
-            </Text>
-          </Box>
-
-          {/* 已配置的规则 */}
-          {prefs.iconRules.length === 0 ? (
-            <Box
-              border="1px dashed var(--z-field-border)"
-              borderRadius="12px"
-              px={4}
-              py={4}
-              textAlign="center"
-            >
-              <Text fontSize="xs" color={subLabelColor}>
-                还没有配置任何后缀。所有文件都用系统默认图标。
-              </Text>
-            </Box>
-          ) : (
-            <VStack align="stretch" spacing={2} data-icon-rules="1">
-              {prefs.iconRules.map((rule) => {
-                return (
-                  <HStack
-                    key={rule.ext}
-                    px={3}
-                    py={2}
-                    borderRadius="10px"
-                    bg="var(--z-field-bg)"
-                    border="1px solid var(--z-field-border)"
-                    spacing={3}
-                  >
-                    <Box
-                      w="26px"
-                      h="26px"
-                      borderRadius="7px"
-                      overflow="hidden"
-                      bg="var(--z-field-bg)"
-                      flexShrink={0}
-                      display="grid"
-                      placeItems="center"
-                    >
-                      <img
-                        src={rule.icon}
-                        alt={rule.ext}
-                        style={{ width: "22px", height: "22px", objectFit: "contain" }}
-                      />
-                    </Box>
-                    <Text fontSize="13px" color={labelColor} fontWeight="medium" minW="70px">
-                      {rule.ext}
-                    </Text>
-                    <Text fontSize="11px" color={subLabelColor} flex={1} noOfLines={1}>
-                      {rule.icon}
-                    </Text>
-                    <Button
-                      size="xs"
-                      h="24px"
-                      px={2.5}
-                      borderRadius="full"
-                      variant="ghost"
-                      color={dangerText}
-                      leftIcon={<X size={11} />}
-                      _hover={{ bg: "rgba(255,90,90,0.18)", color: dangerHoverColor }}
-                      onClick={() => handleRemoveIconRule(rule.ext)}
-                    >
-                      移除
-                    </Button>
-                  </HStack>
-                );
-              })}
-            </VStack>
-          )}
-
-          {/* 新增一条规则 */}
-          <HStack spacing={2}>
-            <Input
-              size="sm"
-              w="110px"
-              placeholder="如 dll"
-              value={iconExtDraft}
-              onChange={(e) => setIconExtDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && iconExtDraft.trim()) {
-                  void handlePickIconForExt(iconExtDraft);
-                }
-              }}
-              bg={inputBg}
-              borderColor={cardBorder}
-              color={labelColor}
-              borderRadius="lg"
-            />
-            <Button
-              size="sm"
-              h="32px"
-              px={3.5}
-              borderRadius="full"
-              leftIcon={<Plus size={13} />}
-              bg="rgba(var(--z-accent-rgb), 0.24)"
-              color={labelColor}
-              border="1px solid var(--z-accent-border)"
-              fontSize="12px"
-              fontWeight="normal"
-              isLoading={iconBusy}
-              _hover={{ bg: "rgba(var(--z-accent-rgb), 0.38)" }}
-              onClick={() => void handlePickIconForExt(iconExtDraft)}
-              data-icon-rule-add="1"
-            >
-              选图片并添加
-            </Button>
-            <Text fontSize="xs" color={subLabelColor}>
-              填后缀名（不用点），然后选一张图片
-            </Text>
-          </HStack>
-
-          <Divider borderColor={dividerColor} />
-
-          {/* 缩略图缓存 */}
-          <HStack justify="space-between" align="flex-start" spacing={4}>
-            <Box flex={1}>
-              <Text fontSize="sm" color={labelColor} fontWeight="medium">
-                缩略图缓存
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-                图片预览、视频首帧、dll 齿轮图标这些都缓存在 <b>程序根\thumbnails\</b>。
-                删掉不影响功能，下次用到会自动重新生成。
-              </Text>
-              <Text fontSize="xs" color={subLabelColor} mt={1} data-thumb-cache="1">
-                当前占用：{thumbCache.count} 张 / {Math.round(thumbCache.bytes / 1024)} KB
-              </Text>
-            </Box>
-            <HStack spacing={2} flexShrink={0}>
-              <Button
-                size="sm"
-                h="30px"
-                px={3}
-                borderRadius="full"
-                bg="var(--z-field-bg)"
-                color={labelColor}
-                border="1px solid var(--z-field-border)"
-                fontSize="12px"
-                fontWeight="normal"
-                _hover={{ bg: "var(--z-field-bg-hover)" }}
-                onClick={() => {
-                  void (async () => {
-                    const info = await getThumbnailCacheInfo();
-                    setThumbCache(info);
-                  })();
-                }}
-              >
-                刷新统计
-              </Button>
-              <Button
-                size="sm"
-                h="30px"
-                px={3}
-                borderRadius="full"
-                bg="rgba(255,120,120,0.16)"
-                color={dangerStrong}
-                border="1px solid rgba(255,140,140,0.34)"
-                fontSize="12px"
-                fontWeight="normal"
-                _hover={{ bg: "rgba(255,90,90,0.24)" }}
-                onClick={() => {
-                  void (async () => {
-                    const r = await clearThumbnailCache();
-                    if (r.ok) {
-                      // ⚠️ 三步都要做，只清磁盘会留下大量破图：
-                      //   1) 清磁盘缓存（上面 clearThumbnailCache 已做）
-                      //   2) 清前端内存缓存 —— 不清的话 <img> 还指向已删的文件
-                      //   3) 把卡片数据里存的 /user-thumbs/ URL 清掉
-                      //      否则 useThumbnail 看到 item.icon 有值就不会重新生成，
-                      //      sync-engine 的「只补没图标的」逻辑也跳过它们。
-                      //      结果是卡片整片破图且永远不自愈（实测过）。
-                      clearThumbnailMemo();
-                      const strip = await stripThumbnailUrlsFromLaunchers();
-                      if (!strip.ok) {
-                        toast({
-                          title: "缓存已清理，但卡片图标没清掉",
-                          description:
-                            `删掉 ${r.removed} 张，释放 ${Math.round(r.freed / 1024)} KB。` +
-                            strip.message,
-                          status: "warning",
-                          duration: 6000,
-                          isClosable: true,
-                        });
-                      } else {
-                        toast({
-                          title: "缩略图缓存已清理",
-                          description:
-                            `删掉 ${r.removed} 张，释放 ${Math.round(r.freed / 1024)} KB` +
-                            (strip.cleaned > 0
-                              ? `。${strip.cleaned} 张卡片的图标会在下次显示时自动重建`
-                              : ""),
-                          status: "success",
-                          duration: 3600,
-                          isClosable: true,
-                        });
-                      }
-                      setThumbCache({ dir: "", count: 0, bytes: 0 });
-                    } else {
-                      toast({
-                        title: "清理失败",
-                        description: r.message || "未知原因",
-                        status: "error",
-                        duration: 3600,
-                        isClosable: true,
-                      });
-                    }
-                  })();
-                }}
-              >
-                清理缓存
-              </Button>
-            </HStack>
-          </HStack>
-        </VStack>
-      </LiquidGlassCard>
+      <IconRulesSection
+  cardBorder={cardBorder}
+  dangerHoverColor={dangerHoverColor}
+  dangerStrong={dangerStrong}
+  dangerText={dangerText}
+  dividerColor={dividerColor}
+  handlePickIconForExt={handlePickIconForExt}
+  handleRemoveIconRule={handleRemoveIconRule}
+  iconBusy={iconBusy}
+  iconExtDraft={iconExtDraft}
+  inputBg={inputBg}
+  labelColor={labelColor}
+  prefs={prefs}
+  setIconExtDraft={setIconExtDraft}
+  setThumbCache={setThumbCache}
+  stripThumbnailUrlsFromLaunchers={stripThumbnailUrlsFromLaunchers}
+  subLabelColor={subLabelColor}
+  thumbCache={thumbCache}
+  toast={toast}
+/>
 
       {/* 主窗口置顶 */}
-      <LiquidGlassCard mb={4} px={4} py={3} boxShadow="sm">
-        <HStack justify="space-between">
-          <Box flex={1}>
-            <Text fontSize="sm" color={labelColor} fontWeight="medium">
-              主窗口置顶
-            </Text>
-            <Text fontSize="xs" color={subLabelColor} mt={0.5}>
-              开启后主窗口始终显示在其他程序之上，切到别的软件时灵动岛也不会被遮挡。
-              注意：这不会让灵动岛凭空出现——它要在有提示、播放音乐或下载时才弹出。
-            </Text>
-          </Box>
-          <ThemeSwitch
-            size="md"
-            isChecked={alwaysOnTop}
-            isDisabled={ontopBusy}
-            onChange={() => void handleAlwaysOnTopToggle()}
-          />
-        </HStack>
-      </LiquidGlassCard>
-
-      {/* 全局热键管理（唤出 / 隐藏主窗口） */}
-      <LiquidGlassCard mb={4} px={4} py={5} boxShadow="sm">
-        <VStack align="stretch" spacing={4}>
-          <Box>
-            <Text fontSize="sm" color={labelColor} fontWeight="medium">
-              全局热键管理
-            </Text>
-            <Text fontSize="xs" color={subLabelColor} mt={0.5} lineHeight="tall">
-              自定义「唤出 / 隐藏主窗口」的全局组合键：程序在后台或别的窗口里也能直接按。
-              每个组合最多 3 个键（含修饰键，例如 Ctrl+Alt+Z、Ctrl+Shift+F8），至少要有一个修饰键。
-              支持同时绑定多个组合键，防止某个组合被其它软件吞掉；一般只推荐绑定 1 个，作为备用再多绑 1~3 个即可。
-            </Text>
-          </Box>
-
-          <Divider borderColor={dividerColor} />
-
-          {!hotkeySupported && (
-            <Text fontSize="xs" color="orange.400">
-              当前环境不支持全局热键（仅 Windows 桌面版可用）。
-            </Text>
-          )}
-
-          {hotkeyCombos.length === 0 ? (
-            <Text fontSize="xs" color={subLabelColor}>
-              还没有绑定任何全局热键。
-            </Text>
-          ) : (
-            <VStack align="stretch" spacing={2}>
-              {hotkeyCombos.map((combo) => {
-                const st = hotkeyResults[combo];
-                const failed = !!st && st.ok === false;
-                return (
-                  <HStack
-                    key={combo}
-                    justify="space-between"
-                    spacing={3}
-                    px={3}
-                    py={2}
-                    borderRadius="10px"
-                    bg={hotkeyRowBg}
-                    border="1px solid"
-                    borderColor={dividerColor}
-                  >
-                    <HStack spacing={3} flex={1} minW={0}>
-                      <Box
-                        px={2.5}
-                        py={1}
-                        borderRadius="8px"
-                        bg="rgba(var(--z-accent-rgb), 0.16)"
-                        border="1px solid var(--z-accent-border)"
-                        fontFamily="mono"
-                        fontSize="xs"
-                        fontWeight="semibold"
-                        color={labelColor}
-                        whiteSpace="nowrap"
-                      >
-                        {combo}
-                      </Box>
-                      <Text
-                        fontSize="xs"
-                        color={!hotkeySupported ? subLabelColor : failed ? "red.400" : "green.400"}
-                        fontWeight="medium"
-                        isTruncated
-                        title={failed ? st?.message : undefined}
-                      >
-                        {!hotkeySupported
-                          ? "当前环境不支持"
-                          : failed
-                            ? st?.message || "注册失败"
-                            : st
-                              ? "已生效"
-                              : "待注册"}
-                      </Text>
-                    </HStack>
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      h="26px"
-                      px={2}
-                      borderRadius="full"
-                      color={subLabelColor}
-                      _hover={{ bg: "rgba(255,100,100,0.16)", color: "red.300" }}
-                      isDisabled={hotkeyBusy || !hotkeySupported}
-                      onClick={() => {
-                        void applyGlobalHotkeys(hotkeyCombos.filter((c) => c !== combo));
-                      }}
-                      aria-label={`删除 ${combo}`}
-                    >
-                      <X size={13} />
-                    </Button>
-                  </HStack>
-                );
-              })}
-            </VStack>
-          )}
-
-          <HStack spacing={2} flexWrap="wrap">
-            <Button
-              size="sm"
-              h="32px"
-              px={4}
-              borderRadius="full"
-              bg="rgba(var(--z-accent-rgb), 0.20)"
-              color="var(--z-text)"
-              border="1px solid var(--z-accent-border)"
-              fontSize="12px"
-              fontWeight="normal"
-              _hover={{ bg: "rgba(var(--z-accent-rgb), 0.34)" }}
-              isDisabled={!hotkeySupported || hotkeyBusy}
-              onClick={() => setHotkeyRecording((v) => !v)}
-            >
-              {hotkeyRecording ? "请按下组合键…（Esc 取消）" : "添加组合键"}
-            </Button>
-            {hotkeyCombos.length > 0 && (
-              <>
-                <Button
-                  size="sm"
-                  h="32px"
-                  px={3}
-                  borderRadius="full"
-                  variant="ghost"
-                  fontSize="12px"
-                  color={subLabelColor}
-                  _hover={{ bg: "rgba(var(--z-accent-rgb), 0.14)", color: labelColor }}
-                  isDisabled={!hotkeySupported || hotkeyBusy}
-                  onClick={() => void applyGlobalHotkeys(hotkeyCombos)}
-                >
-                  重新注册
-                </Button>
-                <Button
-                  size="sm"
-                  h="32px"
-                  px={3}
-                  borderRadius="full"
-                  variant="ghost"
-                  fontSize="12px"
-                  color={subLabelColor}
-                  _hover={{ bg: "rgba(255,100,100,0.14)", color: "red.300" }}
-                  isDisabled={!hotkeySupported || hotkeyBusy}
-                  onClick={() => void applyGlobalHotkeys([])}
-                >
-                  清空
-                </Button>
-              </>
-            )}
-          </HStack>
-
-          {hotkeyRecording && (
-            <Text fontSize="xs" color="var(--z-text-sub)" lineHeight="tall">
-              正在录制：请直接按下组合键（按住修饰键再按一个主键，最多 3 个键）。按 Esc 取消。
-              例如：Ctrl + Alt + Z、Ctrl + Shift + F8。
-            </Text>
-          )}
-        </VStack>
-      </LiquidGlassCard>
+      <WindowHotkeySection
+  alwaysOnTop={alwaysOnTop}
+  applyGlobalHotkeys={applyGlobalHotkeys}
+  dividerColor={dividerColor}
+  handleAlwaysOnTopToggle={handleAlwaysOnTopToggle}
+  hotkeyBusy={hotkeyBusy}
+  hotkeyCombos={hotkeyCombos}
+  hotkeyRecording={hotkeyRecording}
+  hotkeyResults={hotkeyResults}
+  hotkeyRowBg={hotkeyRowBg}
+  hotkeySupported={hotkeySupported}
+  labelColor={labelColor}
+  ontopBusy={ontopBusy}
+  setHotkeyRecording={setHotkeyRecording}
+  subLabelColor={subLabelColor}
+/>
 
       {/* ============ 运行日志面板 ============ */}
-      <Box mt={5}>
-        <LiquidGlassCard px={4} py={4} boxShadow="sm">
-          <VStack spacing={3} align="stretch">
-            <HStack justify="space-between" flexWrap="wrap" spacing={2}>
-              <Box>
-                <Text fontSize="sm" fontWeight="semibold" color={labelColor}>
-                  运行日志（排查问题用）
-                </Text>
-                <Text fontSize="xs" color={subLabelColor} mt={1}>
-                  后端与前端关键操作记录在同一文件 main.log（超过 1MB 自动滚动保留最近内容）。遇到问题时可以查看或清掉旧日志复现。
-                </Text>
-              </Box>
-            </HStack>
-            <HStack spacing={2} flexWrap="wrap">
-              <Button
-                size="sm"
-                h="32px"
-                px={3.5}
-                borderRadius="full"
-                bg="rgba(var(--z-accent-rgb), 0.20)"
-                color="var(--z-text)"
-                border="1px solid var(--z-accent-border)"
-                fontSize="12px"
-                fontWeight="normal"
-                _hover={{ bg: "rgba(var(--z-accent-rgb), 0.34)" }}
-                onClick={() => {
-                  setLogModalOpen(true);
-                  void refreshMainLog();
-                }}
-              >
-                一键查看日志
-              </Button>
-              <Button
-                size="sm"
-                h="32px"
-                px={3.5}
-                borderRadius="full"
-                variant="outline"
-                borderColor={cardBorder}
-                color={labelColor}
-                fontSize="12px"
-                fontWeight="normal"
-                isLoading={logBusy}
-                onClick={() => void handleClearMainLog()}
-              >
-                一键清除日志
-              </Button>
-              <Button
-                size="sm"
-                h="32px"
-                px={3.5}
-                borderRadius="full"
-                variant="ghost"
-                fontSize="12px"
-                fontWeight="normal"
-                color={subLabelColor}
-                onClick={() => {
-                  void openMainLogFolder().then((r) => {
-                    if (!r.ok) toast({ title: "打开失败", description: r.message, status: "error", duration: 3200, isClosable: true });
-                  });
-                }}
-              >
-                打开文件所在位置
-              </Button>
-              <Button
-                size="sm"
-                h="32px"
-                px={3.5}
-                borderRadius="full"
-                variant="ghost"
-                fontSize="12px"
-                fontWeight="normal"
-                color={subLabelColor}
-                onClick={() => {
-                  void openMainLogFile().then((r) => {
-                    if (!r.ok) toast({ title: "打开失败", description: r.message, status: "error", duration: 3200, isClosable: true });
-                  });
-                }}
-              >
-                用记事本打开
-              </Button>
-            </HStack>
-          </VStack>
-        </LiquidGlassCard>
-      </Box>
-
-      {/* 日志查看弹窗 */}
-      <Modal isOpen={logModalOpen} onClose={() => setLogModalOpen(false)} isCentered size="3xl">
-        <ModalOverlay bg="var(--z-overlay)" backdropFilter="var(--z-backdrop)" />
-        <ModalContent bg="var(--z-panel-bg)" border="1px solid var(--z-panel-border)" borderRadius="20px" color={labelColor} mx={4}>
-          <ModalHeader fontSize="15px">main.log 最新日志（末尾 400 行）</ModalHeader>
-          <ModalCloseButton color={subLabelColor} />
-          <ModalBody pb={2}>
-            <Box
-              as="pre"
-              maxH="58vh"
-              overflow="auto"
-              px={3}
-              py={2.5}
-              borderRadius="md"
-              border="1px solid"
-              borderColor={cardBorder}
-              bg="rgba(0,0,0,0.28)"
-              fontSize="11px"
-              lineHeight="1.55"
-              whiteSpace="pre-wrap"
-              wordBreak="break-all"
-              userSelect="text"
-            >
-              {logLoading ? "正在读取日志…" : logText || "（暂无日志）"}
-            </Box>
-          </ModalBody>
-          <ModalFooter gap={2}>
-            <Button size="sm" variant="outline" borderColor={cardBorder} color={labelColor} isLoading={logLoading} onClick={() => void refreshMainLog()}>
-              刷新
-            </Button>
-            <Button size="sm" variant="ghost" color={subLabelColor} onClick={() => setLogModalOpen(false)}>
-              关闭
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
+      <RunLogSection
+  cardBorder={cardBorder}
+  handleClearMainLog={handleClearMainLog}
+  labelColor={labelColor}
+  logBusy={logBusy}
+  logLoading={logLoading}
+  logModalOpen={logModalOpen}
+  logText={logText}
+  refreshMainLog={refreshMainLog}
+  setLogModalOpen={setLogModalOpen}
+  subLabelColor={subLabelColor}
+  toast={toast}
+/>
 
       {/* ============ 备份面板 ============ */}
-      <BackupsPanel
-        isOpen={backupsOpen}
-        items={backups}
-        loading={backupsLoading}
-        busyId={backupBusyId}
-        onClose={() => setBackupsOpen(false)}
-        onOpenDir={(item) => {
-          void openFolder(item.dir).then((r) => {
-            if (!r.ok) {
-              toast({
-                title: "打不开文件夹",
-                description: r.message || item.dir,
-                status: "error",
-                duration: 3600,
-                isClosable: true,
-              });
-            } else if (r.degraded) {
-              toast({
-                title: "这个目录已经不存在了",
-                description: r.message,
-                status: "warning",
-                duration: 4800,
-                isClosable: true,
-              });
-            }
-          });
-        }}
-        onRestore={(item) => void handleRestoreBackup(item)}
-        onDelete={(ids) => setDeleteConfirm({ ids, scope: "selected" })}
-        onDeleteAll={(ids) => setDeleteConfirm({ ids, scope: "all" })}
-      />
-
-      {/* 删备份的二次确认：删除不可逆，「删除选中」也必须先确认 */}
-      <Modal
-        isOpen={deleteConfirm !== null}
-        onClose={() => setDeleteConfirm(null)}
-        isCentered
-        size="sm"
-      >
-        <ModalOverlay bg="var(--z-overlay)" backdropFilter="var(--z-backdrop)" />
-        <ModalContent
-          bg="var(--z-panel-bg)"
-          border="1px solid var(--z-panel-border)"
-          borderRadius="20px"
-          color="var(--z-text)"
-          backdropFilter="var(--z-backdrop)"
-          mx={4}
-        >
-          <ModalHeader fontSize="15px">
-            {deleteConfirm?.scope === "all"
-              ? `把 ${deleteConfirm?.ids.length ?? 0} 份备份全删掉？`
-              : `删除选中的 ${deleteConfirm?.ids.length ?? 0} 份备份？`}
-          </ModalHeader>
-          <ModalCloseButton color="var(--z-text-sub)" borderRadius="full" />
-          <ModalBody pb={2}>
-            <Text fontSize="12.5px" color="var(--z-text-sub)" lineHeight="tall">
-              这些备份里的文件会被彻底删除，
-              <Text as="span" color={dangerSoft} fontWeight="semibold">
-                删了就找不回来
-              </Text>
-              。如果只是想清理磁盘，建议先点「管理备份」逐个打开看看再删。
-            </Text>
-          </ModalBody>
-          <ModalFooter pt={3}>
-            <Button
-              size="sm"
-              variant="ghost"
-              mr={2}
-              color="var(--z-text-sub)"
-              _hover={{ bg: "var(--z-field-bg-hover)", color: "var(--z-text)" }}
-              onClick={() => setDeleteConfirm(null)}
-            >
-              取消
-            </Button>
-            <Button
-              size="sm"
-              px={5}
-              borderRadius="full"
-              bg="linear-gradient(135deg, #FF6B6B 0%, #E03B3B 100%)"
-              color="#fff"
-              _hover={{ filter: "brightness(1.08)" }}
-              onClick={() => {
-                const ids = deleteConfirm?.ids ?? [];
-                setDeleteConfirm(null);
-                void handleDeleteBackups(ids);
-              }}
-            >
-              {deleteConfirm?.scope === "all" ? "全部删除" : "删除选中"}
-            </Button>
-          </ModalFooter>
-        </ModalContent>
-      </Modal>
+      <BackupManageSection
+  backupBusyId={backupBusyId}
+  backups={backups}
+  backupsLoading={backupsLoading}
+  backupsOpen={backupsOpen}
+  dangerSoft={dangerSoft}
+  deleteConfirm={deleteConfirm}
+  handleDeleteBackups={handleDeleteBackups}
+  handleRestoreBackup={handleRestoreBackup}
+  setBackupsOpen={setBackupsOpen}
+  setDeleteConfirm={setDeleteConfirm}
+  toast={toast}
+/>
     </Box>
   );
 }

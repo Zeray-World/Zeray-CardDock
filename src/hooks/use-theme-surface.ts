@@ -314,3 +314,15 @@ export function useThemeCssVars() {
     t.overlayBg,
   ]);
 }
+
+/** 首页搜索、工作台、极简开关及分页共用的控件皮肤。 */
+export function homeControlStyle(t: ReturnType<typeof useThemeSurface>) {
+  return {
+    bg: t.controlBg,
+    color: t.controlText,
+    border: "1px solid",
+    borderColor: t.controlBorder,
+    backdropFilter: t.backdropFilter,
+    _hover: { bg: t.controlBgHover, color: t.controlTextHover },
+  };
+}
