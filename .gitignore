@@ -54,6 +54,7 @@ Thumbs.db
 
 # ── 安装入口程序 / PyInstaller 构建产物 ──────────────
 /Zeray-CardDock.exe
+/Zeray-CardDock-*-更新向导.exe
 /build/
 
 # ── 调试 / 测试现场 ──────────────────────────────

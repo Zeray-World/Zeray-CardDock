@@ -525,7 +525,7 @@ export function MainLayout({ children }: MainLayoutProps) {
       // 当前不该显示动态背景（用户切到预设/图片壁纸）→ 不要拉起播放
       if (!showVideoBgRef.current) return;
       // 窗口不可见（最小化/托盘）→ 也别播
-      if (document.hidden) return;
+      if (document.hidden || document.body.classList.contains("studio-quiet")) return;
       // 已经在播就不用管（paused=false 且没 ended）
       if (!video.paused && !video.ended) return;
 
@@ -542,6 +542,89 @@ export function MainLayout({ children }: MainLayoutProps) {
       }
     }, 250);
   }, []);
+
+  // Chakra 的全屏弹层会把壁纸所在分支标为 data-aria-hidden，关闭时再移除。
+  // 某些 WebView2 合成器在切换这个层时不再提交新视频帧，paused 却仍是 false。
+  // 只在层切换后检查（平时零轮询）；正常出帧、后台、切换壁纸和游戏静默都不干预。
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!showVideoBg || !v) return;
+
+    let timer = 0;
+    let frame = 0;
+    let watching = false;
+    let restore: (() => void) | undefined;
+    const eligible = () =>
+      v === videoRef.current && showVideoBgRef.current && !document.hidden &&
+      !document.body.classList.contains("studio-quiet") && !v.error && !v.ended;
+    const stop = () => {
+      window.clearTimeout(timer);
+      if (watching) v.cancelVideoFrameCallback(frame);
+      watching = false;
+    };
+    const cleanupRestore = () => {
+      if (restore) v.removeEventListener("loadedmetadata", restore);
+      restore = undefined;
+    };
+    // 先用保留进度的 seek 唤醒解码器；确实仍无新帧才重载同一个本地媒体。
+    const probe = (afterSeek: boolean) => {
+      if (!eligible() || (!afterSeek && (v.seeking || v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA))) return;
+      const time = v.currentTime;
+      const src = v.currentSrc;
+      const hasFrameCallback = typeof v.requestVideoFrameCallback === "function";
+      if (hasFrameCallback) {
+        watching = true;
+        // 单次 seek 即使没恢复连续播放，也可能恰好提交一帧；必须见到不同媒体时间的两帧。
+        let firstTime: number | undefined;
+        const sample: VideoFrameRequestCallback = (_, meta) => {
+          if (firstTime !== undefined && meta.mediaTime !== firstTime) {
+            watching = false;
+            window.clearTimeout(timer);
+          } else {
+            firstTime = meta.mediaTime;
+            frame = v.requestVideoFrameCallback(sample);
+          }
+        };
+        frame = v.requestVideoFrameCallback(sample);
+      }
+      timer = window.setTimeout(() => {
+        stop();
+        if (!eligible() || v.currentSrc !== src ||
+            (!afterSeek && (v.seeking || v.readyState < HTMLMediaElement.HAVE_CURRENT_DATA))) return;
+        if (!hasFrameCallback && Math.abs(v.currentTime - time) > 0.04) return;
+        if (!afterSeek) {
+          // 不从头播放，不改变静音/音量，也不重新选择壁纸。
+          if (v.seekable.length) v.currentTime = v.currentTime;
+          void v.play().catch(() => {});
+          timer = window.setTimeout(() => probe(true), 450);
+        } else {
+          const position = v.currentTime;
+          cleanupRestore();
+          restore = () => {
+            cleanupRestore();
+            if (!eligible() || v.currentSrc !== src) return;
+            if (Number.isFinite(v.duration) && position > 0 && position < v.duration)
+              v.currentTime = position;
+            void v.play().catch(() => {});
+          };
+          v.addEventListener("loadedmetadata", restore, { once: true });
+          v.load();
+        }
+      }, 2000);
+    };
+    const changed = () => {
+      stop();
+      if (eligible()) timer = window.setTimeout(() => probe(false), 400);
+    };
+    const observer = new MutationObserver(changed);
+    for (let node = v.parentElement; node; node = node.parentElement)
+      observer.observe(node, { attributes: true, attributeFilter: ["data-aria-hidden"] });
+    return () => {
+      observer.disconnect();
+      stop();
+      cleanupRestore();
+    };
+  }, [showVideoBg, videoSrc, videoAttempt]);
 
   // 组件卸载时清掉自愈定时器，避免对着已卸载的 video 调 play()
   useEffect(() => {
