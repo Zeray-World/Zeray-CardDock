@@ -117,8 +117,16 @@ if (!data) return;
       pick.kind === "big" ? { pageId: pick.pageId } : { pageId: pick.pageId, tabId: pick.tabId }
     );
     if(removingTabs.some(t=>t.items.some(i=>i.locked))){toast({title:"分页中有锁定卡片，请先解锁",status:"warning"});return}
+    const usedPaths = [...usedElsewhere];
     const pendingPaths = libraryPathsOfTabs(removingTabs).filter(
-      (p) => !usedElsewhere.has(normalizeStoredPath(p))
+      (p) => {
+        const norm = normalizeStoredPath(p);
+        // 候选路径本身或它下面的子文件仍被其它分页引用时，整份路径都不能清理：
+        // 例如 A 页是目录卡 library/Game，B 页引用 library/Game/run.exe，删掉整个目录会把 B 卡弄坏。
+        return !usedPaths.some(
+          (u) => u === norm || u.startsWith(`${norm}/`)
+        );
+      }
     );
 
     // 「复制目录」带进来的条目，path 形如 library/<目录>/xxx.exe。
